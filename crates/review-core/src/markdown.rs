@@ -9,7 +9,7 @@ use std::ops::Range;
 
 use tree_sitter::{Node, Parser, Tree};
 
-use crate::syntax::{Paragraph, push_field};
+use crate::syntax::{Word, push_field};
 use crate::text::generic_tokens;
 
 /// Which soft breaks of a paragraph a canonical form takes for spaces.
@@ -25,52 +25,17 @@ pub(crate) enum Breaks {
 /// Returns the source with proven paragraph soft breaks represented as spaces, those that
 /// `breaks` takes.
 pub(crate) fn canonical(source: &str, tree: &Tree, breaks: Breaks) -> Option<Vec<u8>> {
-    let mut output = Vec::with_capacity(source.len());
-    let mut copied = 0;
-    each_inline(source, tree, |node, body, root| {
-        if in_paragraph(node) {
-            push_field(
-                &mut output,
-                b's',
-                source.get(copied..node.start_byte())?.as_bytes(),
-            );
-            push_field(&mut output, b'p', &paragraph(&body.text, root, breaks)?);
-            copied = node.end_byte();
-        }
-        Some(())
-    })?;
-    push_field(&mut output, b's', source.get(copied..)?.as_bytes());
-    Some(output)
+    read(source, tree, breaks).map(|(canonical, _)| canonical)
 }
 
-/// The paragraphs of the document `tree` holds whose line breaks a rewrap may move, as
-/// [`canonical`] reads them with [`Breaks::BeforeWords`], or `None` where it proves nothing.
-/// Each paragraph's words are its prose's words and punctuation and each inline construct
-/// whole, which the proof keeps as it is, and its soft separators the spaces and the soft breaks
-/// its rule takes for spaces.
-/// A paragraph with a hard line break, which keeps its line, or whose continuation differs
-/// between its lines, is none.
-pub(crate) fn paragraphs(source: &str, tree: &Tree) -> Option<Vec<Paragraph>> {
-    let mut paragraphs = Vec::new();
-    each_inline(source, tree, |node, body, root| {
-        if in_paragraph(node)
-            && let Some(paragraph) = prose_paragraph(source, body, root)
-        {
-            paragraphs.push(paragraph);
-        }
-        Some(())
-    })?;
-    Some(paragraphs)
-}
-
-/// Calls `visit` with each `inline` node of the document `tree` holds, in order, with its text
-/// without continuations and the inline grammar's tree of that text; `None` when the document
-/// has a parse error or raw HTML, which may render its whitespace, or `visit` returns `None`.
-fn each_inline(
-    source: &str,
-    tree: &Tree,
-    mut visit: impl FnMut(Node<'_>, &Body, Node<'_>) -> Option<()>,
-) -> Option<()> {
+/// What the proof reads of the document `tree` holds, or `None` where it proves nothing: its
+/// canonical form, with the soft breaks `breaks` takes represented as spaces, and the words of
+/// each paragraph that stands alone, outside a list or a quote, but one with a hard line break,
+/// which keeps its line.
+/// A paragraph's words are its prose's words and punctuation and each inline construct whole,
+/// as the canonical form keeps it, and the gap before a word is soft where it is a space or a
+/// soft break that `breaks` takes.
+pub(crate) fn read(source: &str, tree: &Tree, breaks: Breaks) -> Option<(Vec<u8>, Vec<Vec<Word>>)> {
     let root = tree.root_node();
     if root.has_error() {
         return None;
@@ -79,6 +44,9 @@ fn each_inline(
     parser
         .set_language(&tree_sitter_md::INLINE_LANGUAGE.into())
         .ok()?;
+    let mut output = Vec::with_capacity(source.len());
+    let mut copied = 0;
+    let mut paragraphs = Vec::new();
     for node in nodes(root) {
         if node.kind() == "html_block" {
             return None;
@@ -86,29 +54,51 @@ fn each_inline(
         if node.kind() != "inline" {
             continue;
         }
-        let body = Body::of(source, node)?;
-        let inline = parser.parse(&body.text, None)?;
+        let body = without_continuations(source, node)?;
+        let inline = parser.parse(&body, None)?;
         let root = inline.root_node();
         if root.has_error() || nodes(root).any(|node| node.kind() == "html_tag") {
             return None;
         }
-        visit(node, &body, root)?;
+        let Some(paragraph) = node.parent().filter(|parent| parent.kind() == "paragraph") else {
+            continue;
+        };
+        push_field(
+            &mut output,
+            b's',
+            source.get(copied..node.start_byte())?.as_bytes(),
+        );
+        push_field(
+            &mut output,
+            b'p',
+            &canonical_paragraph(&body, root, breaks)?,
+        );
+        copied = node.end_byte();
+        // A paragraph outside a list or a quote has no continuations, so its text is the source's.
+        let alone = paragraph
+            .parent()
+            .is_some_and(|parent| matches!(parent.kind(), "section" | "document"))
+            && source.get(node.byte_range()) == Some(body.as_str());
+        if alone && let Some(words) = words(&body, root, breaks) {
+            let at = node.start_byte();
+            paragraphs.push(
+                words
+                    .into_iter()
+                    .map(|word| Word {
+                        bytes: at + word.bytes.start..at + word.bytes.end,
+                        soft: word.soft,
+                    })
+                    .collect(),
+            );
+        }
     }
-    Some(())
+    push_field(&mut output, b's', source.get(copied..)?.as_bytes());
+    Some((output, paragraphs))
 }
 
-/// Whether `inline` is a paragraph's text.
-fn in_paragraph(inline: Node<'_>) -> bool {
-    inline
-        .parent()
-        .is_some_and(|parent| parent.kind() == "paragraph")
-}
-
-/// The paragraph whose text without continuations is `body`, its inline tree `root`, as a
-/// rewrap may break it anew, or `None` where it holds a hard line break or its lines'
-/// continuations differ.
-fn prose_paragraph(source: &str, body: &Body, root: Node<'_>) -> Option<Paragraph> {
-    let text = body.text.as_str();
+/// The words of the paragraph whose text is `text` and inline tree `root`, as [`read`] gives
+/// them, as bytes of `text`, or `None` where it holds a hard line break.
+fn words(text: &str, root: Node<'_>, breaks: Breaks) -> Option<Vec<Word>> {
     let mut words: Vec<Range<usize>> = Vec::new();
     let prose = |words: &mut Vec<Range<usize>>, range: Range<usize>| {
         let start = range.start;
@@ -132,46 +122,28 @@ fn prose_paragraph(source: &str, body: &Body, root: Node<'_>) -> Option<Paragrap
         copied = markup.end_byte();
     }
     prose(&mut words, copied..text.len());
-    // What stands between each line break and the line's text.
-    let margins: Vec<&str> = text
-        .match_indices('\n')
-        .map(|(newline, _)| newline)
-        .filter(|&newline| newline + 1 < text.len())
-        .map(|newline| {
-            source
-                .get(body.source(newline) + 1..body.source(newline + 1))
-                .unwrap_or_default()
-        })
-        .collect();
-    let margin = margins.first().copied();
-    if margins.iter().any(|other| Some(*other) != margin) {
-        return None;
-    }
     // A space, or a line break alone that the proof's rule takes for one.
-    let soft_gap = |before: &Range<usize>, after: &Range<usize>| {
+    let soft = |before: &Range<usize>, after: &Range<usize>| {
         let gap = text.get(before.end..after.start).unwrap_or_default();
         let last = text
             .get(..before.end)
             .and_then(|text| text.chars().next_back());
         let next = text.get(after.start..).and_then(|text| text.chars().next());
-        gap == " " || (matches!(gap, "\n" | "\r\n") && is_soft(last, next, Breaks::BeforeWords))
+        gap == " " || (matches!(gap, "\n" | "\r\n") && is_soft(last, next, breaks))
     };
-    let soft = std::iter::once(false)
-        .chain(
-            words
-                .windows(2)
-                .map(|pair| matches!(pair, [before, after] if soft_gap(before, after))),
-        )
-        .collect();
-    let words = words
-        .iter()
-        .map(|word| body.source(word.start)..body.source(word.end - 1) + 1)
-        .collect();
-    Some(Paragraph {
-        words,
-        soft,
-        margin: margin.map(str::to_owned),
-    })
+    Some(
+        words
+            .iter()
+            .enumerate()
+            .map(|(at, word)| Word {
+                bytes: word.clone(),
+                soft: at
+                    .checked_sub(1)
+                    .and_then(|before| words.get(before))
+                    .is_some_and(|before| soft(before, word)),
+            })
+            .collect(),
+    )
 }
 
 /// Where a list that an insertion appends items to starts, and the rows of the headings it
@@ -275,53 +247,24 @@ fn nodes(root: Node<'_>) -> impl Iterator<Item = Node<'_>> {
     })
 }
 
-/// An inline node's text without the list indentation and quote markers the block grammar
-/// assigned to the continuations of its lines, and where its pieces stand in the source.
-struct Body {
-    text: String,
-    /// Where each piece of the text starts in it and in the source, in order.
-    pieces: Vec<(usize, usize)>,
-}
-
-impl Body {
-    fn of(source: &str, node: Node<'_>) -> Option<Self> {
-        let mut body = Self {
-            text: String::new(),
-            pieces: Vec::new(),
-        };
-        let mut copied = node.start_byte();
-        let mut cursor = node.walk();
-        for continuation in node
-            .named_children(&mut cursor)
-            .filter(|child| child.kind() == "block_continuation")
-        {
-            body.push(source, copied..continuation.start_byte())?;
-            copied = continuation.end_byte();
-        }
-        body.push(source, copied..node.end_byte())?;
-        Some(body)
+/// Removes the list indentation and quote markers the block grammar assigned to continuations.
+fn without_continuations(source: &str, node: Node<'_>) -> Option<String> {
+    let mut body = String::new();
+    let mut copied = node.start_byte();
+    let mut cursor = node.walk();
+    for continuation in node
+        .named_children(&mut cursor)
+        .filter(|child| child.kind() == "block_continuation")
+    {
+        body.push_str(source.get(copied..continuation.start_byte())?);
+        copied = continuation.end_byte();
     }
-
-    fn push(&mut self, source: &str, piece: Range<usize>) -> Option<()> {
-        self.pieces.push((self.text.len(), piece.start));
-        self.text.push_str(source.get(piece)?);
-        Some(())
-    }
-
-    /// Where byte `at` of the text stands in the source.
-    fn source(&self, at: usize) -> usize {
-        let piece = self
-            .pieces
-            .partition_point(|&(start, _)| start <= at)
-            .saturating_sub(1);
-        self.pieces
-            .get(piece)
-            .map_or(at, |&(start, source)| source + at - start)
-    }
+    body.push_str(source.get(copied..node.end_byte())?);
+    Some(body)
 }
 
 /// Keeps each inline construct whole, with soft breaks normalized in the prose around it.
-fn paragraph(source: &str, root: Node<'_>, breaks: Breaks) -> Option<Vec<u8>> {
+fn canonical_paragraph(source: &str, root: Node<'_>, breaks: Breaks) -> Option<Vec<u8>> {
     let mut output = Vec::with_capacity(source.len());
     let mut copied = 0;
     let mut cursor = root.walk();

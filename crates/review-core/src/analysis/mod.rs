@@ -476,16 +476,15 @@ pub enum EditKind {
     Same,
     /// They are whitespace that the language's formatting proof shows equivalent, such as a line
     /// broken anew inside brackets, or a space and a soft line break put for each other between
-    /// two words of a Markdown paragraph, with the paragraph's continuation, so changing one into
-    /// the other changes nothing.
+    /// two words of a Markdown paragraph, so changing one into the other changes nothing.
     Layout,
     /// Tokens that changed, with the whitespace between them; either side may be empty, for an
     /// insertion or a deletion.
     Changed,
     /// Whitespace that changed where the proof cannot show it means nothing: indentation that
-    /// Python reads, a line broken or joined where the language minds, a changed line ending,
-    /// with a comment's margin beside it, or any whitespace in a language the proof does not
-    /// support.
+    /// Python reads, a line broken or joined where the language minds, or among new or deleted
+    /// words of a comment, its margin with it, a changed line ending, or any whitespace in a
+    /// language the proof does not support.
     Whitespace,
     /// A space and a line break put for each other between two words of a comment that reads as
     /// prose, the comment's marker and margin with the line break: the comment rewrapped, its

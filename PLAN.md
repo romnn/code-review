@@ -698,13 +698,15 @@ This keeps the overriding safety rule:
   blocks), and Go's line-anchored markers (`// Output:` in examples, `// Code generated … DO NOT
   EDIT.`).
 - How a rewrap shows does not depend on the level. A chunk that holds one paragraph of such a
-  group on each side, with the same marker and margin, compares the two word by word, so a word
-  that only moved across a line break is no change: the comment reads once in its new wrapping,
-  with only its changed words marked, signed `~`, never the quiet `≈` of proven formatting
+  group of line comments on each side, the group's text read as Markdown, with the same line
+  endings, marker and margin on every line, compares the two word by word, so a word that only
+  moved across a line break is no change: the comment reads once in its new wrapping, with only
+  its changed words marked, signed `~`, never the quiet `≈` of proven formatting
   ([ADR 6](adr/0006-a-hunk-shows-its-code-once-with-the-tokens-that-changed.md)). A Markdown
-  paragraph rewrapped with words changed reads once the same way, its soft breaks layout by the
-  Markdown proof's rule. Doc comments inside a Rust macro, which reads them line by line, and a
-  Go paragraph of one line, a heading, keep their lines and show both versions.
+  paragraph outside a list or a quote, rewrapped with words changed, reads once the same way,
+  its soft breaks layout by the Markdown proof's rule. Block comments, Go's comments, whose
+  directives tools read line by line, and doc comments inside a Rust macro, which reads them
+  line by line, keep their lines and show both versions.
 - It shows apart from a human approval: the hunk's header says `(reformatted only ·
   auto-approved)`, its `✓` is quieter, the status line counts them (`Up to date. 6
   auto-approved`) and the hunks bar fills their share in a quieter tone of its fill, so a

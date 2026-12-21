@@ -89,32 +89,28 @@ and the front ends paint it.
   nothing, the tokens around it touching, so it is layout only where the proof shows they may
   touch too. Every other whitespace change is an edit and shows, as do a changed line ending and
   a missing final newline. In a language the proof does not support or a file with a parse
-  error, no gap is layout. A change never holds a line break but in a run of whole lines, so a
-  line shown once has the line ending both versions have.
+  error, no gap is layout.
 - **Prose compares word by word.** A comment is one token, and a Markdown paragraph's gaps
-  have no keys, so a paragraph rewrapped with one word changed would be one change, or a
-  whitespace change at every line break it moved, and show both wrappings in full. A chunk
-  that holds words of one paragraph of prose on each side and of no other, cutting none, the
-  two with the same margin or one of them a single line, compares them word by word in its
-  script (`analysis/prose.rs`); its proofs, whether it changes only whitespace, the moves and
-  the correspondence read the file's tokens as before. A paragraph is found in its whole file
-  (`syntax::paragraphs`), never in the chunk's lines: a Markdown paragraph as the Markdown proof
-  reads it, its words and punctuation with each inline construct, such as a code span, one
-  word, or a paragraph between the blank lines of a group of comments that the rewrap proof
-  reads as prose, its words the runs of its lines' text between whitespace. Between two words
-  both versions keep, or before words they replace, a space and a line break with the
-  paragraph's margin put for each other are layout in Markdown, whose soft-break rule makes
-  them equivalent, and a rewrap in a comment (`EditKind::Rewrap`), which is no proven
-  formatting: a comment only rewrapped stays `Proof::Rewrap`, and one with a word changed
-  stays unproven. Any other change of the text between a comment's words is a change, or a
-  whitespace change where it breaks a line, and a line break only one version has, among words
-  it inserted or deleted, is never a rewrap. A paragraph whose lines a tool may read keeps them,
-  and shows both versions as before: a group of comments with a code block or a list item reads
-  as no prose, doc comments inside a Rust macro's tokens, which the macro reads line by line, a
-  Go paragraph of one line, a heading, and a Markdown paragraph with a hard line break, or whose
-  lines' margins differ, are no paragraphs; a marker or margin that changes leaves two
-  paragraphs unpaired, as does a paragraph break that comes or goes; and a changed line ending
-  or final newline is a whitespace change.
+  have no keys, so a paragraph rewrapped with one word changed would show both wrappings in
+  full. Where a chunk holds words of one paragraph of prose on each side and of no other,
+  cutting none, and the two have the same separator, the ending of every line, the last one's
+  included, and the margin before every line's words, its script compares them word by word
+  (`analysis/prose.rs`); its proofs, whether it changes only whitespace, the moves and the
+  correspondence read the file's tokens as before. Parsing a file finds its paragraphs
+  (`ParsedFile::paragraphs`), never the chunk's lines: a Markdown paragraph outside any list or
+  quote, or a paragraph of a group of line comments that the rewrap proof reads as prose, the
+  group's text read as Markdown. Their words are the prose's words and punctuation, each inline
+  construct, such as a link or a code span, one word. A paragraph with a hard line break is
+  none, nor are block comments, Go's comments, whose directives tools read line by line, and
+  comments in a Rust macro's tokens, which the macro reads line by line. Between two words
+  both versions keep, or before words they replace, a space and a soft line break put for each
+  other are layout in Markdown, whose soft-break rule makes them equivalent, and a rewrap in a
+  comment (`EditKind::Rewrap`), which is no proven formatting: a comment only rewrapped stays
+  `Proof::Rewrap`, and one with a word changed stays unproven. Any other gap between a
+  comment's words is its text, and a line break only one version has, among words it inserted
+  or deleted, is never a rewrap. Anything else, such as a code block or a list among the
+  comments, a marker, margin or line ending that changes, or a paragraph break that comes or
+  goes, leaves the chunk's tokens as they are, so it shows as before.
 - **What shows once, and what shows twice.** Lines go together where kept code joins an old line
   to a new one, where a blank line is kept whole, equal byte for byte at the same place among
   the line breaks of a step that changes no code, or where one change or whitespace change
@@ -335,9 +331,9 @@ and the front ends paint it.
   alignment its review recorded. The edit script is larger than the highlighted ranges it
   replaces.
 - A paragraph rewrapped with a few words changed reads once, those words marked, and a comment
-  only rewrapped reads once with nothing marked, signed as changed lines. Finding a file's
-  paragraphs parses its two versions once more, for a file with a chunk that touches a comment
-  on both sides, or Markdown. A paragraph two chunks share, cut by a line both versions keep,
+  only rewrapped reads once with nothing marked, signed as changed lines. Parsing a file reads
+  each group of line comments that reads as prose as a Markdown document too, and the parse
+  cache keeps the paragraphs. A paragraph two chunks share, cut by a line both versions keep,
   compares within each, and two words replaced across a line break, which no line shows once,
   show both versions.
 - A moved block with an entry inserted into it is one move with edits, the entry shown once as
@@ -374,7 +370,7 @@ and the front ends paint it.
 - `crates/review-core/src/analysis/edits.rs` (the edit script)
 - `crates/review-core/src/analysis/prose.rs` (a chunk's paragraphs compared word by word)
 - `crates/review-core/src/syntax/mod.rs` and `crates/review-core/src/markdown.rs`
-  (`paragraphs`, the paragraphs of prose of a file)
+  (`ParsedFile::paragraphs` and `markdown::read`, the paragraphs of prose of a file)
 - `crates/review-core/src/analysis/mod.rs` (`kept_code`, what decides whether a line marks)
 - `crates/review-core/src/analysis/build.rs` (`chunks`, each chunk's tokens and proof)
 - `crates/review-core/src/syntax/mod.rs` (leaf tokens, gap keys, wrap sites, the touching check)

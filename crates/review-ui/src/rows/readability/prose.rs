@@ -4,111 +4,79 @@
 //! versions.
 
 use indoc::{formatdoc, indoc};
-use review_core::analysis::{Proof, Unit};
+use review_core::analysis::{EditKind, Proof, Unit};
 
 use super::{review, rows};
 use crate::config::DiffLayout;
 use crate::rows::once::Script;
 use crate::rows::once::tests::read_back;
 
-/// The unified rows of `path` changed from `base` to `head`, each of its chunks checked to read
-/// back as its two versions, and its units.
-fn shown(path: &str, base: &str, head: &str) -> (Vec<String>, Vec<Unit>) {
+/// What a file's change shows: its unified rows, the steps of its chunks' scripts that put one
+/// gap for another without a change, layout and rewraps, and its units.
+struct Shown {
+    rows: Vec<String>,
+    exempt: Vec<(EditKind, String, String)>,
+    units: Vec<Unit>,
+}
+
+/// What `path` changed from `base` to `head` shows, each of its chunks checked to read back as
+/// its two versions.
+fn shown(path: &str, base: &str, head: &str) -> Shown {
     let (_dir, review) = review(&[(path, base)], &[(path, head)]);
     let history = review.history().unwrap();
     let view = history.current_view().unwrap();
     let units = view.diff().units.to_vec();
+    let mut exempt = Vec::new();
     for chunk in units.iter().filter_map(Unit::chunk) {
         read_back(Script::of(chunk));
+        exempt.extend(
+            chunk
+                .edits
+                .iter()
+                .filter(|edit| matches!(edit.kind, EditKind::Layout | EditKind::Rewrap))
+                .map(|edit| {
+                    (
+                        edit.kind,
+                        chunk.removed[edit.removed.clone()].to_owned(),
+                        chunk.added[edit.added.clone()].to_owned(),
+                    )
+                }),
+        );
     }
-    (rows(view, path, DiffLayout::Unified), units)
+    Shown {
+        rows: rows(view, path, DiffLayout::Unified),
+        exempt,
+        units,
+    }
 }
 
-/// The unified rows of `path` changed from `base` to `head`.
-fn rows_of(path: &str, base: &str, head: &str) -> Vec<String> {
-    shown(path, base, head).0
+/// The steps of `path`'s change from `base` to `head` that put one gap for another, checked to
+/// show both versions: its rows open with its old lines and hold new ones, and none is quiet.
+fn both_versions(path: &str, base: &str, head: &str) -> Vec<(EditKind, String, String)> {
+    let Shown { rows, exempt, .. } = shown(path, base, head);
+    assert!(
+        rows.first().is_some_and(|row| row.starts_with('-'))
+            && rows.iter().any(|row| row.starts_with('+'))
+            && rows.iter().all(|row| !row.starts_with('≈')),
+        "{rows:#?}"
+    );
+    exempt
 }
 
-/// A comment rewrapped with a word changed reads once in its new wrapping, only that word
-/// marked: a TypeScript doc comment, a Python comment, and a sentence inserted before a
-/// comment's words, which it pushes onto the next line.
-#[test]
-fn a_rewrapped_comment_shows_once() {
-    assert_eq!(
-        rows_of(
-            "price.ts",
-            indoc! {"
-                /**
-                 * Formats a price in the shop's currency, rounding half to even so totals
-                 * add up across a basket.
-                 */
-                export function price() {}
-            "},
-            indoc! {"
-                /**
-                 * Formats a price in the buyer's currency, rounding half to
-                 * even so totals add up across a basket.
-                 */
-                export function price() {}
-            "},
-        ),
-        [
-            "~  * Formats a price in the {shop}[buyer]'s currency, rounding half to",
-            "~  * even so totals add up across a basket.",
-        ]
-    );
-    assert_eq!(
-        rows_of(
-            "lock.py",
-            indoc! {"
-                import time
-
-
-                # Waits for the lock, giving up after a minute so a stuck holder never blocks
-                # the caller for good.
-                def wait():
-                    time.sleep(1)
-            "},
-            indoc! {"
-                import time
-
-
-                # Waits for the lock, giving up after a minute so a
-                # stuck holder never blocks the caller for long.
-                def wait():
-                    time.sleep(1)
-            "},
-        ),
-        [
-            "~ # Waits for the lock, giving up after a minute so a",
-            "~ # stuck holder never blocks the caller for {good.}[long.]",
-        ]
-    );
-    assert_eq!(
-        rows_of(
-            "jobs.rs",
-            indoc! {"
-                /// Returns the ids of the jobs that started, most urgent first.
-                fn start() {}
-            "},
-            indoc! {"
-                /// A job whose queue runs its limit waits. Returns the ids of the jobs that
-                /// started, most urgent first.
-                fn start() {}
-            "},
-        ),
-        [
-            "~ /// [A job whose queue runs its limit waits. ]Returns the ids of the jobs that",
-            "~ /// started, most urgent first.",
-        ]
-    );
+/// A rewrap of a comment's line break: `removed` put for `added`.
+fn rewrap(removed: &str, added: &str) -> (EditKind, String, String) {
+    (EditKind::Rewrap, removed.to_owned(), added.to_owned())
 }
 
 /// A comment only rewrapped reads once, marking nothing, as a change of its lines: its proof is
 /// a rewrap, never formatting, so it never reads as a reformatting.
 #[test]
 fn a_rewrap_alone_shows_once_but_not_quietly() {
-    let (rows, units) = shown(
+    let Shown {
+        rows,
+        exempt,
+        units,
+    } = shown(
         "lock.rs",
         indoc! {"
             /// Waits for the lock, giving up after a minute so a stuck holder never blocks
@@ -128,35 +96,72 @@ fn a_rewrap_alone_shows_once_but_not_quietly() {
             "~ /// stuck holder never blocks the caller for good.",
         ]
     );
+    assert_eq!(exempt, [rewrap(" ", "\n/// "), rewrap("\n/// ", " ")]);
     let proofs: Vec<Proof> = units.iter().map(|unit| unit.proof).collect();
     assert_eq!(proofs, [Proof::Rewrap]);
 }
 
-/// A word changed where a line broke is marked: one that a moved line break now stands
-/// before reads once, and two replaced across a line break show both versions, each marked.
+/// A comment rewrapped with words changed reads once in its new wrapping, only those words
+/// marked: one that a moved line break now stands before, in a Python comment, and a sentence
+/// inserted before a comment's words, which it pushes onto the next line.
 #[test]
-fn a_word_changed_at_a_line_break_is_marked() {
-    assert_eq!(
-        rows_of(
-            "lock.rs",
-            indoc! {"
-                /// Waits for the lock, giving up after a minute so a
-                /// quiet holder never blocks the caller for good.
-                fn wait() {}
-            "},
-            indoc! {"
-                /// Waits for the lock, giving up after a minute so a sleepy holder
-                /// never blocks the caller for good.
-                fn wait() {}
-            "},
-        ),
-        [
-            "~ /// Waits for the lock, giving up after a minute so a {quiet}[sleepy] holder",
-            "~ /// never blocks the caller for good.",
-        ]
+fn a_rewrapped_comment_shows_once() {
+    let Shown { rows, exempt, .. } = shown(
+        "lock.py",
+        indoc! {"
+            import time
+
+
+            # Waits for the lock, giving up after a minute so a
+            # quiet holder never blocks the caller for good.
+            def wait():
+                time.sleep(1)
+        "},
+        indoc! {"
+            import time
+
+
+            # Waits for the lock, giving up after a minute so a sleepy holder
+            # never blocks the caller for good.
+            def wait():
+                time.sleep(1)
+        "},
     );
     assert_eq!(
-        rows_of(
+        rows,
+        [
+            "~ # Waits for the lock, giving up after a minute so a {quiet}[sleepy] holder",
+            "~ # never blocks the caller for good.",
+        ]
+    );
+    assert_eq!(exempt, [rewrap("\n# ", " "), rewrap(" ", "\n# ")]);
+    let Shown { rows, exempt, .. } = shown(
+        "jobs.rs",
+        indoc! {"
+            /// Returns the ids of the jobs that started, most urgent first.
+            fn start() {}
+        "},
+        indoc! {"
+            /// A job whose queue runs its limit waits. Returns the ids of the jobs that
+            /// started, most urgent first.
+            fn start() {}
+        "},
+    );
+    assert_eq!(
+        rows,
+        [
+            "~ /// [A job whose queue runs its limit waits. ]Returns the ids of the jobs that",
+            "~ /// started, most urgent first.",
+        ]
+    );
+    assert_eq!(exempt, [rewrap(" ", "\n/// ")]);
+}
+
+/// Two words replaced across a line break show both versions, each marked.
+#[test]
+fn words_replaced_across_a_line_break_show_both_versions() {
+    assert_eq!(
+        shown(
             "lock.rs",
             indoc! {"
                 /// Waits for the lock, giving up after a minute so a
@@ -168,7 +173,8 @@ fn a_word_changed_at_a_line_break_is_marked() {
                 /// never blocks the caller for good.
                 fn wait() {}
             "},
-        ),
+        )
+        .rows,
         [
             "- /// Waits for the lock, giving up after a minute so [a]",
             "- /// [quiet] holder never blocks the caller for good.",
@@ -178,143 +184,97 @@ fn a_word_changed_at_a_line_break_is_marked() {
     );
 }
 
-/// A Markdown paragraph in a quote reads once, its quote markers the margin of its lines.
-#[test]
-fn a_rewrapped_quote_shows_once() {
-    assert_eq!(
-        rows_of(
-            "NOTES.md",
-            indoc! {"
-                # Notes
-
-                > The harbor office keeps a log of every vessel that enters or leaves the
-                > harbor, and answers questions about it.
-            "},
-            indoc! {"
-                # Notes
-
-                > The harbormaster keeps a log of every vessel that enters or
-                > leaves the harbor, and answers questions about it.
-            "},
-        ),
-        [
-            "~ > The {harbor office}[harbormaster] keeps a log of every vessel that enters or",
-            "~ > leaves the harbor, and answers questions about it.",
-        ]
-    );
-}
-
-/// A comment whose shape matters shows both versions: one holding a fenced or an indented code
-/// block or a list item, and a Markdown list item whose line lost the indentation that kept it
-/// under the item.
+/// A comment whose shape matters shows both versions, no line break put for a space: one whose
+/// code changed between its fences, which reads once on its own line, one whose list item was
+/// rewrapped, and Markdown in a list or a quote, whose margins a rewrap may change.
 #[test]
 fn prose_with_a_shape_shows_both_versions() {
-    let base = indoc! {"
-        /// Waits for the lock, giving up after a minute so a stuck holder never blocks
-        /// the caller for good.
-        ///
-        {block}
-        fn wait() {}
-    "};
-    let head = indoc! {"
-        /// Waits for the lock, giving up after a minute so a
-        /// stuck holder never blocks the caller for long.
-        ///
-        {block}
-        fn wait() {}
-    "};
-    let with_block = |block: &str| {
-        let (base, head) = (
-            base.replace("{block}", block),
-            head.replace("{block}", block),
-        );
-        rows_of("lock.rs", &base, &head)
-    };
-    let expected = [
-        "- /// Waits for the lock, giving up after a minute so a[ stuck holder never blocks]",
-        "- /// the caller for [good].",
-        "+ /// Waits for the lock, giving up after a minute so a",
-        "+ /// [stuck holder never blocks ]the caller for [long].",
-    ];
-    assert_eq!(
-        with_block(indoc! {"
+    let exempt = both_versions(
+        "lock.rs",
+        indoc! {"
+            /// Waits for the lock, giving up after a minute so a stuck holder never blocks
+            /// the caller for good.
+            ///
             /// ```
-            /// wait();
-            /// ```"}),
-        expected
+            /// wait(1);
+            /// ```
+            fn wait() {}
+        "},
+        indoc! {"
+            /// Waits for the lock, giving up after a minute so a
+            /// stuck holder never blocks the caller for good.
+            ///
+            /// ```
+            /// wait(2);
+            /// ```
+            fn wait() {}
+        "},
     );
-    assert_eq!(with_block("///     wait();"), expected);
-    assert_eq!(
-        rows_of(
-            "lock.rs",
-            indoc! {"
-                /// Waits for the lock:
-                /// - giving up after a minute so a stuck holder never blocks the caller for good.
-                fn wait() {}
-            "},
-            indoc! {"
-                /// Waits for the lock:
-                /// - giving up after a minute so a stuck holder never blocks
-                ///   the caller for long.
-                fn wait() {}
-            "},
-        ),
-        [
-            "- /// - giving up after a minute so a stuck holder never blocks\
-             [ the caller for good.]",
-            "+ /// - giving up after a minute so a stuck holder never blocks",
-            "+ ///   the caller for long.",
-        ]
+    assert_eq!(exempt, []);
+    let exempt = both_versions(
+        "lock.rs",
+        indoc! {"
+            /// Waits for the lock:
+            /// - giving up after a minute so a stuck holder never blocks the caller for good.
+            fn wait() {}
+        "},
+        indoc! {"
+            /// Waits for the lock:
+            /// - giving up after a minute so a stuck holder never blocks
+            ///   the caller for long.
+            fn wait() {}
+        "},
     );
-    assert_eq!(
-        rows_of(
-            "README.md",
+    assert_eq!(exempt, []);
+    for (base, head) in [
+        (
             indoc! {"
                 - The harbor office keeps a log of every vessel that enters or leaves the
                   harbor, and answers questions about it.
             "},
             indoc! {"
                 - The harbormaster keeps a log of every vessel that enters or
-                leaves the harbor, and answers questions about it.
+                  leaves the harbor, and answers questions about it.
             "},
         ),
-        [
-            "- - The [harbor office] keeps a log of every vessel that enters or leaves the",
-            "-   harbor, and answers questions about it.",
-            "+ - The [harbormaster] keeps a log of every vessel that enters or",
-            "+ leaves the harbor, and answers questions about it.",
-        ]
-    );
+        (
+            indoc! {"
+                > The harbor office keeps a log of every vessel that enters or leaves the
+                > harbor, and answers questions about it.
+            "},
+            indoc! {"
+                > The harbormaster keeps a log of every vessel that enters or
+                > leaves the harbor, and answers questions about it.
+            "},
+        ),
+    ] {
+        assert_eq!(both_versions("README.md", base, head), []);
+    }
 }
 
-/// A comment a tool may read line by line shows both versions: Go's generated-code marker
-/// broken across lines, a doc comment inside a Rust macro, which sees each of its lines, and a
-/// comment whose marker changed.
+/// A comment a tool may read line by line shows both versions, no line break put for a space:
+/// Go's generated-code marker broken across the lines of a group, doc comments in a Rust
+/// macro, which reads each of their lines, a comment whose marker changed, and a block comment,
+/// whose opener a rewrap may change.
 #[test]
 fn comments_a_tool_reads_show_both_versions() {
-    assert_eq!(
-        rows_of(
+    let cases = [
+        (
             "schema.go",
             indoc! {"
-                // Code generated by schemagen from schema.json. DO NOT EDIT.
+                // Code generated by the old tool. DO NOT EDIT.
+                // Keep this file.
 
                 package schema
             "},
             indoc! {"
-                // Code generated by schemagen from schema.json. DO NOT
-                // EDIT.
+                // Code generated by the new tool. DO NOT
+                // EDIT. Keep this file.
 
                 package schema
             "},
         ),
-        [
-            "- // Code generated by schemagen from schema.json. DO NOT[ EDIT.]",
-            "+ // Code generated by schemagen from schema.json. DO NOT",
-            "+ // EDIT.",
-        ]
-    );
-    assert_eq!(
-        rows_of(
+        (
             "lock.rs",
             indoc! {"
                 items! {
@@ -331,15 +291,7 @@ fn comments_a_tool_reads_show_both_versions() {
                 }
             "},
         ),
-        [
-            "-     /// Waits for the lock, giving up after a minute so a[ stuck holder never]",
-            "-     /// blocks the caller for [good].",
-            "+     /// Waits for the lock, giving up after a minute so a",
-            "+     /// [stuck holder never ]blocks the caller for [long].",
-        ]
-    );
-    assert_eq!(
-        rows_of(
+        (
             "lock.rs",
             indoc! {"
                 // Waits for the lock, giving up after a minute so a stuck holder never blocks
@@ -352,66 +304,45 @@ fn comments_a_tool_reads_show_both_versions() {
                 fn wait() {}
             "},
         ),
-        [
-            "- // Waits for the lock, giving up after a minute so a[ stuck holder never blocks]",
-            "- // the caller for good.",
-            "+ //[/] Waits for the lock, giving up after a minute so a",
-            "+ /// stuck holder never blocks the caller for long.",
-        ]
-    );
+        (
+            "lock.rs",
+            indoc! {"
+                /* Waits for the lock, giving up after a minute so a stuck holder never
+                 * blocks the caller for good. */
+                fn wait() {}
+            "},
+            indoc! {"
+                /** Waits for the lock, giving up after a minute so a
+                 * stuck holder never blocks the caller for good. */
+                fn wait() {}
+            "},
+        ),
+    ];
+    for (path, base, head) in cases {
+        assert_eq!(both_versions(path, base, head), [], "{path}: {head}");
+    }
 }
 
-/// A break that is more than a space shows both versions: a paragraph break inserted into a
-/// rewrapped comment, and a Markdown hard line break added or removed.
-/// A paragraph break that moves between two chunks shows the words it moved where they left and
-/// where they arrived.
+/// A break that is more than a space shows both versions, no line break put for a space: a
+/// paragraph break inserted into a rewrapped comment, a Markdown hard line break added or
+/// removed, and a line break moved into a link's title, which Rustdoc keeps.
 #[test]
 fn breaks_that_are_no_space_show_both_versions() {
-    assert_eq!(
-        rows_of(
-            "lock.rs",
-            indoc! {"
-                /// Waits for the lock, giving up after a minute so a stuck holder never blocks
-                /// the caller for good.
-                fn wait() {}
-            "},
-            indoc! {"
-                /// Waits for the lock, giving up after a minute.
-                ///
-                /// So a stuck holder never blocks the caller for long.
-                fn wait() {}
-            "},
-        ),
-        [
-            "- /// Waits for the lock, giving up after a minute[ so a stuck holder never blocks]",
-            "- /// the caller for [good].",
-            "+ /// Waits for the lock, giving up after a minute[.]",
-            "+ ///",
-            "+ /// [So a stuck holder never blocks ]the caller for [long].",
-        ]
+    let exempt = both_versions(
+        "lock.rs",
+        indoc! {"
+            /// Waits for the lock, giving up after a minute so a stuck holder never blocks
+            /// the caller for good.
+            fn wait() {}
+        "},
+        indoc! {"
+            /// Waits for the lock, giving up after a minute.
+            ///
+            /// So a stuck holder never blocks the caller for long.
+            fn wait() {}
+        "},
     );
-    assert_eq!(
-        rows_of(
-            "lock.rs",
-            indoc! {"
-                /// Waits for the lock, giving up after a minute.
-                ///
-                /// So a stuck holder never blocks the caller for good.
-                fn wait() {}
-            "},
-            indoc! {"
-                /// Waits for the lock, giving up after a minute. So a
-                ///
-                /// stuck holder never blocks the caller for long.
-                fn wait() {}
-            "},
-        ),
-        [
-            "~ /// Waits for the lock, giving up after a minute.[ So a]",
-            "- /// [So a ]stuck holder never blocks the caller for [good].",
-            "+ /// stuck holder never blocks the caller for [long].",
-        ]
-    );
+    assert_eq!(exempt, []);
     let paragraph = indoc! {"
         The harbor office keeps a log of every vessel that enters or leaves the
         harbor, and answers questions about it.
@@ -420,34 +351,32 @@ fn breaks_that_are_no_space_show_both_versions() {
         The harbormaster keeps a log of every vessel that enters or{spaces}
         leaves the harbor, and answers questions about it.
     ", spaces = "  "};
-    assert_eq!(
-        rows_of("README.md", paragraph, &hard),
-        [
-            "- The [harbor office] keeps a log of every vessel that enters or leaves the",
-            "- harbor, and answers questions about it.",
-            "+ The [harbormaster] keeps a log of every vessel that enters or  ",
-            "+ leaves the harbor, and answers questions about it.",
-        ]
+    assert_eq!(both_versions("README.md", paragraph, &hard), []);
+    let backslash = indoc! {r"
+        The harbormaster keeps a log of every vessel that enters or\
+        leaves the harbor, and answers questions about it.
+    "};
+    assert_eq!(both_versions("README.md", backslash, paragraph), []);
+    // The link is one word, so the line break inside its title shows; only the line break
+    // between the two sentences is a rewrap.
+    let exempt = both_versions(
+        "guide.rs",
+        indoc! {r#"
+            /// The guide is [here](/docs "Fast default mode").
+            /// It returns early.
+            fn guide() {}
+        "#},
+        indoc! {r#"
+            /// The guide is [here](/docs "Fast
+            /// default mode"). It returns promptly.
+            fn guide() {}
+        "#},
     );
-    assert_eq!(
-        rows_of(
-            "README.md",
-            indoc! {r"
-                The harbormaster keeps a log of every vessel that enters or\
-                leaves the harbor, and answers questions about it.
-            "},
-            paragraph,
-        ),
-        [
-            r"- The [harbormaster] keeps a log of every vessel that enters or[\]",
-            "- leaves the harbor, and answers questions about it.",
-            "+ The [harbor office] keeps a log of every vessel that enters or leaves the",
-            "+ harbor, and answers questions about it.",
-        ]
-    );
+    assert_eq!(exempt, [rewrap("\n/// ", " ")]);
 }
 
-/// A rewrap that changes a line ending, or the final newline, shows both versions.
+/// A rewrap that changes a line ending shows both versions, no line break put for a space: the
+/// whole paragraph's, one that moved with a line break, and the final newline.
 #[test]
 fn a_changed_line_ending_shows_both_versions() {
     let crlf = |text: &str| text.replace('\n', "\r\n");
@@ -459,39 +388,40 @@ fn a_changed_line_ending_shows_both_versions() {
         The harbormaster keeps a log of every vessel that enters or
         leaves the harbor, and answers questions about it.
     "};
-    let expected = [
-        "- The [harbor office] keeps a log of every vessel that enters or leaves the",
-        "- harbor, and answers questions about it.",
-        "+ The [harbormaster] keeps a log of every vessel that enters or",
-        "+ leaves the harbor, and answers questions about it.",
-    ];
-    assert_eq!(rows_of("README.md", &crlf(paragraph), rewrapped), expected);
+    assert_eq!(both_versions("README.md", &crlf(paragraph), rewrapped), []);
     assert_eq!(
-        rows_of("README.md", paragraph, rewrapped.trim_end()),
-        expected
+        both_versions("README.md", paragraph, rewrapped.trim_end()),
+        []
     );
-    // The comment's last line turns LF.
+    // The first line break turns CRLF as it moves, and a word changes.
+    let head = [crlf("Alpha\n"), "beta gamma revised.\n".to_owned()].concat();
+    assert_eq!(
+        both_versions(
+            "README.md",
+            indoc! {"
+                Alpha beta
+                gamma delta.
+            "},
+            &head
+        ),
+        []
+    );
     let head = [
-        crlf("/// Waits for the lock, giving up after a minute so a\n"),
-        "/// stuck holder never blocks the caller for long.\n".to_owned(),
-        crlf("fn wait() {}\n"),
+        crlf("/// Alpha\n"),
+        "/// beta gamma revised.\n".to_owned(),
+        "fn alpha() {}\n".to_owned(),
     ]
     .concat();
     assert_eq!(
-        rows_of(
-            "lock.rs",
-            &crlf(indoc! {"
-                /// Waits for the lock, giving up after a minute so a stuck holder never blocks
-                /// the caller for good.
-                fn wait() {}
-            "}),
-            &head,
+        both_versions(
+            "alpha.rs",
+            indoc! {"
+                /// Alpha beta
+                /// gamma delta.
+                fn alpha() {}
+            "},
+            &head
         ),
-        [
-            "- /// Waits for the lock, giving up after a minute so a stuck holder never blocks",
-            "- /// the caller for [good].",
-            "+ /// Waits for the lock, giving up after a minute so a",
-            "+ /// stuck holder never blocks the caller for [long].",
-        ]
+        []
     );
 }

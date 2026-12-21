@@ -7,7 +7,7 @@
 //!   follow different code, so the gaps before their first tokens are judged by the caller.
 //!   Between the words of a paragraph of prose paired with one on the other side, a space and a
 //!   soft line break put for each other are layout in Markdown and a rewrap in a comment, whose
-//!   other gaps are its text, a change where no line break comes or goes.
+//!   other gaps are its text.
 //! - Where one side inserts or deletes tokens, it has one gap more than the other. A run of
 //!   whole lines is one change from its first line's indentation through its last line's break,
 //!   when the line break before it and the indentation after it make up the other side's gap.
@@ -19,9 +19,6 @@
 //!   a comment.
 //!   Only the new side's gap shows: one only the old side had shows as nothing, the tokens
 //!   around it touching, so it is layout only where they may touch, as next to a bracket.
-//! - A change never holds a line break but in a run of whole lines, so a line shown once has
-//!   the line ending both versions have: a gap that breaks a line is layout, a rewrap or a
-//!   whitespace change.
 
 use std::ops::Range;
 
@@ -44,11 +41,11 @@ pub(super) enum Key<'a> {
     Proof(&'a [u8]),
     /// Between two words of a paragraph of comments paired with one on the other side: the
     /// comment's text, so a change of it changes the comment, but for a `soft` separator, a
-    /// space or a line break with the paragraph's margin, put for another, which is a rewrap.
+    /// space or a line break with the comment's margin, put for another, which is a rewrap.
     Comment { soft: bool },
-    /// A space or a soft line break, with the paragraph's continuation, between two words of a
-    /// Markdown paragraph paired with one on the other side, which the proof's soft-break rule
-    /// takes for a space, so another put for it is layout.
+    /// A space or a soft line break between two words of a Markdown paragraph paired with one on
+    /// the other side, which the proof's soft-break rule takes for a space, so another put for
+    /// it is layout.
     SoftBreak,
 }
 
@@ -383,30 +380,26 @@ enum Equivalence {
     None,
     /// The formatting proof, for gaps of whitespace: layout.
     Proven,
-    /// Being both soft separators of paired paragraphs of prose, margins included: a step of
-    /// this kind, layout in Markdown and a rewrap in a comment.
+    /// Being both soft separators of paired paragraphs of prose, a comment's margin included: a
+    /// step of this kind, layout in Markdown and a rewrap in a comment.
     Soft(EditKind),
     /// One of them being a comment's text, which no gap stands for but itself.
     Text,
 }
 
 /// How gap `old` became gap `new`, which `equivalence` relates: the same text; a step of the
-/// equivalence's kind where the two are soft separators, or layout where the proof shows two
-/// gaps of whitespace equivalent, and no line ending changes kind; a whitespace change where a
-/// line breaks, since a change never holds a line break; otherwise a change where either is a
-/// comment's text or holds more than whitespace, since bytes no token holds are never
-/// whitespace to judge, and a whitespace change.
+/// equivalence's kind where both are soft separators, whose paragraphs end their lines alike;
+/// a change where either is a comment's text or holds more than whitespace, since bytes no
+/// token holds are never whitespace to judge; layout where the proof shows two gaps of
+/// whitespace equivalent and no line ending changes kind; and otherwise a whitespace change.
 fn judged(old: &str, new: &str, equivalence: Equivalence) -> EditKind {
-    let endings = same_endings(old, new);
-    let whitespace = old.trim().is_empty() && new.trim().is_empty();
     match equivalence {
         _ if old == new => EditKind::Same,
-        Equivalence::Soft(kind) if endings => kind,
-        Equivalence::Proven if endings && whitespace => EditKind::Layout,
-        _ if old.contains('\n') || new.contains('\n') => EditKind::Whitespace,
+        Equivalence::Soft(kind) => kind,
         Equivalence::Text => EditKind::Changed,
-        _ if !whitespace => EditKind::Changed,
-        _ => EditKind::Whitespace,
+        _ if !old.trim().is_empty() || !new.trim().is_empty() => EditKind::Changed,
+        Equivalence::Proven if same_endings(old, new) => EditKind::Layout,
+        Equivalence::Proven | Equivalence::None => EditKind::Whitespace,
     }
 }
 
