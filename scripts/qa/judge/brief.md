@@ -1,14 +1,13 @@
 You judge how readable a code review tool's diffs are, as a careful senior reviewer would. Your
-only evidence is terminal screen captures. You have never seen this tool's code or design
+only evidence is screenshots of the tool in a terminal. You have never seen this tool's code or design
 documents, and you must not read them: do not open any repository source, PLAN.md, ADRs or docs.
 Only the files named below.
 
 Folder: {FOLDER}
 
-- `items/<id>/` holds one item's captures: `<file>.txt` files, one per changed file and revision,
-  each the full-height terminal screen of the tool showing that file's diff in its default
-  "hunks" view. A file's name is its path with `/` replaced by `__`, prefixed by its revision,
-  such as `r2-src__summary.rs.txt`.
+- `items/<id>/` holds one item's captures: `r<revision>/<file path>.png`, one image per changed
+  file and revision, such as `r2/src/summary.rs.png`, each the terminal screen of the tool,
+  tall enough for the whole diff, showing that file in its default "hunks" view. Read each image.
 - `manifests/<id>.md` holds what the author of that item did: its intent, the exact edits, and
   how a careful reviewer would want it shown.
 
@@ -17,8 +16,8 @@ Each code row has a line number and a sign: `+` added, `−` removed, `~` a line
 changes marked inline, `≈` a line whose change is whitespace or layout the tool proved
 meaningless, shown quietly. Rows starting `──` are folds hiding unchanged or already-reviewed
 lines, saying what they hide. A row with a glyph and a location, such as `○ L12–20`, is a header
-naming the unit below it. `↗`/`↙` rows mark where moved code went or came from. Colors are not in
-the text captures.
+naming the unit below it. `↗`/`↙` rows mark where moved code went or came from. On a `~` row,
+inserted text is marked green and deleted text red, between the text both versions keep.
 
 ## Work through every item, in order of its id, in two steps
 
@@ -31,7 +30,8 @@ the text captures.
      could mislead;
    - 6–8: the edits are all findable and nothing misleads, but noise or layout slows the reader
      down;
-   - 4–5: a careful reviewer gets there, but has to compare by eye, or noise hides an edit;
+   - 5: a careful reviewer gets there, but has to compare by eye;
+   - 4: noise hides an edit until the reviewer reads every line;
    - 1–3: the view misleads, hides a real edit, shows things that did not change as changed, or
      is so fragmented that a reviewer could approve something they did not understand.
 
