@@ -215,10 +215,94 @@ const SCENARIOS: &[Scenario] = &[
         }],
     },
     Scenario {
+        name: "reindent-into-a-go-closure",
+        // The closure's lines stand out; the re-indented open and copy read quiet.
+        revisions: &[|shown| {
+            shown.shows(
+                "upload/push.go",
+                &[
+                    "+ \t\terr := func() error {",
+                    "+ \t\t\tdefer file.Close()",
+                    "≈ \t\t\tfile, err := os.Open(path)",
+                ],
+            );
+        }],
+    },
+    Scenario {
+        name: "reindent-nest-list-items",
+        // The added words stand out; the nested items mark only their new indentation.
+        revisions: &[|shown| {
+            shown.shows(
+                "docs/release-checklist.md",
+                &[
+                    "release workflow{.}[, then check what it published:]",
+                    "~ [  ]- Check that the Homebrew cask was updated.",
+                ],
+            );
+        }],
+    },
+    Scenario {
+        name: "reindent-nest-under-a-new-key",
+        // The new key stands out; each moved setting marks only its new indentation.
+        revisions: &[|shown| {
+            shown.shows(
+                "deploy/values.yaml",
+                &[
+                    "+ server:",
+                    "~ [  ]port: 8080",
+                    "~   [  ]- https://notes.example.com",
+                ],
+            );
+        }],
+    },
+    Scenario {
+        name: "reindent-under-a-python-with",
+        // The `with` stands out; each line under it marks only its new indentation.
+        revisions: &[|shown| {
+            shown.shows(
+                "auth/token_cache.py",
+                &[
+                    "+         with self._lock:",
+                    "~         [    ]token, expires_at = self._tokens.get(",
+                    "~         [    ]return token",
+                ],
+            );
+        }],
+    },
+    Scenario {
+        name: "reindent-unwrap-an-if",
+        // The removed `if`, parameter and words stand out; the body reads quiet.
+        revisions: &[|shown| {
+            shown.shows(
+                "src/metrics.rs",
+                &[
+                    "-     if config.enabled {",
+                    "{config: &MetricsConfig, }registry",
+                    "≈     let elapsed = started.elapsed().as_secs_f64();",
+                ],
+            );
+        }],
+    },
+    Scenario {
         name: "reindent-wrap-in-if-let",
         // The new `if let` and the re-indented body read as one diff.
         revisions: &[|shown| {
             shown.shows("src/engine.rs", &["if let Some(ledger)", "≈ ", "~ "]);
+        }],
+    },
+    Scenario {
+        name: "reindent-wrap-in-try-catch",
+        // The `try`, `catch` and new field stand out; the wrapped body reads quiet.
+        revisions: &[|shown| {
+            shown.shows(
+                "src/contacts/sync.ts",
+                &[
+                    "+     try {",
+                    "+     } catch (error) {",
+                    "≈       const existing = await db.contacts.findByRemoteId(",
+                    "updated: 0[, failed: []] };",
+                ],
+            );
         }],
     },
     Scenario {

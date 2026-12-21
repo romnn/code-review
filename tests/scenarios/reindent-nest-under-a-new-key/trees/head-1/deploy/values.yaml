@@ -1,0 +1,15 @@
+replicas: 2
+image: registry.example.com/notes-api:1.7.3
+
+server:
+  port: 8080
+  readTimeout: 10s
+  writeTimeout: 10s
+  maxBodyBytes: 1048576
+  corsOrigins:
+    - https://notes.example.com
+    - https://admin.notes.example.com
+
+database:
+  host: postgres.internal
+  name: notes

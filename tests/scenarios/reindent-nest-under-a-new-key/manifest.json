@@ -1,0 +1,26 @@
+{
+  "intent": "Group the HTTP server's settings under a new `server` key, as the chart's templates now read them.",
+  "edits": [
+    "new `server:` key before `port`",
+    "`port`, `readTimeout`, `writeTimeout`, `maxBodyBytes` and `corsOrigins` with its two items move under it, indented one level"
+  ],
+  "want": "The new `server` key stands out, and the five settings read as moved under it with their values unchanged. YAML's indentation decides which key holds them, so they show as changed, but the reviewer never has to compare their values by eye.",
+  "trees": [
+    {
+      "name": "base-1",
+      "parent": null,
+      "message": "Configure the notes API"
+    },
+    {
+      "name": "head-1",
+      "parent": "base-1",
+      "message": "Group server settings"
+    }
+  ],
+  "revisions": [
+    {
+      "base": "base-1",
+      "head": "head-1"
+    }
+  ]
+}

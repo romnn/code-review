@@ -1,0 +1,26 @@
+{
+  "intent": "Make the token cache safe across threads: run the whole of `get` under the cache's lock.",
+  "edits": [
+    "new `with self._lock:` as the first line of `get`",
+    "the six lines of `get`'s body are indented one level under it"
+  ],
+  "want": "The new `with` line stands out. The body's lines read as re-indented and otherwise unchanged, so the reviewer can confirm at a glance that all six now run under the lock. Python's indentation decides what the `with` covers, so they still show as changed, never folded away.",
+  "trees": [
+    {
+      "name": "base-1",
+      "parent": null,
+      "message": "Cache access tokens"
+    },
+    {
+      "name": "head-1",
+      "parent": "base-1",
+      "message": "Hold the lock while reading or refreshing a token"
+    }
+  ],
+  "revisions": [
+    {
+      "base": "base-1",
+      "head": "head-1"
+    }
+  ]
+}

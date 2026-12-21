@@ -1,0 +1,28 @@
+{
+  "intent": "Close each file after uploading it rather than leaking it until `Push` returns: run the loop's body in a closure that defers `file.Close()`.",
+  "edits": [
+    "the doc comment gains `, closing each file before it opens the next`",
+    "new `err := func() error {` around the loop's body, which is re-indented one level",
+    "new `defer file.Close()` after the open",
+    "new `return nil` and `}()` closing the closure, and `if err != nil { return err }` after it"
+  ],
+  "want": "The closure's opening and closing lines, `defer file.Close()` and the new error check stand out. The re-indented open and copy lines read as unchanged, quiet.",
+  "trees": [
+    {
+      "name": "base-1",
+      "parent": null,
+      "message": "Upload files to the bucket"
+    },
+    {
+      "name": "head-1",
+      "parent": "base-1",
+      "message": "Close each file after its upload"
+    }
+  ],
+  "revisions": [
+    {
+      "base": "base-1",
+      "head": "head-1"
+    }
+  ]
+}
