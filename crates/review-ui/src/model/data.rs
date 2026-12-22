@@ -479,10 +479,6 @@ impl Model {
                     text_only,
                 }
             }
-            // Without a package row, the text shows, as it does where the data cannot.
-            Structured::Packages(lockfile) if lockfile.packages.is_empty() => DataShows::Fallback(
-                format!("No package changed · {} hides this", self.data_key()),
-            ),
             Structured::Packages(lockfile) => DataShows::Packages {
                 lockfile: Arc::clone(lockfile),
                 outside: view.units_changing_outside(
@@ -813,8 +809,8 @@ impl Model {
             let [head_holder, base_holder] = spans(|spot| spot.container_key.as_slice());
             let touching = |lines: fn(&Spot) -> &[Range<usize>]| {
                 spots().find_map(|(side, spot)| {
-                    let (unit, lines) = view.first_unit_touching(&path, side, lines(spot))?;
-                    Some((unit, side, lines.start))
+                    let (unit, line) = view.first_unit_touching(&path, side, lines(spot))?;
+                    Some((unit, side, line))
                 })
             };
             let (unit, side, line) = view
@@ -824,14 +820,13 @@ impl Model {
                 .or_else(|| touching(|spot| std::slice::from_ref(&spot.lines)))
                 .or_else(|| view.first_unit_changing(&path, head_brackets, base_brackets))
                 .or_else(|| view.first_unit_changing(&path, head_holder, base_holder))?;
-            // A hunk starts at a line of the new version.
-            Some((unit, (side == Side::Head).then_some(line)))
+            Some((unit, (side, line)))
         });
-        let Some((unit, line)) = target else {
+        let Some((unit, at)) = target else {
             self.set_status("No hunk shows this entry's text.");
             return;
         };
-        self.show_text_at(&path, unit, line, &entry.title());
+        self.show_text_at(&path, unit, Some(at), &entry.title());
     }
 
     /// Shows the text of the lockfile at `path` at the first hunk that changes a line of what
@@ -856,24 +851,24 @@ impl Model {
             [(Side::Head, new), (Side::Base, old)]
                 .into_iter()
                 .find_map(|(side, record)| {
-                    let (unit, lines) = view.first_unit_touching(path, side, &record?.changed)?;
-                    // A hunk starts at a line of the new version.
-                    Some((unit, (side == Side::Head).then_some(lines.start)))
+                    let (unit, line) = view.first_unit_touching(path, side, &record?.changed)?;
+                    Some((unit, (side, line)))
                 })
         });
-        let Some((unit, line)) = target else {
+        let Some((unit, at)) = target else {
             self.set_status("No hunk shows this package's text.");
             return;
         };
-        self.show_text_at(path, unit, line, change.name());
+        self.show_text_at(path, unit, Some(at), change.name());
     }
 
-    /// Shows the text of the data file at `path` at the hunk of `unit` that starts at `line` of
-    /// the new version, or its first, and says it shows `what`.
+    /// Shows the text of the data file at `path` at the hunk of `unit`, and says it shows
+    /// `what`: with `at`, its hunk that holds that line of that version, the line in view, and
+    /// else its first hunk.
     ///
     /// The hunk shows its code: unfolded where the reviewer folded it or it folds as approved,
     /// and a noise file's change expanded from its rule.
-    fn show_text_at(&mut self, path: &str, unit: UnitId, line: Option<usize>, what: &str) {
+    fn show_text_at(&mut self, path: &str, unit: UnitId, at: Option<(Side, usize)>, what: &str) {
         let view = if self.shows_packages() {
             "packages"
         } else {
@@ -887,8 +882,11 @@ impl Model {
         if noise {
             self.folds.expanded.insert(unit);
         }
-        self.pending_nav
-            .set_destination(Some(super::selected::Destination::Unit { unit, line }));
+        let destination = match at {
+            Some((side, line)) => super::selected::Destination::Line { unit, side, line },
+            None => super::selected::Destination::Unit { unit, line: None },
+        };
+        self.pending_nav.set_destination(Some(destination));
         self.request_layout();
         self.revealed();
         self.set_status(format!(
@@ -1037,6 +1035,10 @@ fn read_data(review: &Review, pair: &DataPair, wanted: &dyn Fn() -> bool) -> Opt
         Compares::Paths(DataFormat::Yaml) => diff_yaml(&old, &new),
         Compares::Packages => {
             return Some(match diff_cargo_lock(&old, &new) {
+                // Without a package row, the text shows, as it does where the data cannot.
+                Ok(lockfile) if lockfile.packages.is_empty() => {
+                    Structured::Fallback("no package changed".to_owned())
+                }
                 Ok(lockfile) => Structured::Packages(Arc::new(lockfile)),
                 Err(fallback) => Structured::Fallback(fallback.to_string()),
             });

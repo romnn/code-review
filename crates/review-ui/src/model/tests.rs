@@ -20980,6 +20980,76 @@ fn enter_on_a_package_shows_its_hunk() {
     }
 }
 
+/// Enter on a package whose line lies deep in a tall hunk, as the last of many packages added
+/// at the end or removed from it, keeps that hunk selected and shows the package's own line,
+/// in either view: the new version's for an addition, the old one's for a removal.
+#[test]
+fn enter_on_a_package_shows_its_line_in_a_tall_hunk() {
+    use review_core::Side;
+
+    let record = |name: &str| {
+        formatdoc! {r#"
+            [[package]]
+            name = "{name}"
+            version = "0.1.0"
+            source = "registry+https://example.com/index"
+        "#}
+    };
+    let lockfile = |names: &[String]| {
+        let records: Vec<String> = names.iter().map(|name| record(name)).collect();
+        formatdoc! {"
+            version = 4
+
+            {}", records.join("\n")}
+    };
+    let kept: Vec<String> = (0..5).map(|index| format!("anvil{index:02}")).collect();
+    let many: Vec<String> = (0..20).map(|index| format!("zeal{index:02}")).collect();
+    let short = lockfile(&kept);
+    let long = lockfile(&[kept, many].concat());
+    let header = long
+        .lines()
+        .position(|line| line == r#"name = "zeal19""#)
+        .unwrap()
+        - 1;
+    let added = (&short, &long, Side::Head);
+    let removed = (&long, &short, Side::Base);
+    for (old, new, side) in [added, removed] {
+        for view in VIEWS {
+            let dir = tempfile::tempdir().unwrap();
+            let review = review_of(
+                dir.path(),
+                &[("Cargo.lock", old.clone())],
+                &[("Cargo.lock", new.clone())],
+            );
+            let mut host = lockfile_shown(review, view);
+            host.dispatch(Action::LastHunk);
+            act(&mut host, Action::Activate);
+            let model = host.model();
+            assert_eq!(
+                status_text(model),
+                "Showing the text of zeal19 · d shows the packages again"
+            );
+            let hunk = model.hunk_rows[model.hunk().unwrap()].clone();
+            let (row, half) = model.rows.row_of_line(side, header).unwrap();
+            let screen = model.rows.screen_row_of(row, half, 0);
+            assert!(
+                hunk.contains(&screen),
+                "{side:?} {view:?}: the hunk holds it"
+            );
+            let viewport = model.grid().viewports.diff.unwrap();
+            assert!(
+                scroll::rows(hunk.len()) > viewport,
+                "{side:?} {view:?}: the hunk is taller than the diff"
+            );
+            let top = model.diff_scroll.target();
+            assert!(
+                scroll::rows(screen) >= top && scroll::rows(screen + 1) <= top + viewport,
+                "{side:?} {view:?}: the package's line shows"
+            );
+        }
+    }
+}
+
 /// Enter on the count of the hunks that change the lockfile outside its packages shows the
 /// first of them, its code shown: the lockfile's own version.
 #[test]
@@ -21088,7 +21158,7 @@ fn the_view_switch_keeps_the_selected_package() {
 #[test]
 fn enter_on_a_split_package_skips_the_table_between() {
     let dir = tempfile::tempdir().unwrap();
-    let lockfile = |note: &str, flag: bool| {
+    let lockfile = |patch: &str, flag: bool| {
         formatdoc! {r#"
             version = 4
 
@@ -21096,8 +21166,8 @@ fn enter_on_a_split_package_skips_the_table_between() {
             name = "quill"
             version = "0.4.1"
 
-            [metadata]
-            note = "{note}"
+            [[patch.unused]]
+            name = "{patch}"
             first = 1
             second = 2
             third = 3
@@ -21112,8 +21182,8 @@ fn enter_on_a_split_package_skips_the_table_between() {
     };
     let review = review_of(
         dir.path(),
-        &[("Cargo.lock", lockfile("one", false))],
-        &[("Cargo.lock", lockfile("two", true))],
+        &[("Cargo.lock", lockfile("wick", false))],
+        &[("Cargo.lock", lockfile("weft", true))],
     );
     let mut host = lockfile_shown(review, crate::config::DiffView::Hunks);
     assert_eq!(
@@ -21126,7 +21196,12 @@ fn enter_on_a_split_package_skips_the_table_between() {
     act(&mut host, Action::Activate);
     let code = selected_code(host.model());
     assert!(code.contains(&"flag = true".to_owned()), "{code:?}");
-    assert!(!code.iter().any(|line| line.contains("note")), "{code:?}");
+    assert!(
+        !code
+            .iter()
+            .any(|line| line.contains("wick") || line.contains("weft")),
+        "{code:?}"
+    );
 }
 
 /// The hunks outside the packages are found by their lines: a comment deleted of two alike
@@ -21177,7 +21252,7 @@ fn the_hunks_outside_the_packages_are_found_by_their_lines() {
 }
 
 /// A lockfile whose packages are the same, as when only a blank line was added, shows its
-/// text under a line that says so.
+/// text under a line that says so, and its data view reports why.
 #[test]
 fn a_lockfile_without_a_package_change_shows_its_text() {
     let dir = tempfile::tempdir().unwrap();
@@ -21199,6 +21274,10 @@ fn a_lockfile_without_a_package_change_shows_its_text() {
     let host = lockfile_shown(review, crate::config::DiffView::Hunks);
     let model = host.model();
     assert!(!model.shows_data());
+    assert_eq!(
+        model.data_state(),
+        Some(DataState::Fallback("no package changed".to_owned()))
+    );
     assert_eq!(model.rows.hunks.len(), 1, "its hunk shows");
     assert!(
         model
@@ -21206,7 +21285,7 @@ fn a_lockfile_without_a_package_change_shows_its_text() {
             .all_rows()
             .iter()
             .filter_map(rows::Row::note)
-            .any(|note| note.text == "No package changed · d hides this"),
+            .any(|note| note.text == "No data view: no package changed · d hides this"),
         "the line says why"
     );
 }

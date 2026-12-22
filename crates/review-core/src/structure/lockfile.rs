@@ -17,8 +17,10 @@
 //!   pinned commit changed, which is part of its source.
 //!
 //! An empty version, which stands for one the file does not have, lists no package, so every
-//! package of an added or deleted lockfile is added or removed. Only the formats Cargo writes
-//! are read: those it marks with `version = 3` or `4`, and the unmarked ones before them.
+//! package of an added or deleted lockfile is added or removed. Only the formats whose package
+//! data the records hold are read: those Cargo marks with `version = 3` or `4`, and the
+//! unmarked one before them, but not its first, which keeps a package in `[root]` and checksums
+//! in `[metadata]`.
 //!
 //! What changed outside the packages is left to the text: the diff holds the lines of the
 //! changed packages' records, and a text unit that changes any other line changes the lockfile
@@ -36,6 +38,10 @@ use crate::view::Side;
 /// The lockfile formats Cargo marks with a `version`, which are read with the unmarked ones
 /// before them.
 const FORMATS: [i64; 2] = [3, 4];
+
+/// The tables where Cargo's first lockfile format keeps package data the records leave out: a
+/// package in `root`, and checksums in `metadata`.
+const LEGACY: [&str; 2] = ["root", "metadata"];
 
 /// A package as one version of a lockfile records it, in a change.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -131,7 +137,9 @@ impl PackageChange {
 /// # Errors
 ///
 /// Returns a [`Fallback`] when a version is not valid TOML or exceeds the reader's bounds,
-/// [`Fallback::LockfileFormat`] when it is in a format Cargo does not write, [`Fallback::Package`]
+/// [`Fallback::LockfileFormat`] when it is in a format Cargo does not write,
+/// [`Fallback::LegacyLockfile`] when it keeps package data as Cargo's first format did,
+/// [`Fallback::Package`]
 /// when it has a package without a name and a version as strings or a `package` that is no
 /// list of tables, and [`Fallback::RepeatedPackage`] when it lists one name, source and
 /// version twice.
@@ -374,12 +382,22 @@ impl Record<'_> {
     }
 }
 
-/// Checks that `document`, the `side` version of a lockfile, is in a format Cargo writes: one
-/// it marks with a `version` of [`FORMATS`], or none, as the formats before them.
+/// Checks that `document`, the `side` version of a lockfile, is in a format whose package data
+/// its records hold: one Cargo marks with a `version` of [`FORMATS`], or none, as the formats
+/// before them, but for the first one's [`LEGACY`] tables.
 fn format(document: &Document<'_>, side: Side) -> Result<(), Fallback> {
     let Shape::Object(members) = &document.root.shape else {
         return Ok(());
     };
+    if let Some(legacy) = members
+        .iter()
+        .find(|member| LEGACY.contains(&member.key.as_str()))
+    {
+        return Err(Fallback::LegacyLockfile {
+            side,
+            table: legacy.key.clone(),
+        });
+    }
     let Some(marked) = find(members, "version") else {
         return Ok(());
     };
@@ -662,8 +680,8 @@ mod tests {
                 name = "quill"
                 version = "0.4.1"
 
-                [metadata]
-                note = "{note}"
+                [[patch.unused]]
+                name = "{note}"
 
                 [package.extra]
                 flag = {flag}
@@ -676,7 +694,7 @@ mod tests {
         assert_eq!(keys, &["extra"]);
         assert_eq!(old.changed, std::slice::from_ref(&(7..9)));
         assert_eq!(new.changed, std::slice::from_ref(&(7..9)));
-        // The record's declarations, with the blank lines next to them, around `[metadata]`.
+        // The record's declarations, with the blank lines next to them, around the patch.
         assert_eq!(diff.new_listed, [0..4, 6..9]);
         Ok(())
     }
@@ -809,8 +827,9 @@ mod tests {
         Ok(())
     }
 
-    /// Only the lockfile formats Cargo writes are read: those it marks with `version = 3` or
-    /// `4`, and the unmarked ones before them.
+    /// Only the lockfile formats whose package data the records hold are read: those Cargo
+    /// marks with `version = 3` or `4`, and the unmarked one before them, but not its first,
+    /// which keeps a package in `[root]` and checksums in `[metadata]`.
     #[test]
     fn only_the_formats_cargo_writes() -> eyre::Result<()> {
         let packages = [registry("quill", "0.4.1", "aa")];
@@ -823,6 +842,31 @@ mod tests {
             Err(Fallback::LockfileFormat {
                 side: Side::Head,
                 found: "5".to_owned()
+            })
+        );
+        let checksums = formatdoc! {r#"
+            {unmarked}
+            [metadata]
+            "checksum quill 0.4.1 (registry+https://example.com/index)" = "aa"
+        "#};
+        assert_eq!(
+            diff_cargo_lock(&checksums, &unmarked),
+            Err(Fallback::LegacyLockfile {
+                side: Side::Base,
+                table: "metadata".to_owned()
+            })
+        );
+        let root = formatdoc! {r#"
+            [root]
+            name = "loom"
+            version = "0.1.0"
+
+            {unmarked}"#};
+        assert_eq!(
+            diff_cargo_lock(&unmarked, &root),
+            Err(Fallback::LegacyLockfile {
+                side: Side::Head,
+                table: "root".to_owned()
             })
         );
         Ok(())

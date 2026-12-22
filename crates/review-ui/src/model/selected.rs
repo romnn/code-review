@@ -121,6 +121,12 @@ pub(super) enum Destination {
     Reveal,
     /// Select a hunk of a unit in the newly installed rows.
     Unit { unit: UnitId, line: Option<usize> },
+    /// Select the hunk of `unit` that holds zero-based `line` of `side`, and show that line.
+    Line {
+        unit: UnitId,
+        side: review_core::Side,
+        line: usize,
+    },
     /// Open the file the review was quit in at the first hunk of `unit`, in view at once, or,
     /// where it has none, as [`Self::OpenFile`] does.
     Saved(UnitId),
@@ -1335,6 +1341,19 @@ impl Model {
                 {
                     self.go_to(On::Hunk(hunk));
                     self.reveal_hunk();
+                }
+            }
+            Destination::Line { unit, side, line } => {
+                let head = (side == review_core::Side::Head).then_some(line);
+                if self.mode == Mode::Diff
+                    && let Some(hunk) = self
+                        .rows
+                        .hunk_of(unit, head)
+                        .and_then(|hunk| self.rows.hunks.get(hunk))
+                        .cloned()
+                {
+                    self.go_to(On::Hunk(hunk));
+                    self.reveal_line(side, line);
                 }
             }
             Destination::Advance(advance) => {

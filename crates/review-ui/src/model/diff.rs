@@ -69,6 +69,22 @@ impl Model {
         }
     }
 
+    /// Scrolls the selected hunk into view as the hunk keys do, and then its row of zero-based
+    /// `line` of `side`, with as much of the hunk as fits, as a search match shows, where the
+    /// hunk is too tall to show it from its start.
+    pub(super) fn reveal_line(&mut self, side: review_core::Side, line: usize) {
+        self.reveal_hunk();
+        let hunk_rows = self.hunk().and_then(|hunk| self.hunk_rows.get(hunk));
+        let screen = self
+            .rows
+            .row_of_line(side, line)
+            .map(|(row, half)| self.rows.screen_row_of(row, half, 0))
+            .filter(|screen| hunk_rows.is_some_and(|rows| rows.contains(screen)));
+        if let Some(screen) = screen {
+            self.reveal_match(screen..screen + 1);
+        }
+    }
+
     /// Where the diff first shows a file: its selected hunk at the reading line, or in the
     /// middle, wherever it starts; `None` before the diff is laid out.
     pub(super) fn hunk_landing(&self) -> Option<f64> {

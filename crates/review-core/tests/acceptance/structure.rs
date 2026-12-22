@@ -71,20 +71,20 @@ fn a_structural_edit_leads_to_its_text_hunk() -> eyre::Result<()> {
     let removed = lines_of(BEFORE, &removed.bytes);
     let found =
         view.first_unit_touching("settings.json", Side::Base, std::slice::from_ref(&removed));
-    let Some((unit, lines)) = found else {
+    let Some((unit, line)) = found else {
         eyre::bail!("the removal touches no unit");
     };
-    assert_eq!(lines, removed);
+    assert_eq!(line, removed.start);
     let summary = units.iter().find(|summary| summary.id == unit);
     assert!(summary.is_some_and(|summary| summary.removed.contains(r#""port": 8080"#)));
 
     // The first span a unit changes is the one found; the unchanged line before it is not.
     let replaced = lines_of(AFTER, &replacement.bytes);
     let found = view.first_unit_touching("settings.json", Side::Head, &[0..1, replaced.clone()]);
-    let Some((unit, lines)) = found else {
+    let Some((unit, line)) = found else {
         eyre::bail!("the replacement touches no unit");
     };
-    assert_eq!(lines, replaced);
+    assert_eq!(line, replaced.start);
     let summary = units.iter().find(|summary| summary.id == unit);
     assert!(summary.is_some_and(|summary| summary.added.contains(r#""level": "debug""#)));
 

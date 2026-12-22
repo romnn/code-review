@@ -1,7 +1,7 @@
 //! A read-only view of one revision: its units with their states, interdiffs, notes, moves and
 //! progress counts.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ops::Range;
 
 use serde::Serialize;
@@ -1558,8 +1558,10 @@ impl Changes<'_> {
         shown
     }
 
-    /// Returns the first of `spans`, ranges of zero-based lines on `side` of the file shown at
-    /// `path`, that a chunk unit of that file changes, with the first unit that changes it.
+    /// Returns the first unit of the file shown at `path` that changes one of `spans`, ranges
+    /// of zero-based lines on `side`, the first span such a unit changes, with the first line of
+    /// that span it changes, or, where it changes only the other version there, the line it
+    /// changes before.
     ///
     /// It takes a reader from stretches of that version, such as the changed values of a
     /// [`structure`](crate::structure) comparison, to the text hunk that shows the first of
@@ -1573,7 +1575,7 @@ impl Changes<'_> {
         path: &str,
         side: Side,
         spans: &[Range<usize>],
-    ) -> Option<(UnitId, Range<usize>)> {
+    ) -> Option<(UnitId, usize)> {
         // No spans need no chunks, which are collected and sorted per call.
         if spans.is_empty() {
             return None;
@@ -1583,7 +1585,7 @@ impl Changes<'_> {
             let &(range, _, unit) = chunks.get(chunk_at(&chunks, lines.start))?;
             range
                 .changes_within(lines.clone())
-                .then(|| (unit, lines.clone()))
+                .then(|| (unit, range.start.max(lines.start)))
         })
     }
 
@@ -1591,8 +1593,8 @@ impl Changes<'_> {
     /// sorted stretches of lines apart of each version, and those without lines, such as a
     /// mode change, in the file's order.
     ///
-    /// The file's chunks of each version are sorted once and walked with its stretches, each
-    /// once.
+    /// The file holds its units in position order, so their lines rise in both versions: one
+    /// walk over them moves a cursor through each version's stretches, past each stretch once.
     #[must_use]
     pub fn units_changing_outside(
         &self,
@@ -1600,36 +1602,26 @@ impl Changes<'_> {
         old: &[Range<usize>],
         new: &[Range<usize>],
     ) -> Vec<UnitId> {
-        let mut outside = HashSet::new();
-        for (side, within) in [(Side::Base, old), (Side::Head, new)] {
-            let mut stretches = within.iter().peekable();
-            for (lines, _, unit) in self.chunks_by_line(path, side) {
-                if lines.len == 0 {
-                    continue;
-                }
-                while stretches
-                    .next_if(|stretch| stretch.end <= lines.start)
-                    .is_some()
-                {}
-                let inside = stretches.peek().is_some_and(|stretch| {
-                    stretch.start <= lines.start && lines.end() <= stretch.end
-                });
-                if !inside {
-                    outside.insert(unit);
-                }
-            }
-        }
-        self.diff
+        let mut outside = Vec::new();
+        for file in self
+            .diff
             .files
             .iter()
             .filter(|file| file.display_path() == path)
-            .flat_map(|file| &file.units)
-            .filter(|&&index| {
-                outside.contains(&self.id(index))
-                    || self.diff.unit(index).and_then(Unit::chunk).is_none()
-            })
-            .map(|&index| self.id(index))
-            .collect()
+        {
+            let (mut old, mut new) = (old.iter().peekable(), new.iter().peekable());
+            for &index in &file.units {
+                let leaves = self
+                    .diff
+                    .unit(index)
+                    .and_then(Unit::chunk)
+                    .is_none_or(|chunk| leaves(chunk.old, &mut old) || leaves(chunk.new, &mut new));
+                if leaves {
+                    outside.push(self.id(index));
+                }
+            }
+        }
+        outside
     }
 
     /// Returns the unit of the file shown at `path` that shows the first of `head` and then of
@@ -1877,6 +1869,24 @@ struct Stretches<'s, 'c> {
 
 fn chunk_at(chunks: &[(LineRange, &Chunk, UnitId)], line: usize) -> usize {
     chunks.partition_point(|(range, ..)| range.end() <= line)
+}
+
+/// Whether `lines`, one version's lines of a chunk, hold a line outside `stretches`, sorted
+/// stretches of lines apart of that version, which it moves past those that end before `lines`.
+fn leaves(
+    lines: LineRange,
+    stretches: &mut std::iter::Peekable<std::slice::Iter<'_, Range<usize>>>,
+) -> bool {
+    if lines.len == 0 {
+        return false;
+    }
+    while stretches
+        .next_if(|stretch| stretch.end <= lines.start)
+        .is_some()
+    {}
+    !stretches
+        .peek()
+        .is_some_and(|stretch| stretch.start <= lines.start && lines.end() <= stretch.end)
 }
 
 /// Whether an edit of `chunk` that changes tokens covers a byte of `bytes`, a range of its text

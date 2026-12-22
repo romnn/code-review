@@ -59,8 +59,10 @@ rendered, though a GitHub workflow's `${{ }}` is plain YAML text.
   `+ foo 0.3.1`, or a removal, `− bar 2.0.0`: a renamed package, or a Git package whose pinned
   commit changed, which is part of its source. A name that comes from more than one source
   across both versions shows each row's source. A lockfile added or deleted lists every package
-  as added or removed, its missing version read as empty. Only the formats Cargo writes are
-  read, those it marks with `version = 3` or `4` and the unmarked ones before them.
+  as added or removed, its missing version read as empty. Only the formats whose package data
+  the records hold are read: those Cargo marks with `version = 3` or `4`, and the unmarked one
+  before them, but not its first, which keeps a package in `[root]` and checksums in
+  `[metadata]`, so a change there would list no package.
 - **The text accounts for what changed outside the packages.** The rows are quiet, one per
   package in the order of their names, then one counting the text units that change the
   lockfile outside these packages: each that changes a line outside the listed packages'
@@ -68,15 +70,18 @@ rendered, though a GitHub workflow's `${{ }}` is plain YAML text.
   record is its declarations, apart where another table splits it, each with the blank lines
   next to it, which Cargo writes between records; a comment between records is the lockfile's
   own. So a comment deleted from the header counts, and one edited inside a listed record
-  belongs to it. A change of layout alone, which holds no data, lists no package; a lockfile
-  whose packages are the same shows its text under a line saying so, and one in a format Cargo
-  does not write, without a name and a version as strings for every package, or listing a
-  package twice shows it under why.
+  belongs to it. A change of layout alone, which holds no data, lists no package. A lockfile
+  whose packages are the same shows its text under a line saying so, the read classed as a
+  fallback once it completes, and one in a format not read, without a name and a version as
+  strings for every package, or listing a package twice shows it under why.
 - **Enter on a package shows its text there; the packages mark nothing.** Each row is a stop for
   `j` and `k`, and Find searches them, a match selecting its row as a click does. Enter shows
   the text at the first hunk that changes what changed of the package, its members that differ
-  or the record only one version has, in the new version and then in the old one; on the count,
-  at the first hunk it counts. Showing the text turns the packages off for that file, as `d`
+  or the record only one version has, in the new version and then in the old one, and shows the
+  first line of it that hunk changes, with as much of the hunk as fits, as a search match
+  shows, so a package deep in a tall hunk, as the last of many added together, is on screen
+  when the text is; on the count, at the first hunk it counts. Showing the text turns the
+  packages off for that file, as `d`
   does, in either view; `d` shows them again, and switching the view keeps the selected
   package. A package's checksum, source and dependencies stay folded, and one unit may hold
   several packages' changes, so the packages show no unit whole and mark nothing: a review key
@@ -219,7 +224,7 @@ rendered, though a GitHub workflow's `${{ }}` is plain YAML text.
   one it came from, never to one that only changes a bracket's line for something else, and
   then to the first that deletes or inserts that array's or object's own key, as when two
   arrays only swapped names. The text
-  shows at that hunk, revealed as a jump is
+  shows at that hunk, the first of the entry's lines it changes in view, revealed as a jump is
   ([ADR 11](0011-a-held-review-key-acts-only-on-what-its-press-began-on.md)), so a held key
   marks nothing it did not begin on. Each entry's lines and keys are found as the data is read,
   and Enter looks each up against the file's sorted chunks by binary search, and a key's bytes

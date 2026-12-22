@@ -374,6 +374,19 @@ pub enum Fallback {
         /// The format it names, as spelled.
         found: String,
     },
+    /// A lockfile version keeps package data where only Cargo's first lockfile format kept it,
+    /// which the comparison does not read: a package in `[root]` or checksums in `[metadata]`.
+    #[error(
+        "the {} version keeps package data in [{table}], as Cargo's first lockfile format did, \
+         which is not read",
+        version(*.side)
+    )]
+    LegacyLockfile {
+        /// The version.
+        side: Side,
+        /// The table that holds it, `root` or `metadata`.
+        table: String,
+    },
     /// A lockfile version lists one package, by its name, source and version, twice.
     #[error("the {} version lists a package twice, again at line {line}", version(*.side))]
     RepeatedPackage {
