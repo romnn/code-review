@@ -23929,3 +23929,67 @@ mod opening {
         );
     }
 }
+
+/// Across the width the gutter numbers the head file alone: a removed line shows no number, so
+/// the column never repeats or runs backwards.
+#[test]
+fn the_unified_gutter_numbers_only_the_head_file() {
+    use crate::paint::Palette;
+    use crate::paint::code::{At, code_cell};
+    let dir = tempfile::tempdir().unwrap();
+    let base = indoc::indoc! {"
+        fn total(items: &[u32]) -> u32 {
+            let mut sum = 0;
+            for item in items {
+                sum += item;
+            }
+            sum
+        }
+    "};
+    let head = indoc::indoc! {"
+        fn total(items: &[u32]) -> u32 {
+            items.iter().sum()
+        }
+    "};
+    let review = crate::testing::review_of(dir.path(), &[("a.rs", base)], &[("a.rs", head)]);
+    let mut settings = settings();
+    settings.appearance.applied.view = crate::config::DiffView::Hunks;
+    settings.appearance.applied.layout = crate::config::DiffLayout::Unified;
+    let mut host = Host::open_with(review, settings);
+    host.update(|model| model.show_file("a.rs"));
+    host.settle();
+    let model = host.model();
+    let palette = Palette::of(model);
+    let numbered: Vec<(rows::RowKind, String)> = screen_rows(model)
+        .filter_map(|(index, row)| {
+            let cell = row.cells().next()?;
+            let at = At {
+                row: index,
+                line: &row,
+                column: Column::Whole,
+            };
+            Some((cell.kind, code_cell(model, &palette, at, cell).number.text))
+        })
+        .collect();
+    assert!(
+        numbered
+            .iter()
+            .any(|(kind, _)| *kind == rows::RowKind::Removed),
+        "{numbered:?}"
+    );
+    for (kind, number) in &numbered {
+        assert_eq!(
+            number.is_empty(),
+            *kind == rows::RowKind::Removed,
+            "{numbered:?}"
+        );
+    }
+    let numbers: Vec<usize> = numbered
+        .iter()
+        .filter_map(|(_, number)| number.parse().ok())
+        .collect();
+    assert!(
+        numbers.windows(2).all(|pair| pair[0] < pair[1]),
+        "{numbers:?}"
+    );
+}

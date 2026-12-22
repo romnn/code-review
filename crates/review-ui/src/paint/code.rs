@@ -518,8 +518,9 @@ fn gutter(cell: &Cell, column: Column, selected: bool, palette: &Palette) -> Pie
     let nested = is_nested(cell);
     // Each half of a pair numbers its own side: the left the base (or a nested diff's old
     // side), the right the head.
-    // Across the width, a nested line has no single number, except a line of moved code where
-    // it arrived, which is a line of this file: an old line of a move's edits has none.
+    // Across the width the column numbers the head file alone, so it never repeats or runs
+    // backwards: a removed line has no number there, and a nested line none either, except a line
+    // of moved code where it arrived, which is a line of this file.
     let line = match column {
         Column::Left => cell.base,
         Column::Right => cell.head.as_ref().map(|head| head.line),
@@ -527,7 +528,7 @@ fn gutter(cell: &Cell, column: Column, selected: bool, palette: &Palette) -> Pie
             cell.head.as_ref().map(|head| head.line)
         }
         Column::Whole if nested => None,
-        Column::Whole => cell.head.as_ref().map(|head| head.line).or(cell.base),
+        Column::Whole => cell.head.as_ref().map(|head| head.line),
     };
     let number = match line {
         Some(line) => format!("{}", line + 1),
