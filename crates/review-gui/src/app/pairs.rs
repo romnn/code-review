@@ -34,7 +34,6 @@ use review_ui::rows::{Cell as RowCell, Layout, Pair, Row};
 use review_ui::text::{Column, Pane};
 
 use super::measure::DIVIDER;
-use super::render::frame_bar;
 use super::select::{CutOff, SLACK, SelectedRegions, cut_off};
 use super::{PaintedLine, ReviewApp};
 use crate::color::to_gpui;
@@ -195,7 +194,11 @@ impl ReviewApp {
             .h(px(self.sizes().row_height()))
             .whitespace_nowrap()
             .when_some(frame.band(colors).map(to_gpui), gpui::Styled::bg)
-            .child(frame_bar(frame, colors))
+            .child(self.frame_bar(
+                frame,
+                line_background(colors, &[frame.band(colors)]),
+                colors,
+            ))
             .child(left)
             .child(
                 div()

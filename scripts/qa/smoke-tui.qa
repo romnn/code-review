@@ -101,7 +101,7 @@ expect "row_count":44,
 # copy-on-select is off by default, and `y`, as Ctrl+C, copies it to the clipboard and the
 # primary selection; a press on a hunk's header selects that hunk, and one on a rule of
 # unchanged lines shows more of them.
-drag 44 8 58 10
+drag 45 8 59 10
 state
 expect "selection":\{"pane":"Diff","column":"Whole","anchor":\[6,4\],"head":\[8,19\]\}
 # Still the sheet's key copied above.
@@ -219,15 +219,15 @@ shot 17-clipped
 drag 34 25 97 25
 key y
 clipboard
-expect ^"        \*self\.balances\.entry\(entry\.account\.clone\(\)\)\.or_insert\(0\)"$
-drag 42 25 45 25
+expect ^"        \*self\.balances\.entry\(entry\.account\.clone\(\)\)\.or_insert\(0"$
+drag 43 25 46 25
 key y
 clipboard
 expect ^"\*sel"$
 drag 97 25 34 25
 key y
 clipboard
-expect ^"        \*self\.balances\.entry\(entry\.account\.clone\(\)\)\.or_insert\(0\)"$
+expect ^"        \*self\.balances\.entry\(entry\.account\.clone\(\)\)\.or_insert\(0"$
 key shift-right
 state
 expect "text_offset":2[0-9]\.0,

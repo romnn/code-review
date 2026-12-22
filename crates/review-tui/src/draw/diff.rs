@@ -1,8 +1,9 @@
 //! The diff pane: the selected file's header, its rows, and the card of its loading, empty and
 //! error states.
 //!
-//! A code row is review-gui's: the bar along a hunk's left edge (`█` in the selected hunk, `▋`
-//! in the others), the line number, the sign and the code, on the line's background.
+//! A code row is review-gui's: the bar along a hunk's left edge (`█` in the selected hunk, `▌`
+//! in the others, capped half a row short at the hunk's ends) and the `A` beside it on a row
+//! approved automatically, the line number, the sign and the code, on the line's background.
 //! Side by side, each half has its own gutter and sign, a `│` divides them, padding is hatched,
 //! and the code of every row moves by the model's text offset while gutters and the tool's own
 //! rows stay put.
@@ -18,7 +19,7 @@ use review_ui::model::DrawnRow;
 use review_ui::model::DrawnText;
 use review_ui::model::Model;
 use review_ui::paint::annotation::{self, Annotation, HunkHeader, NotePan, Scope, TAG_GAP_CELLS};
-use review_ui::paint::code::{self, At, ClipMark, CodeCell, Frame};
+use review_ui::paint::code::{self, At, Bar, Cap, ClipMark, CodeCell, Frame};
 use review_ui::paint::display::{self, DisplayLine};
 use review_ui::paint::header::{self, FileHeader, Meter, StateCard};
 use review_ui::paint::{Ink, Palette, Piece, Room};
@@ -216,12 +217,30 @@ fn gap_at(label: &Piece, indent: usize, at: RowAt) -> u16 {
     code_at.saturating_add(u16::try_from(review_ui::scroll::whole(shift)).unwrap_or(u16::MAX))
 }
 
-/// The bar along a hunk's rows at the row's left edge, in its state's color: the whole cell in
-/// the selected hunk and five eighths of it in the others, with no bar between hunks.
+/// The bar along a hunk's rows at the row's left edge, in its state's color, and the mark
+/// beside it, with no bar between hunks.
 fn frame_bar(painter: &mut Painter<'_>, palette: &Palette, frame: Frame, x: u16, y: u16, bg: Rgba) {
-    if let Some(color) = frame.bar(palette) {
-        let symbol = if frame.selected() { "█" } else { "▋" };
-        painter.graphic(x, y, symbol, Brush::new(color, bg));
+    if let Some(bar) = frame.bar(palette) {
+        painter.graphic(x, y, bar_glyph(bar), Brush::new(bar.color, bg));
+    }
+    if let Some(mark) = frame.mark(palette) {
+        painter.piece(x + 1, y, 1, &mark, bg);
+    }
+}
+
+/// The glyph of `bar` on one row: the whole cell when heavy and its left half otherwise, each
+/// capped end half a row short, so a row's height parts two hunks, and a one-row hunk a short
+/// bar of its own, as no block element is short at both ends.
+fn bar_glyph(bar: Bar) -> &'static str {
+    match (bar.cap, bar.heavy) {
+        (Cap::First, true) => "▄",
+        (Cap::Inner, true) => "█",
+        (Cap::Last, true) => "▀",
+        (Cap::Only, true) => "■",
+        (Cap::First, false) => "▖",
+        (Cap::Inner, false) => "▌",
+        (Cap::Last, false) => "▘",
+        (Cap::Only, false) => "▮",
     }
 }
 
@@ -918,6 +937,7 @@ mod tests {
     use ratatui::buffer::Buffer;
     use review_ui::config::Background;
     use review_ui::paint::Piece;
+    use review_ui::rows::Badge;
 
     use super::*;
     use crate::color::Colors;
@@ -927,6 +947,39 @@ mod tests {
         (0..buffer.area.width)
             .map(|x| buffer.cell((x, 0)).map_or("", |cell| cell.symbol()))
             .collect()
+    }
+
+    /// A hunk's bar shows where the hunk starts and ends, half a row short at a capped end and
+    /// a short bar of its own for a one-row hunk, across the whole cell in the selected hunk and
+    /// half of it in the others, and `A` stands beside it on a row approved automatically.
+    #[test]
+    fn the_bar_shows_its_caps_and_the_mark_beside_it() {
+        let (themes, _) = review_ui::theme::all(None);
+        let Some(theme) = themes.first() else {
+            panic!("built-in themes");
+        };
+        let palette = Palette::new(theme, None, None, Background::Bold);
+        let bg = opaque(palette.background);
+        let draw = |frame: Frame| {
+            let mut buffer = Buffer::empty(Rect::new(0, 0, FRAME, 1));
+            let mut painter = Painter::new(&mut buffer, Colors::TrueColor);
+            frame_bar(&mut painter, &palette, frame, 0, 0, bg);
+            row(&buffer)
+        };
+        let hunk = |badge, selected, cap| Frame::Hunk {
+            badge: Some(badge),
+            selected,
+            cap,
+        };
+        let caps = [Cap::First, Cap::Inner, Cap::Last, Cap::Only];
+        let open = caps.map(|cap| draw(hunk(Badge::Unreviewed, false, cap)));
+        assert_eq!(open, ["▖ ", "▌ ", "▘ ", "▮ "]);
+        let selected = caps.map(|cap| draw(hunk(Badge::Unreviewed, true, cap)));
+        assert_eq!(selected, ["▄ ", "█ ", "▀ ", "■ "]);
+        let auto = caps.map(|cap| draw(hunk(Badge::Auto, false, cap)));
+        assert_eq!(auto, ["▖A", "▌A", "▘A", "▮A"]);
+        assert_eq!(draw(hunk(Badge::Accepted, false, Cap::Inner)), "▌ ");
+        assert_eq!(draw(Frame::Outside), "  ");
     }
 
     /// A wide glyph that would end in the last cell of a line's room is never drawn under the

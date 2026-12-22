@@ -70,8 +70,8 @@ shows within a second, keeping your place, and only what you mark is recorded.
 ### Reformatting, proven and approved for you
 
 Changes that only touch whitespace, indentation or line wrapping are checked over tree-sitter
-syntax trees, folded away and approved automatically; real edits inside reformatted code stay
-visible.
+syntax trees, folded away and approved automatically, each such row marked `A` beside its bar;
+real edits inside reformatted code stay visible.
 
 <p align="center">
   <picture>

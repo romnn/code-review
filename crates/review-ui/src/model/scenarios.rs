@@ -9,11 +9,16 @@ use indoc::formatdoc;
 use review_core::demo::{DemoPaths, DemoRequest, prepare};
 use review_core::{Review, RevisionNumber};
 
-use super::tests::{Host, settings};
-use crate::config::{DiffLayout, DiffView};
-use crate::rows::RowKind;
+use super::tests::{Host, fixed_window, lay_out, layout_frame, settings};
+use super::{Action, Mode, Model};
+use crate::config::{Approved, DiffLayout, DiffView};
+use crate::frame::Geometry;
+use crate::paint::code::{At, Cap, Frame, code_cell, frame, hunk_tone};
+use crate::paint::{HunkTone, Palette};
 use crate::rows::readability::laws::broken_laws;
 use crate::rows::readability::spelled_row;
+use crate::rows::{Badge, Body, RowKind};
+use crate::text::Column;
 
 /// The scenarios' directory, at the workspace's root.
 const DIRECTORY: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/scenarios");
@@ -876,11 +881,12 @@ fn opened(review: Review, place: String) -> Shown {
         {
             shown.fail(&format!("{path} shows no hunk of its own"));
         }
-        let broken = broken_laws(layout);
+        let mut broken = broken_laws(layout);
+        broken.extend(frame_breaks(host.model()));
         if !broken.is_empty() {
             let (broken, rows) = (broken.join("\n"), numbered(&rows));
             shown.fail(&formatdoc! {"
-                {path} breaks the layout laws:
+                {path} breaks the layout laws or its frames:
                 {broken}
                 {rows}"});
         }
@@ -1000,4 +1006,301 @@ fn numbered(rows: &[ShownRow]) -> String {
         .map(|(index, row)| format!("{index:4} {}", row.text))
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// The block of one rewritten statement in `rewritten-chain-under-new-binding`, eight hunks
+/// edited and approved automatically in turn, and the loop of `function-rewritten-after-review`
+/// at revision 2, six hunks changed since review, new and approved automatically.
+const BLOCKS: [Block; 2] = [
+    Block {
+        scenario: "rewritten-chain-under-new-binding",
+        revision: 1,
+        path: "src/catalogue.rs",
+    },
+    Block {
+        scenario: "function-rewritten-after-review",
+        revision: 2,
+        path: "src/summary.rs",
+    },
+];
+
+/// A file of a scenario's revision whose diff reads as one block of several hunks.
+struct Block {
+    scenario: &'static str,
+    revision: u32,
+    path: &'static str,
+}
+
+impl Block {
+    /// The block's file shown with the keys in the diff, at its first hunk, opened as the apps
+    /// open its revision, built under `dir` from the first revision on, with approved hunks
+    /// shown so a mark leaves the rows in place.
+    fn opened(&self, dir: &Path) -> Host {
+        let paths = DemoPaths::under(dir);
+        let fixture = Path::new(DIRECTORY).join(self.scenario);
+        let mut review = prepare(&paths, &fixture, DemoRequest::Fresh).unwrap();
+        for number in 2..=self.revision {
+            let number = RevisionNumber::new(number).unwrap();
+            review = prepare(&paths, &fixture, DemoRequest::UpTo(number)).unwrap();
+        }
+        let mut settings = settings();
+        settings.appearance.applied.view = DiffView::Hunks;
+        settings.appearance.applied.layout = DiffLayout::Unified;
+        settings.approved = Approved::Shown;
+        let mut host = Host::open_with(review, settings);
+        host.update(|model| model.show_file(self.path));
+        host.settle();
+        host.dispatch(Action::FocusDiff);
+        host.dispatch(Action::FirstHunk);
+        lay_out(&mut host);
+        host
+    }
+}
+
+/// How each screen row's frame disagrees with the hunk the row itself carries: a hunk's bar is
+/// capped at the first and the last screen row carrying it, heavy exactly in the hunk selected
+/// while the diff has the keys and marked `A` exactly where its hunk is approved automatically,
+/// and a row of no hunk has neither.
+fn frame_breaks(model: &Model) -> Vec<String> {
+    let palette = Palette::of(model);
+    let selected = (model.mode == Mode::Diff).then(|| model.hunk()).flatten();
+    let hunks: Vec<Option<usize>> = (0..model.rows.screen_len())
+        .map(|screen| model.rows.row_on_screen(screen).and_then(|row| row.hunk))
+        .collect();
+    let mut breaks = Vec::new();
+    for (screen, &hunk) in hunks.iter().enumerate() {
+        let shown = frame(model, screen);
+        let Some(hunk) = hunk else {
+            if shown != Frame::Outside {
+                breaks.push(format!("screen row {screen} of no hunk has {shown:?}"));
+            }
+            continue;
+        };
+        let first = screen == 0 || hunks[screen - 1] != Some(hunk);
+        let last = hunks.get(screen + 1) != Some(&Some(hunk));
+        let cap = match (first, last) {
+            (true, true) => Cap::Only,
+            (true, false) => Cap::First,
+            (false, false) => Cap::Inner,
+            (false, true) => Cap::Last,
+        };
+        let heavy = selected == Some(hunk);
+        let bar = shown.bar(&palette).map(|bar| (bar.cap, bar.heavy));
+        if bar != Some((cap, heavy)) {
+            breaks.push(format!(
+                "screen row {screen} of hunk {hunk} has the bar {bar:?}, not {cap:?} heavy {heavy}"
+            ));
+        }
+        let auto = model.hunk_badge(hunk) == Some(Badge::Auto);
+        if shown.mark(&palette).is_some() != auto {
+            breaks.push(format!(
+                "screen row {screen} of hunk {hunk} is marked unlike its state"
+            ));
+        }
+    }
+    breaks
+}
+
+/// Asserts that every screen row's frame agrees with the hunk the row carries.
+fn assert_frames(model: &Model) {
+    let breaks = frame_breaks(model);
+    assert!(breaks.is_empty(), "{}", breaks.join("\n"));
+}
+
+/// The screen rows whose bars are heavy: what the next press of Space marks, as it shows.
+fn heavy_rows(model: &Model) -> Vec<usize> {
+    let palette = Palette::of(model);
+    (0..model.rows.screen_len())
+        .filter(|&screen| {
+            frame(model, screen)
+                .bar(&palette)
+                .is_some_and(|bar| bar.heavy)
+        })
+        .collect()
+}
+
+/// The review state each screen row's frame shows, `None` outside the hunks.
+fn badges(model: &Model) -> Vec<Option<Badge>> {
+    (0..model.rows.screen_len())
+        .map(|screen| match frame(model, screen) {
+            Frame::Hunk { badge, .. } => badge,
+            Frame::Outside | Frame::Entry { .. } => None,
+        })
+        .collect()
+}
+
+/// Stepping with `j` across a block that reads as one change, each selected hunk's bar is heavy
+/// and capped at exactly the rows one press of Space then changes; once every hunk is approved
+/// and every bar green, stepping back with `k` the caps still part the hunks and `A` still
+/// tells the automatic approvals apart.
+#[test]
+fn the_caps_show_what_space_marks() {
+    for block in BLOCKS {
+        let dir = tempfile::tempdir().unwrap();
+        let mut host = block.opened(dir.path());
+        let count = host.model().rows.hunks.len();
+        assert!(count > 4, "{} shows several hunks", block.scenario);
+        for hunk in 0..count {
+            let model = host.model();
+            assert_eq!(model.hunk(), Some(hunk), "{}", block.scenario);
+            assert_frames(model);
+            if model.hunk_badge(hunk) != Some(Badge::Auto) {
+                // Space changes the state of the rows that were heavy, and of no other row,
+                // before its mark is saved.
+                let marked = heavy_rows(model);
+                let before = badges(model);
+                host.dispatch(Action::ToggleApprove);
+                let after = badges(host.model());
+                let changed: Vec<usize> = (0..before.len())
+                    .filter(|&screen| before[screen] != after[screen])
+                    .collect();
+                assert_eq!(changed, marked, "{} hunk {hunk}", block.scenario);
+                host.settle();
+                lay_out(&mut host);
+                // Space moved on; the walk goes on from the hunk it marked.
+                host.dispatch(Action::FirstHunk);
+                for _ in 0..hunk {
+                    host.dispatch(Action::NextHunk);
+                }
+            }
+            host.dispatch(Action::NextHunk);
+            lay_out(&mut host);
+        }
+        host.dispatch(Action::LastHunk);
+        lay_out(&mut host);
+        let model = host.model();
+        assert_eq!(model.rows.hunks.len(), count);
+        let tones: Vec<HunkTone> = (0..count).map(|hunk| hunk_tone(model, hunk)).collect();
+        assert_eq!(tones, vec![HunkTone::Approved; count], "{}", block.scenario);
+        for hunk in (0..count).rev() {
+            assert_eq!(host.model().hunk(), Some(hunk));
+            assert_frames(host.model());
+            host.dispatch(Action::PreviousHunk);
+            lay_out(&mut host);
+        }
+    }
+}
+
+/// The signs of the code rows of hunk `hunk` of the shown file, by screen row.
+fn signs(model: &Model, hunk: usize) -> Vec<String> {
+    let palette = Palette::of(model);
+    model.hunk_rows[hunk]
+        .clone()
+        .filter_map(|screen| {
+            let row = model.rows.row_on_screen(screen)?;
+            let Body::Code(cell) = &row.body else {
+                return None;
+            };
+            let at = At {
+                row: screen,
+                line: &row,
+                column: Column::Whole,
+            };
+            Some(code_cell(model, &palette, at, cell).sign.text)
+        })
+        .collect()
+}
+
+/// `A` marks the rows of a hunk approved automatically; Space reopens it, and its rows lose
+/// the `A` at once, while the mark saves, and keep the `≈` the proof gives them.
+#[test]
+fn reopening_an_automatic_approval_takes_its_mark_away() {
+    let dir = tempfile::tempdir().unwrap();
+    let block = &BLOCKS[0];
+    let mut host = block.opened(dir.path());
+    let auto = (0..host.model().rows.hunks.len())
+        .find(|&hunk| host.model().hunk_badge(hunk) == Some(Badge::Auto))
+        .unwrap();
+    let unit = host.model().rows.hunks[auto].unit;
+    for _ in 0..auto {
+        host.dispatch(Action::NextHunk);
+    }
+    lay_out(&mut host);
+    let marks = |model: &Model, hunk: usize| -> Vec<bool> {
+        let palette = Palette::of(model);
+        model.hunk_rows[hunk]
+            .clone()
+            .map(|screen| frame(model, screen).mark(&palette).is_some())
+            .collect()
+    };
+    let model = host.model();
+    assert!(marks(model, auto).iter().all(|&marked| marked));
+    // The four lines of the chain it re-indents.
+    let reformatted = signs(model, auto);
+    assert_eq!(reformatted, ["≈"; 4]);
+
+    // Reopened while its mark saves, and again once it is saved and the rows laid out anew.
+    host.dispatch(Action::ToggleApprove);
+    let model = host.model();
+    assert_eq!(model.hunk_badge(auto), Some(Badge::Unreviewed));
+    assert!(marks(model, auto).iter().all(|&marked| !marked));
+    assert_eq!(signs(model, auto), reformatted);
+    host.settle();
+    lay_out(&mut host);
+    let model = host.model();
+    let hunk = model.rows.hunk_of(unit, None).unwrap();
+    assert_eq!(model.hunk_badge(hunk), Some(Badge::Unreviewed));
+    assert!(marks(model, hunk).iter().all(|&marked| !marked));
+    assert_eq!(signs(model, hunk), reformatted);
+    assert_frames(model);
+}
+
+/// Side by side and with long lines wrapped, each screen row has one bar, capped where its
+/// hunk's screen rows start and end, and every piece of a wrapped line of a hunk approved
+/// automatically keeps its `A`.
+#[test]
+fn caps_and_marks_follow_the_screen_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = BLOCKS[0].opened(dir.path());
+    // Halves and a unified line too narrow for the chain's longest lines.
+    let narrow = Geometry {
+        diff_list: 40.0,
+        diff_half: 40.0,
+        ..fixed_window()
+    };
+    let lay_out_narrow = |host: &mut Host| {
+        host.update(|model| layout_frame(model, narrow, std::time::Instant::now()));
+    };
+    // Whether a piece after a line's first, of a hunk approved automatically, shows `A`.
+    let wrapped_auto_marked = |model: &Model| {
+        let palette = Palette::of(model);
+        (0..model.rows.screen_len()).any(|screen| {
+            let Some(row) = model.rows.row_on_screen(screen) else {
+                return false;
+            };
+            let continued = row
+                .piece
+                .shown
+                .iter()
+                .flatten()
+                .any(|bytes| bytes.start > 0);
+            continued
+                && row.hunk.and_then(|hunk| model.hunk_badge(hunk)) == Some(Badge::Auto)
+                && frame(model, screen).mark(&palette).is_some()
+        })
+    };
+
+    host.dispatch(Action::ToggleLayout);
+    lay_out(&mut host);
+    assert_eq!(
+        host.model().rows.presentation.layout,
+        DiffLayout::SideBySide
+    );
+    assert_frames(host.model());
+
+    host.dispatch(Action::ToggleWrap);
+    lay_out_narrow(&mut host);
+    assert_eq!(
+        host.model().rows.presentation.layout,
+        DiffLayout::SideBySide
+    );
+    assert!(host.model().rows.wrapped.is_some());
+    assert_frames(host.model());
+    assert!(wrapped_auto_marked(host.model()));
+
+    host.dispatch(Action::ToggleLayout);
+    lay_out_narrow(&mut host);
+    assert_eq!(host.model().rows.presentation.layout, DiffLayout::Unified);
+    assert_frames(host.model());
+    assert!(wrapped_auto_marked(host.model()));
 }

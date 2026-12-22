@@ -767,9 +767,11 @@ This keeps the overriding safety rule:
   directives tools read line by line, and doc comments inside a Rust macro, which reads them
   line by line, keep their lines and show both versions.
 - It shows apart from a human approval: the hunk's header says `(reformatted only ·
-  auto-approved)`, its `✓` is quieter, the status line counts them (`Up to date. 6
-  auto-approved`) and the hunks bar fills their share in a quieter tone of its fill, so a
-  complete bar still reads full.
+  auto-approved)`, its `✓` is quieter, each of its rows shows `A` beside its bar, the status
+  line counts them (`Up to date. 6 auto-approved`) and the hunks bar fills their share in a
+  quieter tone of its fill, so a complete bar still reads full. Reopening such a unit takes
+  its `A` away; its lines keep the `≈` the proof gives them, which says what kind of change
+  they are, never that they are approved.
 
 ### Move detection
 
@@ -1743,7 +1745,11 @@ it, muted, so it never reads as code.
   files tree colors the same states: the theme's neutral text color while it still needs the
   reviewer, green once approved and red once flagged, so no theme's hues can make open code
   read as approved, and the selected hunk and each hunk's state show at a glance, whatever its
-  lines look like. The selected hunk's line numbers are in the text color, the others' quiet.
+  lines look like. Each bar is capped short of its row's edge at its hunk's first and last
+  rows, a one-row hunk's at both ends, so hunks of one color that touch still stand apart and
+  the selected hunk's bar spans exactly what Space marks; a row of a hunk approved
+  automatically shows `A` beside its bar. The selected hunk's line numbers are in the text
+  color, the others' quiet.
   Approved code loses
   its diff colors in every style, in either view: no line background, no red or green text and
   no change bar, only its `+` and `−` signs, its added lines reading as the file's code and its
@@ -1812,7 +1818,13 @@ it, muted, so it never reads as code.
   selected hunk's bar takes the solid color of its state, neutral while it still needs the
   reviewer, orange once it changed since review, green once approved, red once flagged, and its header is plain, on the editor's own
   background, as the file view's code is, so each hunk's start, extent and state show at a
-  glance.
+  glance. A bar is capped at its hunk's first and last rows as they show on screen, wrapped
+  pieces counted, a fold row its unit's one row and unchanged context none of the hunk's, even
+  between a header and its code, and runs on where the viewport cuts it, so units of one
+  display hunk read as one diff and still show where each ends, the next Space's among them;
+  side by side, a paired row has one bar. Each row of a hunk approved automatically shows a
+  quiet `A` beside its bar, since it shares the green of the reviewer's own approvals, and
+  loses it once reopened, keeping its `≈`.
   Enter or `p` (as `za`) shows a folded hunk's code and folds it again, in a folder's diff
   too, and a click on its fold row opens it. Approved hunks fold to a fold row: a rule like a
   gap's, at the indentation of the first line it hides, naming what it hides, such as

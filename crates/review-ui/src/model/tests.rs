@@ -54,7 +54,7 @@ fn cells() -> Sizes {
 /// A window whose lists each show forty rows (the picker twenty, the settings list thirty),
 /// whose lines have room for forty cells of code, and whose diff pane leaves each half of a
 /// side-by-side diff a hundred.
-fn fixed_window() -> Geometry {
+pub(super) fn fixed_window() -> Geometry {
     Geometry {
         laid_out: settings().code_size,
         diff_width: 200.0,
@@ -201,7 +201,7 @@ impl Host {
         }
     }
 
-    fn dispatch(&mut self, action: Action) {
+    pub(super) fn dispatch(&mut self, action: Action) {
         self.try_update(|model| model.dispatch(action));
     }
 
@@ -325,7 +325,7 @@ fn loaded(review: Review) -> Loaded {
 }
 
 /// Draws a frame at the test geometry and reports the screen rows it showed.
-fn layout_frame(model: &mut Model, geometry: Geometry, now: Instant) -> bool {
+pub(super) fn layout_frame(model: &mut Model, geometry: Geometry, now: Instant) -> bool {
     let running = model.layout(geometry, now);
     present_at_scroll_offset(model);
     running
@@ -2017,8 +2017,8 @@ fn approved_code_reads_as_code_and_the_selected_hunk_stands_out() {
             "a hunk not selected is soft"
         );
         assert_eq!(frame.band(&palette), None, "open code has no band");
-        assert!(frame.bar(&palette).is_some(), "open code has a bar too");
-        assert!(frame.bar_share() < 1.0);
+        let bar = frame.bar(&palette).expect("open code has a bar too");
+        assert!(bar.share() < 1.0);
         if kind != rows::RowKind::Removed {
             assert_eq!(cell.number.color, palette.faint);
         }
@@ -2038,7 +2038,7 @@ fn approved_code_reads_as_code_and_the_selected_hunk_stands_out() {
     let model = host.model();
     for (kind, cell, frame) in changed(model, 2) {
         assert_eq!(cell.background, line(kind), "the selected hunk is bold");
-        assert!((frame.bar_share() - 1.0).abs() < f32::EPSILON);
+        assert!((frame.bar(&palette).unwrap().share() - 1.0).abs() < f32::EPSILON);
         if kind != rows::RowKind::Removed {
             assert_eq!(cell.number.color, palette.text);
         }
@@ -4715,7 +4715,7 @@ fn text_press(row: usize, col: usize) -> TextPress {
 }
 
 /// Runs a frame's layout phase in the fixed window, as a front end does before it draws.
-fn lay_out(host: &mut Host) {
+pub(super) fn lay_out(host: &mut Host) {
     host.update(|model| layout_frame(model, fixed_window(), Instant::now()));
 }
 
@@ -15815,7 +15815,8 @@ fn changes_since_review_in_one_display_hunk_show_no_headers() {
         })
         .map(|(index, row)| {
             let hunk = row.hunk.unwrap();
-            (tags[hunk].is_some(), frame(model, index).bar(&palette))
+            let color = frame(model, index).bar(&palette).map(|bar| bar.color);
+            (tags[hunk].is_some(), color)
         })
         .collect();
     assert_eq!(

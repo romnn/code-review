@@ -20,6 +20,23 @@ of approved in several, such as Rosé Pine and Nightfox.
   was reviewed and needs the reviewer again, green once approved, red once flagged. The open color is neutral, so no theme's hues make open code read as approved. The
   selected hunk's bar is solid across the frame; the others' is narrower, in the same color,
   so a flagged hunk's bar is one red whether it is selected or not.
+- **A hunk's bar is capped at its first and last rows,** short of the row's edge, so where one
+  hunk ends and the next starts shows where both bars have one color and no header parts them,
+  as in a display hunk of several units, and the selected hunk's heavier bar shows exactly the
+  rows the next Space marks. A one-row hunk's bar is capped at both ends, a shape of its own.
+  The rows are those that carry the hunk (`Row::hunk`), counted on screen after wrapping, every
+  piece of a wrapped line in its hunk, so a bar cut by the viewport's edge runs on there rather
+  than looking capped. Unchanged context carries a unit but no hunk, so context between a header
+  that stands at its block's start and the code it heads has no bar, and the header's bar is
+  capped on its own. A fold row is its unit's one row, and a move's row is a row of the hunk it
+  belongs to. Side by side, a paired row has one bar.
+- **A row approved automatically shows `A` beside its bar,** on every row of a hunk whose state
+  is approved automatically, a mark still saving included, since such a hunk shares the green of
+  one the reviewer approved. Reopening it takes the `A` away while its lines keep the `≈` of the
+  proof, which says the code changed only its formatting, not that anyone approved it. The cap,
+  the stroke's weight and the `A` are shapes, so they read in grayscale and in a terminal's 256
+  colors. More contrast alone, such as a brighter selected hunk, would leave neighbours of one
+  color joined and an automatic approval reading as the reviewer's.
 - **The selected hunk shows in the gutter and the band:** its line numbers are in the text color,
   the others' quiet, and once approved it sits on a brighter gray than the other approved hunks.
 - **A line shown once has a soft line color until approved,** of the modified kind, neither red
@@ -97,14 +114,20 @@ of approved in several, such as Rosé Pine and Nightfox.
 - Open and approved code differ in every theme by brightness, not by hue alone, and approved
   is green in every theme, Rosé Pine's too, whose palette has no green
   ([ADR 16](0016-meanings-keep-their-color-and-tints-derive-from-them.md)).
-- A terminal shows the bar as a whole cell in the selected hunk and five eighths of a cell in
-  the others.
+- A terminal shows the bar as a whole cell in the selected hunk and its left half in the
+  others, a capped end as the half of the cell next to the hunk (`▄` and `▀`, `▖` and `▘`), and a
+  one-row hunk's as `■` or `▮`, as no block element is short at both ends; its frame is two
+  cells, the bar's and the `A`'s. A window stops a capped end a quarter of a row short and
+  keeps a code cell for the `A` a grid step past the bar, so it never touches the selected
+  hunk's.
 
 ## References
 
-- `crates/review-ui/src/paint/code.rs` (`Frame`, `ruler`, `gutter`, `marks_layer`, `cell_ink`)
+- `crates/review-ui/src/paint/code.rs` (`Frame`, `Cap`, `Bar`, `ruler`, `gutter`, `marks_layer`,
+  `cell_ink`)
+- `crates/review-tui/src/draw/diff.rs` (`frame_bar`, `bar_glyph`)
 - `crates/review-ui/src/rows/mod.rs` (`SectionShows`, `Layout::is_folded`, `headed`,
   `noise_rule`, `section_rows`)
 - `crates/review-ui/src/paint/palette.rs` (`hunk_solid`, `selected_band`, `edited_line`)
-- `crates/review-gui/src/app/render.rs` (the ruler)
+- `crates/review-gui/src/app/render.rs` (`frame_bar`, the ruler)
 - PLAN.md, "Views" and "Diff styles"

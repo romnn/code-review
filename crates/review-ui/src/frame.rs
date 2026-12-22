@@ -136,7 +136,7 @@ pub struct Sizes {
     pub code_cell: f32,
     /// A cell of the text of the tool's own rows, such as hunk headers and notes.
     pub text_cell: f32,
-    /// The bar along a row's left edge.
+    /// The bar along a row's left edge and the mark beside it.
     pub frame: f32,
     /// The line between the halves of a side-by-side diff.
     pub divider: f32,
@@ -252,7 +252,7 @@ impl Geometry {
     }
 
     /// The cells of code each half of a side-by-side diff across the pane has, after the
-    /// frame bar, the divider and each half's gutter and sign.
+    /// frame, the divider and each half's gutter and sign.
     fn half_cells(&self, sizes: &Sizes) -> f32 {
         let half =
             (self.diff_width - sizes.frame - sizes.divider) / 2.0 - sizes.gutter - sizes.sign;
@@ -343,8 +343,8 @@ impl Geometry {
         sizes.reach_overflow(self.diff_list, reach)
     }
 
-    /// The code cells a line across the diff's width has room for, after its frame bar,
-    /// gutter and sign.
+    /// The code cells a line across the diff's width has room for, after its frame, gutter
+    /// and sign.
     #[must_use]
     pub(crate) fn code_room(&self, sizes: &Sizes) -> f64 {
         let room = self.diff_list - sizes.frame - sizes.gutter - sizes.sign;
