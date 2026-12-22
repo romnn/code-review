@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **A new file moved after you accepted it says so.** When a later revision moves a file it adds,
+  with the same contents and mode, its header and `cr show` name the file you reviewed, such as
+  `same as revision 1's src/format.ts · new path`, instead of claiming no sure match. It stays
+  open, since nothing else asks about the new path, and one Space accepts it.
 - **A cut line says when it hides a change no mark shows.** The `…` at the edge of a line too
   long for its room stands on a change's color when the text it hides changed its whitespace,
   other than a re-indent, or its line ending, such as `CRLF` to `LF` or a final newline added or

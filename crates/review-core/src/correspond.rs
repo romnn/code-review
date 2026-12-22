@@ -20,7 +20,7 @@
 //! - the file's head mode is the same on both revisions, and so is its head path unless the newer
 //!   revision renames the file, whose rename unit then reviews the path; for a file absent from
 //!   both bases its whole head entry is the same, path included, so an added file never carries
-//!   through a head-side rename;
+//!   through a head-side rename, which no rename unit would review;
 //! - both sides of the change are byte-for-byte equal, and so are its context lines;
 //! - the footprints map exactly on both sides, with an insertion point between unchanged
 //!   anchors, or a complete JSON array element remains anchored at an edge of a shared gap;

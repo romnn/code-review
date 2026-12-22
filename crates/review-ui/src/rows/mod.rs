@@ -2088,6 +2088,9 @@ fn header_tag(view: &Source<'_>, unit: UnitId, folds: &Folds) -> Option<String> 
             Some(SinceReviewed::Whole(Reopened::SameCode)) => {
                 format!("same as revision {since} · reopened in between")
             }
+            Some(SinceReviewed::Whole(Reopened::NewPath(path))) => {
+                format!("same as revision {since}'s {path} · new path")
+            }
             _ => format!("changed since revision {since}"),
         });
     }

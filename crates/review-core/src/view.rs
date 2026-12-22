@@ -167,7 +167,7 @@ pub enum SinceReviewed<'h> {
     /// The reviewed lines against the current head's; see [`Delta`].
     Delta(Delta<'h>),
     /// The whole current change, for this reason.
-    Whole(Reopened),
+    Whole(Reopened<'h>),
 }
 
 /// What changed on top of a reviewed change whose base lines stayed the same, so that the
@@ -331,7 +331,7 @@ impl LineRun<'_> {
 
 /// Why a chunk that changed since it was reviewed shows its whole current change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Reopened {
+pub enum Reopened<'h> {
     /// The file's base entry changed: the target branch moved.
     TargetMoved,
     /// The change now affects other base lines than the reviewed one did.
@@ -341,6 +341,9 @@ pub enum Reopened {
     Uncertain,
     /// The change is the same as the reviewed one, but it was reopened in between.
     SameCode,
+    /// The change adds a file with the contents and mode of the added file reviewed at this
+    /// other path, whether or not it is that file moved. No other unit asks about its path.
+    NewPath(&'h str),
     /// The reviewer flagged the change as it was, so all of it still needs them.
     Flagged,
 }
@@ -1247,10 +1250,24 @@ impl<'h> RevisionView<'h> {
             }
             _ => None,
         };
+        // A text file added with any lines is one chunk of all of them, so equal added lines are
+        // equal contents. The text partial approvals left may be no revision's file.
+        let added = |file: &'h FileChange| file.new.as_ref().filter(|_| file.old.is_none());
+        let same_contents_at = added(reviewed_file)
+            .zip(added(current_file))
+            .filter(|(older, newer)| {
+                approved.is_none()
+                    && before.added == after.added
+                    && older.path != newer.path
+                    && older.mode == newer.mode
+            })
+            .map(|(older, _)| older.path.as_str());
         // An untrusted match names its cause before a moved target, which is often only the
         // reason the match had to be proven.
         let reopened = if verdict == Verdict::Flagged {
             Some(Reopened::Flagged)
+        } else if let Some(path) = same_contents_at {
+            Some(Reopened::NewPath(path))
         } else if !self.trusted_chain(id, reviewed) {
             Some(Reopened::Uncertain)
         } else if !same_entry(reviewed_file.old.as_ref(), current_file.old.as_ref()) {

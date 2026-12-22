@@ -907,7 +907,9 @@ branch when one exists. Otherwise it is the last revision recorded.
      context maps exactly with a line that occurs only once in each base;
    - the file's head mode is the same on both revisions, so a chunk carries through a head-side
      rename of a file with a base; for a file absent from both bases the whole head entry must be
-     the same, path included, so an added file never carries through a head-side rename;
+     the same, path included, so an added file never carries through a head-side rename, which
+     has no rename unit to review the new path: it stays open and names the reviewed file whose
+     contents and mode it has;
    - both sides of the change are equal (exactly in the MVP; formatting normalization waits for
      the per-chunk proof), and so are its context lines;
    - both footprints map exactly on the head and the base side, and the unit is distinguishable.

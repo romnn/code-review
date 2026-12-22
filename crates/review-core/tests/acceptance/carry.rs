@@ -1107,6 +1107,52 @@ fn head_rename_of_identical_added_files_does_not_carry() -> eyre::Result<()> {
     Ok(())
 }
 
+/// An accepted new file that the next revision moves stays open, since no other unit asks about
+/// its new path, and names the file its contents were accepted at. With an edit, another mode or
+/// a flag, it gives that reason instead.
+#[test]
+fn an_accepted_new_file_at_a_new_path_names_the_reviewed_one() -> eyre::Result<()> {
+    let content = rust_functions(3);
+    let edited = content.replace("let value = 1;", "let value = 100;");
+    for (verdict, moved, executable, expected) in [
+        (
+            MarkVerdict::Accepted,
+            &content,
+            false,
+            Reopened::NewPath("format.rs"),
+        ),
+        (MarkVerdict::Accepted, &edited, false, Reopened::Uncertain),
+        (MarkVerdict::Accepted, &content, true, Reopened::Uncertain),
+        (MarkVerdict::Flagged, &content, false, Reopened::Flagged),
+    ] {
+        let repo = TestRepo::new()?;
+        repo.write("README.md", "readme\n")?;
+        repo.commit("base")?;
+        repo.branch_at("feature", "main")?;
+        repo.write("format.rs", &content)?;
+        repo.commit("add a file")?;
+        let review = repo.review()?;
+        let first = refresh(&review)?;
+        mark_all(&review, first, verdict)?;
+
+        repo.git(&["mv", "format.rs", "duration.rs"])?;
+        repo.write("duration.rs", moved)?;
+        repo.git(&["add", "duration.rs"])?;
+        if executable {
+            repo.git(&["update-index", "--chmod=+x", "duration.rs"])?;
+        }
+        repo.commit_staged("move it")?;
+        let second = refresh(&review)?;
+        let history = review.history()?;
+        let unit = find(&summaries(&history, second)?, "fn ")?.id;
+        assert_that!(
+            history.view(second)?.since_reviewed(unit)?,
+            some(eq(SinceReviewed::Whole(expected)))
+        );
+    }
+    Ok(())
+}
+
 /// A mode-only change carries only while the file's content is the same: once the target branch
 /// changes the file's content, the same mode change is reviewed again.
 #[test]
@@ -1996,31 +2042,31 @@ fn a_changed_unit_moved_into_another_function_shows_whole() -> eyre::Result<()> 
         }
     "};
     // Whether the unit calling `authorize` shows only what changed on top of the reviewed
-    // change, or else why it shows whole.
-    let shows = |review: &Review, revision| -> eyre::Result<Result<(), Reopened>> {
+    // change, rather than whole for an uncertain match.
+    let shows_delta = |review: &Review, revision| -> eyre::Result<bool> {
         let history = review.history()?;
         let unit = find(&summaries(&history, revision)?, "authorize")?.id;
         match history.view(revision)?.since_reviewed(unit)? {
-            Some(SinceReviewed::Delta(_)) => Ok(Ok(())),
-            Some(SinceReviewed::Whole(reopened)) => Ok(Err(reopened)),
-            None => Err(eyre::eyre!("the unit is not changed since reviewed")),
+            Some(SinceReviewed::Delta(_)) => Ok(true),
+            Some(SinceReviewed::Whole(Reopened::Uncertain)) => Ok(false),
+            other => Err(eyre::eyre!("the unit shows {other:?}")),
         }
     };
 
     // Edited in place, then extracted.
     let repo = TestRepo::new()?;
     let (review, second) = approved_then(&repo, "app.js", [base, &file(1, ""), &file(2, "")])?;
-    assert_that!(shows(&review, second)?, ok(eq(())));
+    assert!(shows_delta(&review, second)?);
     repo.write("app.js", &file(2, EXTRACTED))?;
     repo.commit("extract")?;
     let third = refresh(&review)?;
-    assert_that!(shows(&review, third)?, err(eq(Reopened::Uncertain)));
+    assert!(!shows_delta(&review, third)?);
 
     // Edited and extracted in one revision.
     let repo = TestRepo::new()?;
     let (review, second) =
         approved_then(&repo, "app.js", [base, &file(1, ""), &file(2, EXTRACTED)])?;
-    assert_that!(shows(&review, second)?, err(eq(Reopened::Uncertain)));
+    assert!(!shows_delta(&review, second)?);
     Ok(())
 }
 
