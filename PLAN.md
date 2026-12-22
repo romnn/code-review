@@ -239,10 +239,9 @@ be proven, and is never used as identity. Three review rounds found new holes in
 canonical form, which normalized every gap between tree nodes and then patched exceptions (a
 blacklist). This section specifies its replacement, a conservative canonical form in which every
 normalization is positively justified. It is implemented in `review-core/src/syntax/mod.rs` as
-`ANALYSIS_FORMAT` 9. Every syntax token is kept, by its text, but three that "Commas and other
-punctuation" justifies: optional trailing commas, plain strings, which it records by value, and
-JavaScript statements' semicolons, which it records where automatic semicolon insertion supplies
-them too. Beyond those, the form normalizes whitespace, never other punctuation.
+`ANALYSIS_FORMAT` 9. Every syntax token is kept, by its text, but two that "Commas and other
+punctuation" justifies: optional trailing commas, and plain strings, which it records by value.
+Beyond those, the form normalizes whitespace, never other punctuation.
 
 #### What equivalent means
 
@@ -443,8 +442,7 @@ Insertion"; TypeScript has no specification, so its rules come from the TypeScri
   or `?.` (separable gaps above); inside JSX element names every gap is exact.
 - Literals: strings, template literals with their substitutions, regular expressions, numbers,
   comments (including `<!--` and `-->` HTML-like comments), JSX text, the hashbang; a plain
-  string that is a value or a module specifier compares by its value, and the semicolon that
-  ends some statements compares alike written out or supplied (see "Commas and other
+  string that is a value or a module specifier compares by its value (see "Commas and other
   punctuation").
 
 **JSON** (RFC 8259, section 2).
@@ -472,17 +470,15 @@ formats such as MDX unproven. [CommonMark soft line breaks](https://spec.commonm
 
 #### Commas and other punctuation
 
-Every syntax token is kept by its text but three: an optional trailing comma, which the
-canonical form leaves out; a plain string literal, which it records by its value; and a
-JavaScript or TypeScript statement's semicolon, which it records where automatic semicolon
-insertion supplies it too. A reflow that adds or removes such a comma, changes such a string's
-quotes or adds such a semicolon is then formatting-only where the language guarantees it changes
-nothing. A parenthesis, and any other comma or semicolon, is a token like the rest. Each is a
-decision of the whole-file walk, which has the language, the node kind, its field, the enclosing
-context and the original bytes, so every proof that uses the canonical form decides alike: the
-whole-file proof, the per-chunk and since-review splice proofs, and a chunk's cheap check that
-its kept tokens compare alike (`ParsedFile::kept_items`). The original bytes stay in the file's
-tokens for display.
+Every syntax token is kept by its text but two: an optional trailing comma, which the
+canonical form leaves out, and a plain string literal, which it records by its value. A reflow
+that adds or removes such a comma or changes such a string's quotes is then formatting-only where
+the language guarantees it changes nothing. A semicolon, a parenthesis or any other comma is a
+token like the rest. Each is a decision of the whole-file walk, which has the language, the node
+kind, its field, the enclosing context and the original bytes, so every proof that uses the
+canonical form decides alike: the whole-file proof, the per-chunk and since-review splice proofs,
+and a chunk's cheap check that its kept tokens compare alike (`ParsedFile::kept_items`). The
+original bytes stay in the file's tokens for display.
 
 ##### Trailing commas
 
@@ -557,56 +553,12 @@ Python Language Reference, "String and Bytes literals").
   string alone, annotations, which `from __future__ import annotations` keeps as source text,
   patterns, and anything inside an f-string or t-string, which is part of its opaque literal.
 
-##### Semicolons
-
-In JavaScript, TypeScript and TSX, a statement of these kinds records its closing semicolon
-whether it is written out or automatic semicolon insertion supplies it (ECMA-262, 12.10
-"Automatic Semicolon Insertion"):
-
-- a simple static import or export, which its source or its braces end (`import x from "m"`,
-  `import "m"`, `export { a }`, `export * from "m"`);
-- a `const` or `let` declaration in a statement list or an `export`, never in a loop's head;
-- an expression statement or a `return` in a statement list or an `if`.
-
-A semicolon written out at such a statement's end is its terminator. Where none is, the walk
-records one after the statement's last token, as a written one would be, only where it can show
-that the language inserts one there whatever else the file holds. Two files whose canonical forms
-are equal then differ only by semicolons one writes where the language inserts them in the
-other, and read alike. It shows that from both sides of the boundary, decided once as the
-statement closes:
-
-- The file parses without error, and the statement reads the same to tree-sitter and to the
-  language. tree-sitter takes a word for a name where the language may take it for a keyword, and
-  it matters at two places. A statement of a single word never gets a semicolon, since `let`,
-  `async`, or TypeScript's `declare`, `type`, `namespace`, `module` or `global` may start a
-  declaration on the next line: in sloppy mode, `{ let\n x = 1 }` declares a new `x` and
-  `{ let;\n x = 1 }` assigns the outer one. Nor does a statement whose last token is a word that
-  may take an operand from the next line, `await` or one of TypeScript's `abstract`, `infer`,
-  `keyof`, `readonly` and `unique`. Any other last token, a literal, a name or a punctuator, ends
-  what it ends, since a statement that parses cannot end with an operator waiting for its
-  operand.
-- The statement does not end with a comment: tree-sitter puts a comment on its last line inside
-  it when the semicolon is supplied and after it when one is written out, so the two never
-  compare alike and such a statement stays exact.
-- The next token, past comments, is a `}`, the end of the input, or, past a line terminator in a
-  gap or in a comment, a keyword or an identifier that cannot go on with the statement. Those
-  that can, `in`, `instanceof`, TypeScript's `as`, `satisfies`, `extends`, `implements` and `is`,
-  a `for` head's `of` and the `from`, `with` and `assert` of an import or export, and every
-  punctuator and literal, `(`, `[`, `` ` ``, `+`, `-`, `/`, `.`, `?.` and `++` among them, leave
-  it exact. With `g = 3`, `let n = 12;\n/2/g` is not `let n = 12\n/2/g`.
-
-The gap after a supplied semicolon is judged as after a written one, so a statement may move to a
-line of its own after either. A semicolon set apart from its statement (`a = b ;`) stays exact,
-and so do empty statements, `for` heads, class and type members, `break`, `continue`, `throw`,
-`var` and every other statement.
-
 ##### In an edit script
 
 Tokens pair by what the proof compares of them, and a pair whose text differs, a string whose
-quotes changed or a semicolon and the unwritten one of the other side's statement, is layout (ADR
-6), so a hunk that holds them beside a real edit shows them quiet. Where the proof refuses either
-file, both sides compare their tokens by text. A trailing comma pairs with nothing and stays a
-change there.
+quotes changed, is layout (ADR 6), so a hunk that holds it beside a real edit shows it quiet.
+Where the proof refuses either file, both sides compare their tokens by text. A trailing comma
+pairs with nothing and stays a change there.
 
 ##### Deferred
 
@@ -620,10 +572,12 @@ Kept, deferred to a later pass one production at a time, each with its negative 
 - TypeScript generics: type arguments forbid one (`f<string,>()`, diagnostic 1009), and in TSX,
   `.mts` and `.cts` the comma in `<T,>` decides whether a generic arrow function parses.
 - TOML (inline tables allow no trailing comma) and JSON (which allows none).
-- Parentheses in any language, and rustfmt's braces around a closure's body (#297). Each has
-  concrete false proofs to rule out first: `(a?.b).c`, `(0, eval)()`, `() => ({})`, Python's
-  `(x,)`, a multi-line `return (3\n+ 4)`, Rust macros that see tokens, and Rust 2024's
-  temporary scopes at a block's tail.
+- JavaScript's and TypeScript's semicolons that automatic semicolon insertion supplies,
+  parentheses in any language, and rustfmt's braces around a closure's body (#297). Each has
+  concrete false proofs to rule out first: tree-sitter reads `{ let\n x = 1 }`,
+  `return /* c */ new\nC()` and TSX's `let y = f<T>\nx` otherwise than the language does, and
+  `(a?.b).c`, `(0, eval)()`, `() => ({})`, Python's `(x,)`, a multi-line `return (3\n+ 4)`, Rust
+  macros that see tokens and Rust 2024's temporary scopes at a block's tail change meaning.
 
 #### Coverage
 
@@ -644,8 +598,8 @@ from the rules, without measurement on real formatter output.
 | prettier | Chains broken before `.` or `?.`, wraps after binary operators and `=>`, ternaries with leading `?` and `:` | yes, tested |
 | prettier | Union types reflowed with a leading `\|` | no: it adds a token |
 | prettier | JSX attributes one per line | yes, expected |
-| prettier | Quote normalization of strings that are values or module specifiers, semicolons added where automatic semicolon insertion ends the statement | yes, tested |
-| prettier | Added parentheses, quotes of property names and in type syntax, JSX text re-wrapping | no |
+| prettier | Quote normalization of strings that are values or module specifiers | yes, tested |
+| prettier | Added semicolons or parentheses, quotes of property names and in type syntax, JSX text re-wrapping | no |
 | gofmt | Indentation, alignment of fields and trailing comments, block expansion | yes, tested |
 | gofmt | Lists broken after commas without a comma change | yes, tested |
 | gofmt | `gofmt -s` simplifications, import sorting | no |
@@ -683,12 +637,10 @@ The tests in `syntax/mod.rs` and `analysis/build.rs` pin the rules:
   punctuation". `a_trailing_comma_reflow_is_proven_beside_a_real_change`,
   `a_trailing_comma_under_an_added_attribute_is_not_proven` and
   `a_trailing_comma_after_an_edited_string_is_proven` run them through the per-chunk proof.
-- `formatter_quotes_are_formatting` and `formatter_semicolons_are_formatting` hold prettier's
-  and black's quotes and prettier's semicolons; `meaningful_quotes_stay_significant` and
-  `unproven_semicolons_stay_significant` the hazards of "Commas and other punctuation", and
-  `a_for_heads_semicolons_end_no_statement` the `for` head.
-  `formatter_quotes_and_semicolons_are_proven_beside_a_real_change` runs them through the
-  per-chunk proof, and `quotes_and_semicolons_beside_an_edit_are_layout` through the edit script.
+- `formatter_quotes_are_formatting` holds prettier's and black's quotes, and
+  `meaningful_quotes_stay_significant` the hazards of "Commas and other punctuation".
+  `formatter_quotes_are_proven_beside_a_real_change` runs them through the per-chunk proof, and
+  `quotes_beside_an_edit_are_layout` through the edit script.
 - The older tests kept their verdicts, except two that flipped to not proven: `a + -b` against
   `a +-b` outside macros (Rust touching), and a re-indented explicit Python continuation (exact
   continuation gaps). The trailing-comma cases kept their verdicts too: each is under an

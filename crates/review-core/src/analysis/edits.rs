@@ -1,11 +1,9 @@
 //! The edit script of a chunk: how its removed text becomes its added text, token by token.
 //!
 //! Tokens are aligned by a diff that ignores whitespace and compares each token by what the
-//! formatting proof compares of it: its text, but a plain string literal's value and a
-//! statement's semicolon, written out or supplied by automatic semicolon insertion. Two tokens
+//! formatting proof compares of it: its text, but a plain string literal's value. Two tokens
 //! the diff pairs are the same text, or layout when they differ in text alone, as `'a'` and
-//! `"a"` do, or a semicolon and the one the other side's statement ends with unwritten.
-//! Whitespace is judged where it stands:
+//! `"a"` do. Whitespace is judged where it stands:
 //! - A gap both sides have, before a token both keep or before a run of replaced tokens, is the
 //!   same text, or layout when the language's formatting proof gives the two gaps the same key
 //!   and no line ending changes, or else a whitespace change of its own. A move's two ends

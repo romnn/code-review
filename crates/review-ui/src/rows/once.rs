@@ -1618,24 +1618,17 @@ pub(super) mod tests {
     }
 
     /// A string whose quotes changed beside an edit joins its old line and its new one as kept
-    /// code does, so a line that holds nothing else shows once, and neither its quotes nor a
-    /// semicolon the other side's statement ends with unwritten are marked.
+    /// code does, so a line that holds nothing else shows once, and its quotes are not marked.
     #[test]
     fn code_compared_alike_shows_once() {
         let chunk = chunk(&[
             (Same, "call(\n  ", "call(\n  "),
             (Layout, "'a'", r#""a""#),
-            (Same, "\n)", "\n)"),
-            (Layout, "", ";"),
-            (Same, "\nx = ", "\nx = "),
+            (Same, "\n) + ", "\n) + "),
             (Changed, "1", "2"),
-            (Layout, "", ";"),
             (Same, "\n", "\n"),
         ]);
-        assert_eq!(
-            shapes(&chunk),
-            ["~ call(", r#"~   "a""#, "~ );", "~ x = {1}[2];"]
-        );
+        assert_eq!(shapes(&chunk), ["~ call(", r#"~   "a""#, "~ ) + {1}[2]"]);
     }
 
     /// A long run of re-indented lines, which mark nothing, takes nothing of the word budget

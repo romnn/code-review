@@ -220,18 +220,16 @@ const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "format-prettier-with-one-edit",
-        // The threshold stands out; prettier's quotes and semicolons read quiet, beside a real
-        // edit too, and its parentheses still show as edits (#297).
+        // The threshold stands out; prettier's quotes are not marked, and its semicolons and
+        // parentheses still show as edits (#297).
         revisions: &[|shown| {
             let path = "src/cart/pricing.ts";
             shown.shows(
                 path,
                 &[
-                    "~ export const FREE_SHIPPING_CENTS = {5000}[6000];",
-                    r#"≈ import { formatPrice } from "./money";"#,
-                    "≈   if (!coupon) return 0;",
-                    "≈   const base = subtotal(eligible);",
-                    r#"≈   return country === "DE" ? 495 : 1290;"#,
+                    "~ export const FREE_SHIPPING_CENTS = {5000}[6000;]",
+                    r#"~ import { formatPrice } from "./money"[;]"#,
+                    r#"~   return country === "DE" ? 495 : 1290[;]"#,
                     r#"~   return coupon.kind === "percent""#,
                     "~     [(]line[)] => coupon.skus.length === 0 || coupon.skus.includes(line.sku)",
                     "~     ? Math.round([(]base * coupon.value[)] / 100)",

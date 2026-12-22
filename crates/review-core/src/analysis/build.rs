@@ -1769,7 +1769,7 @@ impl<'a> ScriptEnd<'a> {
 /// proven layout; the gaps before the two first tokens follow [`first_gaps_equivalent`].
 /// Where either file has a parse error, the tokens are still the parser's, clipped to the
 /// lines, but neither side's gaps have keys and every token compares by its text, so every
-/// whitespace change stays one, and so does a change of quotes or of a semicolon.
+/// whitespace change stays one, and so does a change of quotes.
 /// Where the two ends are not in one language the proof supports, or the parse budget has run
 /// out, the tokens are the lines' plain words and punctuation, and no gap is layout either.
 fn move_edits(
@@ -2180,8 +2180,7 @@ fn prove_chunk(
             .iter()
             .map(|token| added.get(token.bytes.clone())));
     // Tokens that differ only by what the canonical form leaves out or records by meaning, such
-    // as trailing commas, quotes and statements' semicolons, may still be formatting, which only
-    // the proof can tell.
+    // as trailing commas and quotes, may still be formatting, which only the proof can tell.
     let same_kept_tokens = whitespace_only
         || context.parsed.is_some_and(|(old_parsed, new_parsed)| {
             let (old, new) = (context.old, context.new);
@@ -2370,6 +2369,7 @@ fn clip_tokens<'a>(
 ) -> Vec<Token<'a>> {
     parsed
         .clip(text, range)
+        .filter(|token| !token.bytes.is_empty())
         .map(|token| Token {
             bytes: token.bytes.start - range.start..token.bytes.end - range.start,
             key: (proven && token.whole)
@@ -3955,10 +3955,10 @@ mod tests {
         assert_eq!(proofs(Language::Rust, old, new), (vec![true, false], false));
     }
 
-    /// Prettier's and black's quotes and semicolons are proven on their own, beside a real change
-    /// elsewhere in the file: the chunk's tokens compare as the proof compares them.
+    /// Prettier's and black's quotes are proven on their own, beside a real change elsewhere in
+    /// the file: the chunk's tokens compare as the proof compares them.
     #[test]
-    fn formatter_quotes_and_semicolons_are_proven_beside_a_real_change() {
+    fn formatter_quotes_are_proven_beside_a_real_change() {
         let old = indoc! {"
             import { total } from './cart'
             const label = 'Total'
@@ -3966,10 +3966,10 @@ mod tests {
             export const limit = 5000
         "};
         let new = indoc! {r#"
-            import { total } from "./cart";
-            const label = "Total";
+            import { total } from "./cart"
+            const label = "Total"
 
-            export const limit = 6000;
+            export const limit = 6000
         "#};
         assert_eq!(hints(Language::TypeScript, old, new), [false, false]);
         assert_eq!(
@@ -3992,15 +3992,15 @@ mod tests {
         );
     }
 
-    /// In a hunk with a real edit, a string whose quotes changed and a semicolon automatic
-    /// semicolon insertion supplies on the other side are layout, and the edit alone a change.
+    /// In a hunk with a real edit, a string whose quotes changed is layout, and the edit alone a
+    /// change.
     #[test]
-    fn quotes_and_semicolons_beside_an_edit_are_layout() {
+    fn quotes_beside_an_edit_are_layout() {
         let (chunk, steps) = steps(
             Some(Language::TypeScript),
             "export const kind = f('percent', 5000)\n",
             indoc! {r#"
-                export const kind = f("percent", 6000);
+                export const kind = f("percent", 6000)
             "#},
         );
         assert_eq!(chunk.proof, Proof::Unproven);
@@ -4018,43 +4018,9 @@ mod tests {
                 (EditKind::Layout, "'percent'", r#""percent""#),
                 (EditKind::Same, ", ", ", "),
                 (EditKind::Changed, "5000", "6000"),
-                (EditKind::Same, ")", ")"),
-                (EditKind::Layout, "", ";"),
-                (EditKind::Same, "\n", "\n"),
+                (EditKind::Same, ")\n", ")\n"),
             ]
         );
-    }
-
-    /// A semicolon stays a change where automatic semicolon insertion is not proven to supply it
-    /// on the other side: where the next line goes on with the statement, and after a single
-    /// word, which may start a declaration.
-    #[test]
-    fn unproven_semicolons_beside_an_edit_are_changes() {
-        let (_, steps) = script(
-            Some(Language::JavaScript),
-            indoc! {"
-                let n = 12
-                /2/g
-            "},
-            indoc! {"
-                let n = 13;
-                /2/g
-            "},
-        );
-        assert_eq!(changes(&steps), [("12", "13;")]);
-
-        let (_, steps) = script(
-            Some(Language::JavaScript),
-            indoc! {"
-                var let = 0, x = 0; { let
-                 x = 1; } console.log(x)
-            "},
-            indoc! {"
-                var let = 0, x = 0; { let;
-                 x = 2; } console.log(x)
-            "},
-        );
-        assert_eq!(changes(&steps), [("", ";"), ("1", "2")]);
     }
 
     /// Where one side's parse fails, both sides compare by text: a string whose text is the same
