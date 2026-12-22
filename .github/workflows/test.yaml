@@ -69,3 +69,8 @@ jobs:
                   --no-fail-fast
             - name: Doc-tests
               run: task test:doc
+            # The built-in demo walked key by key. It draws off screen, so it needs no terminal, and
+            # what it shows is the same on every OS.
+            - name: Terminal smoke test
+              if: runner.os == 'Linux'
+              run: task qa:tui -- scripts/qa/smoke-tui.qa
