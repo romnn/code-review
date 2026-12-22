@@ -258,8 +258,8 @@ fn hunk_header(model: &Model, palette: &Palette, row: &Row, note: &Note) -> Hunk
     // selected or not: the glyph says its state, and the bar along its left edge marks it.
     let background = palette.background;
     // What the hunk changes leads: the scopes around it, innermost brightest.
-    // Where it is matters only when no scope names it, since the gutter numbers the lines that
-    // show; a file unit's text says what changed, so it stays.
+    // Where it is matters only when no scope names it, since the gutter numbers the head lines
+    // that show; a file unit's text says what changed, so it stays.
     let lines_only = all_chunks(model, &units);
     let scope = note
         .scope

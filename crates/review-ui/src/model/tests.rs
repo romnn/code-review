@@ -23938,18 +23938,13 @@ fn the_unified_gutter_numbers_only_the_head_file() {
     use crate::paint::code::{At, code_cell};
     let dir = tempfile::tempdir().unwrap();
     let base = indoc::indoc! {"
-        fn total(items: &[u32]) -> u32 {
-            let mut sum = 0;
-            for item in items {
-                sum += item;
-            }
-            sum
-        }
+        fn first() {}
+        fn gone() {}
+        fn last() {}
     "};
     let head = indoc::indoc! {"
-        fn total(items: &[u32]) -> u32 {
-            items.iter().sum()
-        }
+        fn first() {}
+        fn last() {}
     "};
     let review = crate::testing::review_of(dir.path(), &[("a.rs", base)], &[("a.rs", head)]);
     let mut settings = settings();
@@ -23960,7 +23955,7 @@ fn the_unified_gutter_numbers_only_the_head_file() {
     host.settle();
     let model = host.model();
     let palette = Palette::of(model);
-    let numbered: Vec<(rows::RowKind, String)> = screen_rows(model)
+    let numbers: Vec<String> = screen_rows(model)
         .filter_map(|(index, row)| {
             let cell = row.cells().next()?;
             let at = At {
@@ -23968,28 +23963,8 @@ fn the_unified_gutter_numbers_only_the_head_file() {
                 line: &row,
                 column: Column::Whole,
             };
-            Some((cell.kind, code_cell(model, &palette, at, cell).number.text))
+            Some(code_cell(model, &palette, at, cell).number.text)
         })
         .collect();
-    assert!(
-        numbered
-            .iter()
-            .any(|(kind, _)| *kind == rows::RowKind::Removed),
-        "{numbered:?}"
-    );
-    for (kind, number) in &numbered {
-        assert_eq!(
-            number.is_empty(),
-            *kind == rows::RowKind::Removed,
-            "{numbered:?}"
-        );
-    }
-    let numbers: Vec<usize> = numbered
-        .iter()
-        .filter_map(|(_, number)| number.parse().ok())
-        .collect();
-    assert!(
-        numbers.windows(2).all(|pair| pair[0] < pair[1]),
-        "{numbers:?}"
-    );
+    assert_eq!(numbers, ["1", "", "2"]);
 }
