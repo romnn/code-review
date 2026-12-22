@@ -29,6 +29,7 @@ mod context;
 mod data;
 mod moves;
 mod once;
+mod packages;
 mod pairs;
 mod present;
 #[cfg(test)]
@@ -155,6 +156,9 @@ pub enum RowKind {
     /// A removed or added container in a data file's data view that moves split, quietly: its
     /// other values follow as entries of their own.
     DataContainer,
+    /// A package's change in a lockfile's data view, such as `serde 1.0.216 → 1.0.217`, or
+    /// how many hunks change the lockfile outside these packages, quietly: Enter shows the text.
+    Package,
 }
 
 impl RowKind {
@@ -163,7 +167,11 @@ impl RowKind {
     pub fn is_data_header(self) -> bool {
         matches!(
             self,
-            Self::DataPath | Self::DataMoved | Self::DataGroup | Self::DataContainer
+            Self::DataPath
+                | Self::DataMoved
+                | Self::DataGroup
+                | Self::DataContainer
+                | Self::Package
         )
     }
 }
@@ -323,6 +331,7 @@ impl Note {
             {
                 Some("⏎ text")
             }
+            RowKind::Package => Some("⏎ text"),
             RowKind::DataGroup if self.folded => Some("⏎ expands"),
             RowKind::DataGroup => Some("⏎ folds"),
             _ => None,
@@ -912,8 +921,8 @@ pub struct Layout {
     wraps: Vec<wrap::Wrapped>,
     /// The room long lines wrapped at, `None` while they do not wrap.
     pub wrapped: Option<WrapRoom>,
-    /// While a data file shows its changes by path, where its entries are; `None` for rows of
-    /// text, which hold the hunks.
+    /// While a data file shows its changes by path, or a lockfile its packages, in place of its
+    /// text, where its entries are; `None` for rows of text, which hold the hunks.
     pub data: Option<DataRows>,
     /// Units that show their fold row alone; see [`Self::is_folded`].
     folded: HashSet<UnitId>,
@@ -957,8 +966,9 @@ impl Layout {
             .or_else(|| self.hunk_of(hunk.unit, hunk.at()))
     }
 
-    /// The hunk of `unit`: its first, or with `at`, its change at that head line, else its
-    /// first change after it, else its last hunk, as when that change was approved or folded.
+    /// The hunk of `unit`: its first, or with `at`, its change that holds that head line, else
+    /// its first change after it, else its last hunk, as when that change was approved or
+    /// folded.
     #[must_use]
     pub fn hunk_of(&self, unit: UnitId, at: Option<usize>) -> Option<usize> {
         let mut own = self
@@ -971,12 +981,34 @@ impl Layout {
         };
         let mut last = None;
         for (index, hunk) in own {
-            if hunk.at().is_some_and(|start| start >= line) {
+            let lines = hunk.lines();
+            if lines.as_ref().is_some_and(|lines| lines.contains(&line))
+                || lines.is_some_and(|lines| lines.start >= line)
+            {
                 return Some(index);
             }
             last = Some(index);
         }
         last
+    }
+
+    /// The row that shows zero-based `line` of `side`, with the half of the row it shows in: 0
+    /// for the whole width or the left half, 1 for the right.
+    #[must_use]
+    pub fn row_of_line(&self, side: Side, line: usize) -> Option<(usize, usize)> {
+        self.entries().find_map(|(rows, row)| {
+            row.sides()
+                .into_iter()
+                .enumerate()
+                .find_map(|(half, cell)| {
+                    let first = match side {
+                        Side::Head => cell?.head.as_ref()?.line,
+                        Side::Base => cell?.base?,
+                    };
+                    let offset = line.checked_sub(first)?;
+                    (offset < rows.len()).then_some((rows.start + offset, half))
+                })
+        })
     }
 }
 

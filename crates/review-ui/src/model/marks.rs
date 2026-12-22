@@ -265,6 +265,9 @@ impl Model {
                     self.go_to(super::cursor::On::Hunk(hunk.clone()));
                     self.reveal_hunk();
                 }
+                if refusal.text {
+                    self.refused_to_text(&frame);
+                }
                 self.set_status(&refusal.message);
                 return;
             }
@@ -344,8 +347,7 @@ impl Model {
     /// own: unfolds it and selects its first change, so Space never approves changes it hides.
     fn unfold_changes(&mut self, unit: UnitId) {
         self.revealed();
-        self.folds.units.remove(&unit);
-        self.folds.opened.insert(unit);
+        self.open_unit(unit);
         self.pending_nav
             .set_destination(Some(super::selected::Destination::Unit {
                 unit,

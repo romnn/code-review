@@ -52,7 +52,18 @@ expect "tinted":false
 # demo's manifest gains a dependency, shown as the line that declares it. So has a YAML file:
 # the chart's values change four values of its one document, each under its path from the
 # document and shown as the line that declares it, none left to the text. A Helm template is
-# YAML only once rendered, and a file that is none of these has no data view.
+# YAML only once rendered, and a file that is none of these has no data view. A Cargo.lock's
+# data view lists its packages in place of its text, without d: the demo's adds one, and a
+# review key on them marks nothing but shows the text, where the keys mark.
+file Cargo.lock
+state
+expect "data":\{"state":"shown","entries":1,"moves":0,"entry":0,"pointer":null,"text_only":0\}
+expect "kind":"Package","hunk":null,"y":[0-9.]+,"text":"\+ thiserror 2\.0\.3"
+action ToggleApprove
+state
+expect "data":null
+expect "status":"Not marked: packages mark nothing; their text shows, where the keys mark\.( [0-9]+ auto-approved \(A\))?"
+expect "pending":0
 file config/settings.json
 action ToggleData
 state

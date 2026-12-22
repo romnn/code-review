@@ -291,17 +291,13 @@ const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "generated-lockfile-with-its-manifest",
-        // The manifest's change shows; the lockfile is set apart, its versions hidden (#302).
+        // The manifest's change shows; the lockfile reads as its packages' version moves.
         revisions: &[|shown| {
             shown.shows("Cargo.toml", &[r#"~ serde_json = "1.0.{133}[135]""#]);
-            shown.hides(
+            shown.lists(
                 "Cargo.lock",
-                &[
-                    "L39 · lockfile · 1 changed line hidden",
-                    "L41 · lockfile · 1 changed line hidden",
-                    "L45 · lockfile · 1 changed line hidden",
-                    "L47 · lockfile · 1 changed line hidden",
-                ],
+                RowKind::Package,
+                &["serde 1.0.216 → 1.0.217", "serde_json 1.0.133 → 1.0.135"],
             );
         }],
     },
@@ -877,7 +873,13 @@ fn opened(review: Review, place: String) -> Shown {
             })
             .collect();
         let showing = layout.files.first().map(|section| section.path.as_str());
-        if showing != Some(path.as_str()) || !layout.all_rows().iter().any(|row| row.hunk.is_some())
+        // A data view's rows belong to no hunk; its entries are where the keys stop.
+        let stops = layout
+            .data
+            .as_ref()
+            .is_some_and(|data| !data.stops.is_empty());
+        if showing != Some(path.as_str())
+            || !(stops || layout.all_rows().iter().any(|row| row.hunk.is_some()))
         {
             shown.fail(&format!("{path} shows no hunk of its own"));
         }
@@ -952,18 +954,26 @@ impl Shown {
     /// Expects `path` to show nothing but a rule for each of its changes, after the empty row
     /// a single file's diff starts with: one row holding each of `labels`, in order.
     fn hides(&mut self, path: &str, labels: &[&str]) {
+        self.lists(path, RowKind::Fold, labels);
+    }
+
+    /// Expects `path` to show nothing but rows of `kind`, after the empty row a single file's
+    /// diff starts with: one holding each of `labels`, in order.
+    fn lists(&mut self, path: &str, kind: RowKind, labels: &[&str]) {
         let failure = match self.files.get(path) {
             Some(rows)
                 if rows.first().is_some_and(|row| row.kind == RowKind::Spacer)
                     && rows.len() == labels.len() + 1
-                    && rows.iter().skip(1).zip(labels).all(|(row, label)| {
-                        row.kind == RowKind::Fold && row.text.contains(label)
-                    }) =>
+                    && rows
+                        .iter()
+                        .skip(1)
+                        .zip(labels)
+                        .all(|(row, label)| row.kind == kind && row.text.contains(label)) =>
             {
                 return;
             }
             Some(rows) => formatdoc! {"
-                {path} shows more than a rule each saying {labels:?}:
+                {path} shows more than a row of {kind:?} each saying {labels:?}:
                 {}", numbered(rows)},
             None => format!("{path} is not among the changed files"),
         };

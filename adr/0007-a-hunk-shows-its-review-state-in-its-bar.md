@@ -98,7 +98,8 @@ of approved in several, such as Rosé Pine and Nightfox.
   starts a block, and Enter again hides it, the hunk selected throughout; neither changes where
   it stands. It is no fold: `za`, Space and a file whose hunks all fold work as for any hunk,
   and once approved it folds as approved hunks do, its fold row winning until the reviewer opens
-  it.
+  it. A `Cargo.lock` alone lists its packages' changes in place of its text in either view,
+  rows of no hunk and without bars ([ADR 17](0017-a-data-files-changes-show-by-path.md)).
 - **Each file section decides once what each unit shows,** in one pass over its display hunks:
   its fold row, a noise change's rule, or its body, and the rows, the headers and the keys follow
   that one decision. A unit folds when the reviewer folded it, or when it is approved and

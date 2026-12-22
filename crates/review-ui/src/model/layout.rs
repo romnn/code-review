@@ -368,7 +368,7 @@ impl Model {
         if self.installed_view().is_none() {
             return;
         }
-        let room = self.wrap_room_for(requested_data || self.shows_data());
+        let room = self.wrap_room_for(requested_data);
         if room == self.rows.wrapped {
             return;
         }

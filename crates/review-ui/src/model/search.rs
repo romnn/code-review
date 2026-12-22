@@ -121,8 +121,8 @@ impl Model {
                     &query,
                 )
             }),
-            // Only code is searched, each half of a side-by-side row apart; headers and notes
-            // are not the file's text.
+            // Only code is searched, each half of a side-by-side row apart, and a lockfile's
+            // packages, which stand for its text; headers and notes are not the file's text.
             Mode::Diff => {
                 let mut matches = Vec::new();
                 let columns = match layout.presentation.layout {
@@ -141,6 +141,14 @@ impl Model {
                                 }));
                             }
                         }
+                    } else if let Some(note) = entry
+                        .note()
+                        .filter(|note| note.kind == crate::rows::RowKind::Package)
+                    {
+                        matches.extend(find::matches(
+                            [(range.start, Column::Whole, note.text.as_str())],
+                            &query,
+                        ));
                     } else if let Some(row) = entry.resolve(layout, range.start, 0) {
                         for column in COLUMNS {
                             if let Some(cell) = cell_in(&row, column) {
@@ -291,7 +299,11 @@ impl Model {
                 }
                 self.reveal_match(self.match_screen(&found));
             }
+            // A match selects its entry, as a click on it does.
             Mode::Diff => {
+                if let Some(entry) = self.rows.entry_at(found.row) {
+                    self.select_entry_at(entry);
+                }
                 if let Some(find) = &mut self.find {
                     find.current = Some(index);
                 }

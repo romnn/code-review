@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 use review_core::analysis::Chunk;
 use review_core::structure::{
-    DataEdit, DataFormat, DataPath, Holder, Key, Location, PathPart, StructuralDiff,
+    DataEdit, DataFormat, DataPath, Holder, Key, Location, LockfileDiff, PathPart, StructuralDiff,
 };
 use review_core::{LineBytes, Side, UnitId, split_line_ending};
 
@@ -62,6 +62,14 @@ pub enum DataShows {
         whole: Vec<UnitId>,
         /// The units with a change only the text shows, which follow the entries.
         text_only: Vec<TextOnly>,
+    },
+    /// A lockfile's changes by package, in the order of their names, and the units that change
+    /// it outside these packages, which follow them.
+    Packages {
+        /// The lockfile's changes.
+        lockfile: Arc<LockfileDiff>,
+        /// The units that change it outside these packages, in the file's order.
+        outside: Vec<UnitId>,
     },
     /// The file's text, under this line, which says why the data cannot show.
     Fallback(String),
@@ -952,9 +960,7 @@ impl LineStarts {
     /// The zero-based lines that hold a byte of `bytes`, the line of its start when it is
     /// empty.
     fn spanned(&self, bytes: &Range<usize>) -> Range<usize> {
-        let first = self.line(bytes.start);
-        let last = self.line(bytes.end.saturating_sub(1).max(bytes.start));
-        first..last + 1
+        self.0.spanned(bytes)
     }
 
     /// `bytes`, which a line holds, by that line and their place in it.
@@ -1023,8 +1029,8 @@ fn value_text(text: &str, starts: &LineStarts, bytes: &Range<usize>) -> String {
 }
 
 /// Lays out what `folds` says the data view of the file at `path` shows, as section `file`'s
-/// rows of `unit`, its first: its entries, which take the place of its text, or the line that
-/// says why its text shows instead, before that text.
+/// rows of `unit`, its first: its entries or a lockfile's packages, which take the place of its
+/// text, or the line that says why its text shows instead, before that text.
 ///
 /// Returns whether the entries took the text's place.
 pub(super) fn lay_out(
@@ -1059,6 +1065,13 @@ pub(super) fn lay_out(
                     once: folds.layout == DiffLayout::Unified,
                 },
             );
+            true
+        }
+        Some(DataView {
+            shows: DataShows::Packages { lockfile, outside },
+            ..
+        }) => {
+            super::packages::lay_out(layout, file, unit, lockfile, outside);
             true
         }
         // The text stays reviewable, under why it shows instead of the data.

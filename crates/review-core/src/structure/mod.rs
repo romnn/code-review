@@ -6,6 +6,8 @@
 //! [`DataEdit`] at a [`DataPath`], with the exact bytes of the values on each side.
 //! A document it cannot read exactly, or whose comparison would exceed its bounds, is a
 //! [`Fallback`]: the text view must show it instead.
+//! [`diff_cargo_lock`] reads a `Cargo.lock` as TOML and compares it package by package instead,
+//! since its packages' places in their array say nothing.
 //!
 //! The comparison never hides a change in the source and never guesses:
 //!
@@ -35,6 +37,7 @@ mod align;
 mod compare;
 pub(crate) mod coverage;
 mod json;
+mod lockfile;
 mod moves;
 mod render;
 mod toml;
@@ -44,6 +47,7 @@ mod yaml;
 use std::fmt;
 use std::ops::Range;
 
+pub use lockfile::{LockfileDiff, Package, PackageChange, diff_cargo_lock};
 pub use render::{LineStarts, Rendered, rendered};
 
 use crate::view::Side;
@@ -347,6 +351,48 @@ pub enum Fallback {
         /// The version.
         side: Side,
         /// The one-based line of the first error.
+        line: usize,
+    },
+    /// A lockfile version has a package without a name and a version as strings, or a
+    /// `package` that is no list of tables.
+    #[error(
+        "the {} version has a package without a name and a version at line {line}",
+        version(*.side)
+    )]
+    Package {
+        /// The version.
+        side: Side,
+        /// The one-based line where the package starts.
+        line: usize,
+    },
+    /// A lockfile version is in a format Cargo does not write: Cargo marks those it writes with
+    /// `version = 3` or `4`, and none before them.
+    #[error("the {} version has lockfile format {found}, which is not read", version(*.side))]
+    LockfileFormat {
+        /// The version.
+        side: Side,
+        /// The format it names, as spelled.
+        found: String,
+    },
+    /// A lockfile version keeps package data where only Cargo's first lockfile format kept it,
+    /// which the comparison does not read: a package in `[root]` or checksums in `[metadata]`.
+    #[error(
+        "the {} version keeps package data in [{table}], as Cargo's first lockfile format did, \
+         which is not read",
+        version(*.side)
+    )]
+    LegacyLockfile {
+        /// The version.
+        side: Side,
+        /// The table that holds it, `root` or `metadata`.
+        table: String,
+    },
+    /// A lockfile version lists one package, by its name, source and version, twice.
+    #[error("the {} version lists a package twice, again at line {line}", version(*.side))]
+    RepeatedPackage {
+        /// The version.
+        side: Side,
+        /// The one-based line where it starts the second time.
         line: usize,
     },
     /// A version nests objects and arrays deeper than the comparison reads.
