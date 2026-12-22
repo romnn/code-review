@@ -109,7 +109,7 @@ expect "scope":"impl Ledger › fn apply_batch"
 # The brace reflow at lines 27–29 is proven formatting-only beside the file's real changes, so
 # it is approved automatically, without a mark, and folds like an approved hunk, into a fold row
 # that names the lines it hides.
-expect "kind":"Fold","hunk":1,"y":[0-9.]+,"text":"1 line → 3 lines reformatted only · auto-approved","tag":"reformatted only · auto-approved"
+expect "kind":"Fold","hunk":1,"y":[0-9.]+,"text":"L27–29 · 1 line → 3 lines reformatted only · auto-approved · impl Ledger › fn ap[^"]*","tag":"reformatted only · auto-approved"
 expect "sync":"rev 1 · [0-9a-f]{7} · synced just now"
 expect "files_header":"#128 feature/reconcile"
 shot 02-engine
@@ -130,12 +130,12 @@ state
 expect "hunk":1,"hunks"
 expect "hunk_badges":\["Auto"\]
 shot 03-auto-approved
-# Space on the reflow records an explicit reset, so it needs review; space then approves it
-# by hand and moves on to the next hunk that needs the reviewer.
+# Space on the reflow records an explicit reset, so it needs review and shows its code; space
+# then approves it by hand and moves on to the next hunk that needs the reviewer.
 key space
 state
 expect "hunk_badges":\["Unreviewed"\]
-expect "tag":"reformatted only"
+expect "kind":"Edited","hunk":1,
 key space
 state
 expect "hunk":2,"hunks"

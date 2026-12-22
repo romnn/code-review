@@ -1,7 +1,8 @@
 //! The layout laws of PLAN.md's visual grammar, checked on the rows of one file's diff.
 //!
-//! A block is the rows between two rules that leave file lines out, a gap's or a folded unit's,
-//! or the layout's edges; air between rows ends none, and so does a gap of no line.
+//! A block is the rows between two rules that leave file lines out, a gap's or a unit's, folded
+//! or a hidden noise change, or the layout's edges; air between rows ends none, and so does a
+//! gap of no line.
 //!
 //! - L1: no header row splits code whose lines are adjacent in one version of one file: its
 //!   base, its head or a head as it was reviewed; a line a move leaves counts in the base of the
@@ -94,8 +95,9 @@ pub(crate) fn broken_laws(layout: &Layout) -> Vec<String> {
     broken
 }
 
-/// Whether `note`'s row ends a block: a file's header, a folded unit's rule, or a gap's that
-/// leaves out a line, whose count only its text carries, such as `12 unchanged lines`.
+/// Whether `note`'s row ends a block: a file's header, a unit's rule, folded or a hidden noise
+/// change, or a gap's that leaves out a line, whose count only its text carries, such as
+/// `12 unchanged lines`.
 fn ends_block(note: &Note) -> bool {
     match note.kind {
         RowKind::FileHeader | RowKind::Fold => true,

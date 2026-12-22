@@ -35,10 +35,13 @@ of approved in several, such as Rosé Pine and Nightfox.
   `−` and `+` without color too, by the proof for the comparison shown, never by approval. The
   diff's header names the selected unit's kind and, for a change since review, why it shows as
   it does. A header row stands only where a block starts, after a rule that leaves lines out
-  or at the file's top, above a unit alone in its display hunk whose code shows and whose kind
-  its tag says; without the file's text, which leaves out the lines between hunks, each such
-  unit starts one. Anywhere else a header would split adjacent lines, so such a unit's bar and
-  the diff's header carry its kind, as within a display hunk. A unit that only removes
+  or at the file's top, whose rows, as laid out, are all one unit's, alone in its display hunk,
+  whose code shows and whose kind its tag says; without the file's text, which leaves out the
+  lines between hunks, each such unit's rows are a block of their own. Anywhere else a header
+  would split adjacent lines or head another unit's rows, so such a unit's bar and the diff's
+  header carry its kind, as within a display hunk. A change without lines, such as a mode
+  change, has no header: it says what it is in a row of its own above its entries, so no header
+  of its stands above another unit's code. A unit that only removes
   lines proven formatting-only shows them quietly, signed `≈`, so every unit that shows has a
   row for the keys.
 - **A folded unit is a fold row, not a header.** It draws as the rule of unchanged lines left
@@ -54,13 +57,36 @@ of approved in several, such as Rosé Pine and Nightfox.
   indentation leaves too little room for its label it starts further left, so the label fits,
   and a label longer than the pane pans with the code, cut with the clip marker, as a note
   does.
-- **Each file section decides once which units fold,** in one pass over its display hunks, and
-  the keys fold and unfold what that decision shows. A unit folds when the reviewer folded it,
-  or when it is approved and approved hunks fold, unless it is reformatting in a display hunk
-  whose code shows for its own sake: a unit that still needs the reviewer, or one the reviewer
-  opened, whose body, as the rows lay it out, holds a line of code, which a move or a noise file
-  folded into its rows does not. Its fold would put a rule in the middle of that code; once
-  nothing there shows for its own sake, it folds again.
+- **A noise file's change is a rule until the reviewer expands it.** A change in a generated
+  file, a lockfile or a snapshot draws at its place as a folded unit's rule does, along its own
+  bar, and names where it is, what kind of file it is in and what it hides:
+  `L14 · snapshot · 1 added line hidden · ⏎ shows the code`, both counts of a change that
+  replaces some lines with fewer or more, and for a change that only removes lines their
+  numbers in the base, said to be the base's, `base L21–22`, as a folded unit's row leads with
+  them too. It stands for its lines alone, so it has no header and no context of its own
+  in the hunks view and ends the block as a fold row does; the file view shows the lines around
+  it as ordinary context. Enter or a click shows its code in place, under its header where it
+  starts a block, and Enter again hides it, the hunk selected throughout; neither changes where
+  it stands. It is no fold: `za`, Space and a file whose hunks all fold work as for any hunk,
+  and once approved it folds as approved hunks do, its fold row winning until the reviewer opens
+  it.
+- **Each file section decides once what each unit shows,** in one pass over its display hunks:
+  its fold row, a noise change's rule, or its body, and the rows, the headers and the keys follow
+  that one decision. A unit folds when the reviewer folded it, or when it is approved and
+  approved hunks fold, unless it is reformatting in a display hunk whose code shows for its own
+  sake: a unit that still needs the reviewer, or one the reviewer opened, whose body, as the
+  rows lay it out, holds a line of code, which a move folded into its rows or a noise change's
+  rule does not. Its fold would put a rule in the middle of that code; once nothing there shows
+  for its own sake, it folds again.
+- **The unchanged lines between two changes are laid out from both of them,** and the headers
+  from the blocks that makes. A hunk whose code shows claims a few of them as context, up to
+  the next change, a rule claims none, and the lines no hunk claims are a gap, or show whole
+  where a gap would hide only a few; between two rules, or a rule and the file's edge, they
+  show nothing. Enter on a gap shows more of its lines next to the hunk after it, or at the
+  file's end next to the one before, whether that hunk is a rule or shows its code, and every
+  line that shows is context of the hunk beside it whose code shows. Where short stretches
+  join several hunks' rows into one block, their bars say whose each row is, and no header
+  shows.
 - **Approved deleted text is gray,** not red, so nothing in an approved hunk still reads as a
   change to review; the gray tint still marks a deleted space.
 - **review-gui marks each open or flagged hunk on the diff's scrollbar track** in its state's
@@ -77,7 +103,8 @@ of approved in several, such as Rosé Pine and Nightfox.
 ## References
 
 - `crates/review-ui/src/paint/code.rs` (`Frame`, `ruler`, `gutter`, `marks_layer`, `cell_ink`)
-- `crates/review-ui/src/rows/mod.rs` (`SectionShows`, `Layout::is_folded`, `headed`)
+- `crates/review-ui/src/rows/mod.rs` (`SectionShows`, `Layout::is_folded`, `headed`,
+  `noise_rule`, `section_rows`)
 - `crates/review-ui/src/paint/palette.rs` (`hunk_solid`, `selected_band`, `edited_line`)
 - `crates/review-gui/src/app/render.rs` (the ruler)
 - PLAN.md, "Views" and "Diff styles"

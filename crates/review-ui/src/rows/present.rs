@@ -330,7 +330,8 @@ enum Block {
     Gap,
     /// A note, however many rows long; its first row carries its tag.
     Note,
-    /// A folded hunk's fold row; a run of them reads as one list.
+    /// A rule standing for a hunk's lines, a folded hunk's or a hidden noise change's; a run of
+    /// them reads as one list.
     Folded,
     /// A data file's entry, from its header row through its values, which read with it.
     Entry,
@@ -341,15 +342,13 @@ fn block(row: &Entry) -> Block {
     if row.kind().is_data_header() {
         return Block::Entry;
     }
-    match row.note() {
-        Some(note) if note.folded => Block::Folded,
-        _ => match row.kind() {
-            RowKind::Spacer => Block::Air,
-            RowKind::FileHeader => Block::File,
-            RowKind::Gap => Block::Gap,
-            RowKind::Note => Block::Note,
-            _ => Block::Code,
-        },
+    match row.kind() {
+        RowKind::Spacer => Block::Air,
+        RowKind::FileHeader => Block::File,
+        RowKind::Gap => Block::Gap,
+        RowKind::Fold => Block::Folded,
+        RowKind::Note => Block::Note,
+        _ => Block::Code,
     }
 }
 

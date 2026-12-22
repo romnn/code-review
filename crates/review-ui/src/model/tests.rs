@@ -3814,11 +3814,11 @@ fn a_double_click_copies_a_folders_and_its_files_paths_whole() {
 }
 
 /// A double click on one of the diff's own rows takes the value under it in the text the
-/// frame drew there, which for a hunk header is what it says rather than the note behind it;
-/// that selection lasts only while the frames draw the same text there, while the drawn text
-/// never drops a selection of code.
+/// frame drew there, which for a rename's title row is what it says rather than the note behind
+/// it; that selection lasts only while the frames draw the same text there, while the drawn
+/// text never drops a selection of code.
 #[test]
-fn a_double_click_on_a_hunk_header_copies_what_it_shows() {
+fn a_double_click_on_a_diff_row_copies_what_it_shows() {
     let dir = tempfile::tempdir().unwrap();
     let mut host = Host::open(demo(dir.path()));
     host.update(|model| model.show_file("src/compat.rs"));
@@ -3830,9 +3830,12 @@ fn a_double_click_on_a_hunk_header_copies_what_it_shows() {
         .rows
         .all_rows()
         .iter()
-        .position(|row| row.kind() == rows::RowKind::Header)
-        .expect("the rename has a header");
-    let shown = "renamed from src/legacy.rs to src/compat.rs    (to review)";
+        .position(|row| {
+            row.note()
+                .is_some_and(|note| note.text.starts_with("renamed from"))
+        })
+        .expect("the rename has a title row");
+    let shown = "renamed from src/legacy.rs to src/compat.rs";
     let mut drawn = vec![String::new(); row + 1];
     drawn[row] = shown.to_owned();
     host.update(|model| model.show_text(Pane::Diff, from_top(drawn)));
@@ -3842,16 +3845,16 @@ fn a_double_click_on_a_hunk_header_copies_what_it_shows() {
     );
     let screen = host.model().rows.screen_rows(row).start;
     let at = |text: &str| shown.find(text).unwrap();
-    let on_header = |col| TextPress {
+    let on_title = |col| TextPress {
         screen,
         ..text_press(row, col)
     };
     for (col, value) in [
         (at("legacy"), "src/legacy.rs"),
         (at("compat") + 2, "src/compat.rs"),
-        (at("review"), "review)"),
+        (at("renamed"), "renamed"),
     ] {
-        click_times(&mut host, &on_header(col), 2);
+        click_times(&mut host, &on_title(col), 2);
         assert_eq!(host.copied.last().unwrap(), value);
     }
 
@@ -3866,11 +3869,11 @@ fn a_double_click_on_a_hunk_header_copies_what_it_shows() {
         host.update(|model| model.show_text(Pane::Diff, from_top(drawn)))
     };
     assert!(!redraw(&mut host, Some(shown)));
-    assert_eq!(host.model().selected_text().as_deref(), Some("review)"));
+    assert_eq!(host.model().selected_text().as_deref(), Some("renamed"));
     assert!(redraw(&mut host, Some(&shown[4..])));
     assert_eq!(host.model().selected_text(), None, "a panned row drops it");
     redraw(&mut host, Some(shown));
-    click_times(&mut host, &on_header(at("review")), 2);
+    click_times(&mut host, &on_title(at("renamed")), 2);
     assert!(!redraw(&mut host, Some(shown)));
     host.update(|model| model.show_text(Pane::Diff, from_top(Vec::new())));
     assert_eq!(
@@ -3878,10 +3881,10 @@ fn a_double_click_on_a_hunk_header_copies_what_it_shows() {
         None,
         "a row scrolled away drops it"
     );
-    // `z a` folds the hunk, whose fold row takes its header's row, and the frame then draws
+    // `z a` folds the hunk, whose fold row takes its title's row, and the frame then draws
     // other text there.
     redraw(&mut host, Some(shown));
-    click_times(&mut host, &on_header(at("review")), 2);
+    click_times(&mut host, &on_title(at("renamed")), 2);
     host.present_current();
     host.dispatch(Action::ToggleFold);
     lay_out(&mut host);
@@ -16056,6 +16059,76 @@ fn an_expanded_noise_file_changed_since_review_shows_each_line_once() {
     );
 }
 
+/// Enter on a noise change's rule shows its code in place, and Enter again hides it, the change
+/// selected throughout and its review state as it was; a click on the rule shows the code too.
+#[test]
+fn enter_shows_and_hides_a_noise_change() {
+    let path = "tests/snapshots/a.snap";
+    let snapshot = |edited: &str| -> String {
+        (0..60)
+            .map(|line| match line {
+                10 | 40 => format!("row {line}{edited}\n"),
+                _ => format!("row {line}\n"),
+            })
+            .collect()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let review = review_of(
+        dir.path(),
+        &[(path, snapshot(""))],
+        &[(path, snapshot(" new"))],
+    );
+    let mut settings = settings();
+    settings.appearance.applied.view = crate::config::DiffView::Hunks;
+    let mut host = Host::open_with(review, settings);
+    host.update(|model| model.show_file(path));
+    host.dispatch(Action::FocusDiff);
+    lay_out(&mut host);
+    let hunk = 1;
+    let unit = host.model().rows.hunks[hunk].unit;
+    host.update(|model| model.select_hunk(hunk));
+    // The screen row of the change's rule, while it shows.
+    let rule = |model: &Model| {
+        screen_rows(model)
+            .find(|(_, row)| row.unit == unit && row.kind() == rows::RowKind::Fold)
+            .map(|(index, _)| index)
+    };
+    let shows_code = |model: &Model| {
+        screen_rows(model).any(|(_, row)| row.unit == unit && row.kind() == rows::RowKind::Edited)
+    };
+    let selected = |model: &Model| model.hunk().map(|hunk| model.rows.hunks[hunk].unit);
+    let enter = |host: &mut Host| {
+        host.present_current();
+        host.dispatch(Action::Activate);
+        lay_out(host);
+    };
+    assert!(rule(host.model()).is_some());
+    assert!(!shows_code(host.model()));
+
+    enter(&mut host);
+    assert!(host.model().folds.expanded.contains(&unit));
+    assert_eq!(rule(host.model()), None);
+    assert!(shows_code(host.model()));
+    assert_eq!(selected(host.model()), Some(unit));
+    assert_eq!(hunk_badges(host.model(), hunk), [rows::Badge::Unreviewed]);
+
+    enter(&mut host);
+    assert!(!host.model().folds.expanded.contains(&unit));
+    assert!(!shows_code(host.model()));
+    assert_eq!(selected(host.model()), Some(unit));
+    assert_eq!(hunk_badges(host.model(), hunk), [rows::Badge::Unreviewed]);
+
+    let row = host
+        .model()
+        .rows
+        .line_at(rule(host.model()).unwrap())
+        .unwrap();
+    host.update(|model| model.open_gap(row));
+    lay_out(&mut host);
+    assert!(shows_code(host.model()));
+    assert_eq!(selected(host.model()), Some(unit));
+}
+
 /// Two distant edits on top of an accepted change are two hunks, each a stop: Space approves
 /// only the selected one, which nothing shows approved until it is saved; then its lines are
 /// context, the other change is selected, and approving it too accepts the unit.
@@ -17576,7 +17649,7 @@ fn fast_page_switches_show_no_stale_page() {
     );
 }
 
-/// An encrypted PDF and one too large to read show as binary files whose header says why,
+/// An encrypted PDF and one too large to read show as binary files whose title says why,
 /// with no pages and no comparison.
 #[cfg(feature = "pdf")]
 #[test]
@@ -17601,8 +17674,8 @@ fn unreadable_pdfs_say_why_on_their_binary_line() {
     );
     let mut host = Host::open(review);
     for (path, why) in [
-        ("locked.pdf", "binary content changed [head is encrypted]"),
-        ("large.pdf", "[head too large to read (8.3 MB)]"),
+        ("locked.pdf", "binary content changed · head is encrypted"),
+        ("large.pdf", " · head too large to read (8.3 MB)"),
     ] {
         host.update(|model| model.show_file(path));
         host.settle();
@@ -17619,7 +17692,7 @@ fn unreadable_pdfs_say_why_on_their_binary_line() {
         let texts = row_texts(&host);
         let says = texts
             .iter()
-            .any(|text| text.ends_with("[head too large to read (8.3 MB)]"));
+            .any(|text| text.ends_with(" · head too large to read (8.3 MB)"));
         assert_eq!(says, pdf, "{path}: {texts:#?}");
     }
 }

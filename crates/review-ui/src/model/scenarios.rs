@@ -260,8 +260,10 @@ const SCENARIOS: &[Scenario] = &[
                     "+         returnedAt:",
                 ],
             );
-            shown.heads("src/generated/shipments.ts", "(generated)");
-            shown.lacks("src/generated/shipments.ts", &["+ ", "- ", "~ "]);
+            shown.hides(
+                "src/generated/shipments.ts",
+                &["L7–8 · generated · 1 line → 2 lines hidden"],
+            );
         }],
     },
     Scenario {
@@ -269,8 +271,15 @@ const SCENARIOS: &[Scenario] = &[
         // The manifest's change shows; the lockfile is set apart, its versions hidden (#302).
         revisions: &[|shown| {
             shown.shows("Cargo.toml", &[r#"~ serde_json = "1.0.{133}[135]""#]);
-            shown.shows("Cargo.lock", &["lockfile file"]);
-            shown.lacks("Cargo.lock", &["+ ", "- ", "~ "]);
+            shown.hides(
+                "Cargo.lock",
+                &[
+                    "L39 · lockfile · 1 changed line hidden",
+                    "L41 · lockfile · 1 changed line hidden",
+                    "L45 · lockfile · 1 changed line hidden",
+                    "L47 · lockfile · 1 changed line hidden",
+                ],
+            );
         }],
     },
     Scenario {
@@ -281,8 +290,10 @@ const SCENARIOS: &[Scenario] = &[
                 "src/render.rs",
                 &[r#"+     writeln!(out, "{:<20} {:>19}", "Due", invoice.due)"#],
             );
-            shown.heads("src/snapshots/render__invoice.snap", "(snapshot)");
-            shown.lacks("src/snapshots/render__invoice.snap", &["+ ", "- ", "~ "]);
+            shown.hides(
+                "src/snapshots/render__invoice.snap",
+                &["L14 · snapshot · 1 added line hidden"],
+            );
         }],
     },
     Scenario {
@@ -515,7 +526,7 @@ const SCENARIOS: &[Scenario] = &[
         // One renamed file whose only change is the wait, the rest folded away.
         revisions: &[|shown| {
             let path = "internal/queue/consumer.go";
-            shown.heads(path, "renamed from internal/queue/worker.go");
+            shown.shows(path, &["renamed from internal/queue/worker.go"]);
             // Go indents with tabs, so the rows are matched past them.
             shown.shows(
                 path,
@@ -562,7 +573,7 @@ const SCENARIOS: &[Scenario] = &[
         // The moved module has nothing to review; each import marks only the package.
         revisions: &[|shown| {
             let module = "shop/calendar/business_days.py";
-            shown.heads(module, "renamed from shop/utils/business_days.py");
+            shown.shows(module, &["renamed from shop/utils/business_days.py"]);
             shown.lacks(module, &["- ", "+ ", "~ "]);
             for importer in ["shop/orders/delivery.py", "shop/reports/late_orders.py"] {
                 shown.shows(
@@ -644,7 +655,7 @@ const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "size-empty-file-added",
         // The new file says it is empty.
-        revisions: &[|shown| shown.heads("shop/py.typed", "empty file added")],
+        revisions: &[|shown| shown.shows("shop/py.typed", &["empty file added"])],
     },
     Scenario {
         name: "size-new-long-file",
@@ -913,6 +924,27 @@ impl Shown {
         self.expect(path, &format!("fold row saying {label:?}"), |row| {
             row.kind == RowKind::Fold && row.text.contains(label)
         });
+    }
+
+    /// Expects `path` to show nothing but a rule for each of its changes, after the empty row
+    /// a single file's diff starts with: one row holding each of `labels`, in order.
+    fn hides(&mut self, path: &str, labels: &[&str]) {
+        let failure = match self.files.get(path) {
+            Some(rows)
+                if rows.first().is_some_and(|row| row.kind == RowKind::Spacer)
+                    && rows.len() == labels.len() + 1
+                    && rows.iter().skip(1).zip(labels).all(|(row, label)| {
+                        row.kind == RowKind::Fold && row.text.contains(label)
+                    }) =>
+            {
+                return;
+            }
+            Some(rows) => formatdoc! {"
+                {path} shows more than a rule each saying {labels:?}:
+                {}", numbered(rows)},
+            None => format!("{path} is not among the changed files"),
+        };
+        self.fail(&failure);
     }
 
     /// Expects a unit's header in `path` that holds `text`.
