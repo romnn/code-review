@@ -94,7 +94,7 @@ image = { version = "0.25.10", default-features = false }
 # Resizes the images review-ui compares, several times faster than `image` does.
 fast_image_resize = { version = "6.2.0", features = ["image"] }
 # Reads and renders changed PDFs in a WebAssembly sandbox.
-pdfium-wasm = { git = "https://github.com/romnn/pdfium-wasm", tag = "v0.2.1", default-features = false, features = ["runtime"] }
+pdfium-wasm = { version = "0.2.1", default-features = false, features = ["runtime"] }
 # Display widths of code lines, which set how far the views scroll sideways, in the grapheme
 # clusters ratatui's buffer draws.
 unicode-segmentation = "1.13"

@@ -1,4 +1,7 @@
 min-age = "7d"
+# wasmtime 51.0.2 fixes RUSTSEC-2026-0692, rated high, and was published on 2026-12-17. Drop this
+# once it is a week old, on 2026-12-24 (#333).
+allow = ["wasmtime", "wasmtime-*", "cranelift-*", "pulley-*"]
 
 [global]
 # The demo trees are a fixture's snapshots of an imaginary project, with hand-written lockfiles
