@@ -548,8 +548,8 @@ Python Language Reference, "String and Bytes literals").
   label, an arrow function's body or a subscript), or the source of a static import or export,
   `import type` included. Kept opaque: directive prologues (`"use strict"`), JSX attribute strings
   and text, which take no escapes, strings in type syntax (literal types, `typeof` queries and
-  `import("m")` types, and so dynamic imports too, which read the same), property names, regular
-  expressions, and template literals with their substitutions.
+  `import("m")` types, and so every string in a dynamic import's arguments too, which read the
+  same), property names, regular expressions, and template literals with their substitutions.
 - Python: an unprefixed one-line `str` literal that is an operand of an ordinary expression (an
   argument, an element, a dictionary key or value, a subscript, an operand, a returned, assigned
   or default value, or an `assert` message). Kept opaque: every prefix (`u r b f t` and their
@@ -566,21 +566,36 @@ whether it is written out or automatic semicolon insertion supplies it (ECMA-262
 - a simple static import or export, which its source or its braces end (`import x from "m"`,
   `import "m"`, `export { a }`, `export * from "m"`);
 - a `const` or `let` declaration in a statement list or an `export`, never in a loop's head;
-- an expression statement in a statement list or an `if`;
-- a `return` whose operand starts on its line, as `[no LineTerminator here]` requires.
+- an expression statement or a `return` in a statement list or an `if`.
 
-Where such a statement stops at a token without one, the walk records the semicolon a written-out
-one would be, right after that token, with the statement's close, and settles it at the next
-token. The grammar puts a comment on the statement's last line inside the statement when the
-semicolon is supplied, and after it when one is written out, so the supplied semicolon and the
-statement's close are recorded before such a comment. The semicolon is supplied at the end of the input, before a `}`, or after a line
-terminator, in a gap or in a comment, before a keyword or an identifier that cannot go on with
-the statement. Those that can, `in`, `instanceof`, TypeScript's `as`, `satisfies`, `extends`,
-`implements` and `is`, a `for` head's `of` and the `from`, `with` and `assert` of an import or
-export, and every punctuator and literal, `(`, `[`, `` ` ``, `+`, `-`, `/`, `.` and `?.` among
-them, leave it unproven: the canonical form marks it so, and that form equals none with a
-semicolon written out there. With `g = 3`, `let n = 12;\n/2/g` is not `let n = 12\n/2/g`. The
-gap after a supplied semicolon is judged as after a written one, so a statement may move to a
+A semicolon written out at such a statement's end is its terminator. Where none is, the walk
+records one after the statement's last token, as a written one would be, only where it can show
+that the language inserts one there whatever else the file holds. Two files whose canonical forms
+are equal then differ only by semicolons one writes where the language inserts them in the
+other, and read alike. It shows that from both sides of the boundary, decided once as the
+statement closes:
+
+- The file parses without error, and the statement reads the same to tree-sitter and to the
+  language. tree-sitter takes a word for a name where the language may take it for a keyword, and
+  it matters at two places. A statement of a single word never gets a semicolon, since `let`,
+  `async`, or TypeScript's `declare`, `type`, `namespace`, `module` or `global` may start a
+  declaration on the next line: in sloppy mode, `{ let\n x = 1 }` declares a new `x` and
+  `{ let;\n x = 1 }` assigns the outer one. Nor does a statement whose last token is a word that
+  may take an operand from the next line, `await` or one of TypeScript's `abstract`, `infer`,
+  `keyof`, `readonly` and `unique`. Any other last token, a literal, a name or a punctuator, ends
+  what it ends, since a statement that parses cannot end with an operator waiting for its
+  operand.
+- The statement does not end with a comment: tree-sitter puts a comment on its last line inside
+  it when the semicolon is supplied and after it when one is written out, so the two never
+  compare alike and such a statement stays exact.
+- The next token, past comments, is a `}`, the end of the input, or, past a line terminator in a
+  gap or in a comment, a keyword or an identifier that cannot go on with the statement. Those
+  that can, `in`, `instanceof`, TypeScript's `as`, `satisfies`, `extends`, `implements` and `is`,
+  a `for` head's `of` and the `from`, `with` and `assert` of an import or export, and every
+  punctuator and literal, `(`, `[`, `` ` ``, `+`, `-`, `/`, `.`, `?.` and `++` among them, leave
+  it exact. With `g = 3`, `let n = 12;\n/2/g` is not `let n = 12\n/2/g`.
+
+The gap after a supplied semicolon is judged as after a written one, so a statement may move to a
 line of its own after either. A semicolon set apart from its statement (`a = b ;`) stays exact,
 and so do empty statements, `for` heads, class and type members, `break`, `continue`, `throw`,
 `var` and every other statement.
@@ -589,8 +604,9 @@ and so do empty statements, `for` heads, class and type members, `break`, `conti
 
 Tokens pair by what the proof compares of them, and a pair whose text differs, a string whose
 quotes changed or a semicolon and the unwritten one of the other side's statement, is layout (ADR
-6), so a hunk that holds them beside a real edit shows them quiet. A file the proof refuses
-compares its tokens by text. A trailing comma pairs with nothing and stays a change there.
+6), so a hunk that holds them beside a real edit shows them quiet. Where the proof refuses either
+file, both sides compare their tokens by text. A trailing comma pairs with nothing and stays a
+change there.
 
 ##### Deferred
 

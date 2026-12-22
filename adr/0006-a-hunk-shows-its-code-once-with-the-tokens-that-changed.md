@@ -89,12 +89,13 @@ and the front ends paint it.
   where the proof shows breaking the line there means nothing; one only the old side has shows as
   nothing, the tokens around it touching, so it is layout only where the proof shows they may
   touch too. Every other whitespace change is an edit and shows, as do a changed line ending and
-  a missing final newline. In a language the proof does not support or a file with a parse
-  error, no gap is layout. Tokens pair by what the proof compares of them, so two it compares
-  alike whose text differs are layout too: a plain string whose quotes changed, and a
-  statement's semicolon and the one automatic semicolon insertion supplies on the other side
-  (PLAN.md, "Commas and other punctuation"). Such a string joins its old line and its new line
-  as kept code does, so a line that holds nothing else shows once.
+  a missing final newline. In a language the proof does not support, or where either file has a
+  parse error, no gap is layout and every token compares by its text. Tokens pair by what the
+  proof compares of them, so two it compares alike whose text differs are layout too: a plain
+  string whose quotes changed, and a statement's semicolon and the one automatic semicolon
+  insertion supplies on the other side (PLAN.md, "Commas and other punctuation"). Such a string
+  joins its old line and its new line as kept code does, so a line that holds nothing else shows
+  once.
 - **Prose compares word by word.** A comment is one token, and a Markdown paragraph's gaps
   have no keys, so a paragraph rewrapped with one word changed would show both wrappings in
   full. Where a chunk holds words of one paragraph of prose on each side and of no other,

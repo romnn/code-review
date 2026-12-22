@@ -1713,10 +1713,10 @@ impl LineStarts {
 impl ParsedText {
     /// The tokens of `end`'s lines, relative to them, as [`clip_tokens`] gives them; `None` when
     /// the lines are not this file's.
-    fn clip(&self, end: &ScriptEnd<'_>) -> Option<Vec<Token<'_>>> {
+    fn clip(&self, end: &ScriptEnd<'_>, proven: bool) -> Option<Vec<Token<'_>>> {
         let bytes = self.lines.bytes(end.lines.clone())?;
         (self.text.get(bytes.clone())? == end.text)
-            .then(|| clip_tokens(&self.parsed, &self.text, &bytes))
+            .then(|| clip_tokens(&self.parsed, &self.text, &bytes, proven))
     }
 }
 
@@ -1801,20 +1801,12 @@ fn move_edits(
         None
     };
     // The tokens of each end within its file; `None` where the lines are not the file's.
-    let clipped = parsed
-        .as_ref()
-        .and_then(|(old, new)| Some((old.clip(&source)?, new.clip(&target)?)));
-    let proven = parsed
-        .as_ref()
-        .is_some_and(|(old, new)| old.parsed.canonical.is_some() && new.parsed.canonical.is_some());
-    let (mut old, mut new) =
+    let clipped = parsed.as_ref().and_then(|(old, new)| {
+        let proven = old.parsed.canonical.is_some() && new.parsed.canonical.is_some();
+        Some((old.clip(&source, proven)?, new.clip(&target, proven)?))
+    });
+    let (old, new) =
         clipped.unwrap_or_else(|| (plain_tokens(source.text), plain_tokens(target.text)));
-    if !proven {
-        for token in old.iter_mut().chain(&mut new) {
-            token.key = None;
-            token.item = None;
-        }
-    }
     let first = first_gaps_equivalent((source.text, &old), (target.text, &new));
     Ok(edits::edit_script(
         &ScriptSide {
@@ -2163,16 +2155,19 @@ fn prove_chunk(
     }
     let (mut removed_tokens, mut added_tokens) =
         if let Some((old_parsed, new_parsed)) = context.parsed {
+            let proven = old_parsed.canonical.is_some() && new_parsed.canonical.is_some();
             (
                 clip_tokens(
                     old_parsed,
                     context.old.text,
                     &context.old.byte_range(&hunk.before),
+                    proven,
                 ),
                 clip_tokens(
                     new_parsed,
                     context.new.text,
                     &context.new.byte_range(&hunk.after),
+                    proven,
                 ),
             )
         } else {
@@ -2363,27 +2358,25 @@ pub(crate) fn same_words(removed: &str, added: &str) -> bool {
 }
 
 /// Returns the tokens of `parsed`, the parse of `text`, overlapping `range`, clipped to it and
-/// made relative to its start, each with the proof's key of the gap before it and what the proof
-/// compares of it when it lies wholly inside `range`.
+/// made relative to its start.
+/// Where `proven`, as when both files the tokens are compared between parse, each has what the
+/// proof compares of it, and the proof's key of the gap before it when it lies wholly inside
+/// `range`; elsewhere each compares by its text.
 fn clip_tokens<'a>(
     parsed: &'a syntax::ParsedFile,
     text: &'a str,
     range: &Range<usize>,
+    proven: bool,
 ) -> Vec<Token<'a>> {
     parsed
-        .within(range)
-        .map(|(index, token)| {
-            let bytes =
-                token.start.max(range.start) - range.start..token.end.min(range.end) - range.start;
-            let whole = token.start >= range.start && token.end <= range.end;
-            Token {
-                bytes,
-                key: whole
-                    .then(|| parsed.gap_key(index))
-                    .flatten()
-                    .map(Key::Proof),
-                item: whole.then(|| parsed.item(index, text)),
-            }
+        .clip(text, range)
+        .map(|token| Token {
+            bytes: token.bytes.start - range.start..token.bytes.end - range.start,
+            key: (proven && token.whole)
+                .then(|| parsed.gap_key(token.index))
+                .flatten()
+                .map(Key::Proof),
+            item: proven.then_some(token.item),
         })
         .collect()
 }
@@ -3357,10 +3350,31 @@ mod tests {
     }
 
     /// The one chunk a byte-exact alignment cuts between `old` and `new`, with its proof, and
-    /// its edit script, checked to cover both texts in order, byte for byte, with whitespace
-    /// changes only between whitespace, and layout too but for a string's quotes and a
-    /// statement's semicolon.
+    /// its edit script, checked to cover both texts in order, byte for byte, with layout and
+    /// whitespace changes only between whitespace.
     fn script(
+        language: Option<Language>,
+        old: &str,
+        new: &str,
+    ) -> (FileChunk, Vec<(EditKind, String, String)>) {
+        let (file_chunk, steps) = steps(language, old, new);
+        for (kind, removed, added) in &steps {
+            match kind {
+                EditKind::Same => assert_eq!(removed, added),
+                EditKind::Layout | EditKind::Whitespace => {
+                    assert!(removed.trim().is_empty() && added.trim().is_empty());
+                }
+                // A rewrap holds a comment's margin; the tests state its steps exactly.
+                EditKind::Changed | EditKind::Rewrap => {}
+            }
+        }
+        (file_chunk, steps)
+    }
+
+    /// The one chunk a byte-exact alignment cuts between `old` and `new`, with its proof, and
+    /// its edit script, checked to cover both texts in order, byte for byte; tokens compared
+    /// alike are layout, which the tests state exactly.
+    fn steps(
         language: Option<Language>,
         old: &str,
         new: &str,
@@ -3384,24 +3398,6 @@ mod tests {
             );
             let removed = &chunk.removed[edit.removed.clone()];
             let added = &chunk.added[edit.added.clone()];
-            match edit.kind {
-                EditKind::Same => assert_eq!(removed, added),
-                EditKind::Whitespace => {
-                    assert!(removed.trim().is_empty() && added.trim().is_empty());
-                }
-                EditKind::Layout => {
-                    let code = |text: &str| -> String {
-                        text.chars()
-                            .filter(|character| {
-                                !character.is_whitespace() && !matches!(character, '\'' | '"' | ';')
-                            })
-                            .collect()
-                    };
-                    assert_eq!(code(removed), code(added));
-                }
-                // A rewrap holds a comment's margin; the tests state its steps exactly.
-                EditKind::Changed | EditKind::Rewrap => {}
-            }
             steps.push((edit.kind, removed.to_owned(), added.to_owned()));
             (removed_at, added_at) = (edit.removed.end, edit.added.end);
         }
@@ -3998,10 +3994,9 @@ mod tests {
 
     /// In a hunk with a real edit, a string whose quotes changed and a semicolon automatic
     /// semicolon insertion supplies on the other side are layout, and the edit alone a change.
-    /// A semicolon whose statement the other side goes on with stays a change.
     #[test]
     fn quotes_and_semicolons_beside_an_edit_are_layout() {
-        let (chunk, steps) = script(
+        let (chunk, steps) = steps(
             Some(Language::TypeScript),
             "export const kind = f('percent', 5000)\n",
             indoc! {r#"
@@ -4009,15 +4004,32 @@ mod tests {
             "#},
         );
         assert_eq!(chunk.proof, Proof::Unproven);
-        assert_eq!(changes(&steps), [("5000", "6000")]);
         assert_eq!(
-            exempt(&steps),
+            steps
+                .iter()
+                .map(|(kind, removed, added)| (*kind, removed.as_str(), added.as_str()))
+                .collect::<Vec<_>>(),
             [
+                (
+                    EditKind::Same,
+                    "export const kind = f(",
+                    "export const kind = f("
+                ),
                 (EditKind::Layout, "'percent'", r#""percent""#),
+                (EditKind::Same, ", ", ", "),
+                (EditKind::Changed, "5000", "6000"),
+                (EditKind::Same, ")", ")"),
                 (EditKind::Layout, "", ";"),
+                (EditKind::Same, "\n", "\n"),
             ]
         );
+    }
 
+    /// A semicolon stays a change where automatic semicolon insertion is not proven to supply it
+    /// on the other side: where the next line goes on with the statement, and after a single
+    /// word, which may start a declaration.
+    #[test]
+    fn unproven_semicolons_beside_an_edit_are_changes() {
         let (_, steps) = script(
             Some(Language::JavaScript),
             indoc! {"
@@ -4030,6 +4042,31 @@ mod tests {
             "},
         );
         assert_eq!(changes(&steps), [("12", "13;")]);
+
+        let (_, steps) = script(
+            Some(Language::JavaScript),
+            indoc! {"
+                var let = 0, x = 0; { let
+                 x = 1; } console.log(x)
+            "},
+            indoc! {"
+                var let = 0, x = 0; { let;
+                 x = 2; } console.log(x)
+            "},
+        );
+        assert_eq!(changes(&steps), [("", ";"), ("1", "2")]);
+    }
+
+    /// Where one side's parse fails, both sides compare by text: a string whose text is the same
+    /// on both is unchanged, though the side that parses records it by its value.
+    #[test]
+    fn a_side_that_fails_to_parse_compares_both_by_text() {
+        let (_, steps) = script(
+            Some(Language::TypeScript),
+            "x = ['a', 1]\n",
+            "x = ['a', 1\n",
+        );
+        assert_eq!(changes(&steps), [("]", "")]);
     }
 
     /// Lines inserted after a blank line the other side lacks are one change, the blank line

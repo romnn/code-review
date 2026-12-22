@@ -35,7 +35,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
-use tree_sitter::{Node, Parser, Tree};
+use tree_sitter::{Node, Parser, Tree, TreeCursor};
 
 mod placement;
 
@@ -407,29 +407,40 @@ pub(crate) struct ParsedFile {
     /// The canonical serialization, or `None` when the file has a parse error or holds
     /// something the language does not allow, such as a comment in JSON.
     pub canonical: Option<Vec<u8>>,
-    /// Byte ranges of leaf tokens (literals and comments count as one token), in source order.
-    /// An empty range is a semicolon that automatic semicolon insertion supplies, where the
-    /// statement it ends stops.
-    pub tokens: Vec<Range<usize>>,
+    /// The leaf tokens (literals and comments count as one token), in source order.
+    pub tokens: Vec<Token>,
     /// For each token, the byte range of `canonical` that records the gap before it: what the
     /// proof keeps of that whitespace, and of the line's indentation where it matters, as in
     /// Python.
     /// For an omitted comma and the token after it, the range is of `aside` instead.
     gaps: Vec<Range<usize>>,
-    /// The indices of the tokens that are optional trailing commas, which `canonical` leaves out
-    /// (PLAN.md, "Commas and other punctuation"), in ascending order.
-    omitted: Vec<usize>,
     /// The keys of the gaps on both sides of each omitted comma, as they would be with the
     /// comma kept: `canonical` records one gap across the comma instead, which neither is.
     aside: Vec<u8>,
-    /// The indices of the tokens that are plain string literals, which `canonical` records by
-    /// what lies between their quotes, in ascending order.
-    quoted: Vec<usize>,
-    /// The indices of the tokens that are semicolons ending a statement that automatic semicolon
-    /// insertion could end too, written out or supplied, in ascending order.
-    terminators: Vec<usize>,
     /// The paragraphs of prose whose line breaks a rewrap may move, in order.
     pub paragraphs: Vec<Paragraph>,
+}
+
+/// A leaf token of a parsed file: its bytes, and how the formatting proof compares it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Token {
+    /// Its bytes; none for a semicolon automatic semicolon insertion supplies, which stands
+    /// where the statement it ends stops.
+    pub range: Range<usize>,
+    pub compared: Compared,
+}
+
+/// How the formatting proof compares a token (PLAN.md, "Commas and other punctuation").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Compared {
+    /// By its text, as almost every token.
+    Text,
+    /// Not at all: an optional trailing comma, which the canonical form leaves out.
+    Omitted,
+    /// By what lies between its quotes: a plain string literal, whose value that is.
+    Quoted,
+    /// As the semicolon that ends a statement, written out or supplied.
+    Terminator,
 }
 
 /// What the formatting proof compares of a token: two tokens with equal items mean the same,
@@ -443,6 +454,18 @@ pub(crate) enum Item<'s> {
     /// The semicolon that ends a statement, written out or supplied by automatic semicolon
     /// insertion.
     Terminator,
+}
+
+/// A token of a parsed file that lies in a range, clipped to it.
+pub(crate) struct Clipped<'s> {
+    /// Its index in [`ParsedFile::tokens`].
+    pub index: usize,
+    /// Its bytes inside the range.
+    pub bytes: Range<usize>,
+    /// Whether all of it lies inside the range.
+    pub whole: bool,
+    /// What the proof compares of it when it is whole, and else the text inside the range.
+    pub item: Item<'s>,
 }
 
 /// Whether a gap with key `key` may break lines or not without changing anything: a wrap site
@@ -539,19 +562,24 @@ impl ParsedFile {
 
     /// Whether token `token` is an optional trailing comma that the canonical form leaves out.
     fn is_omitted(&self, token: usize) -> bool {
-        self.omitted.binary_search(&token).is_ok()
+        self.tokens
+            .get(token)
+            .is_some_and(|token| token.compared == Compared::Omitted)
     }
 
-    /// The tokens that lie in `range`, wholly or in part, each with its index.
+    /// The tokens of `source`, the file parsed, that lie in `range`, wholly or in part, each
+    /// clipped to it.
     /// A supplied semicolon, which takes no bytes, lies in the range that ends where it stands,
     /// as the statement it ends does, and not in the one that starts there.
-    pub(crate) fn within<'p>(
-        &'p self,
+    pub(crate) fn clip<'s>(
+        &'s self,
+        source: &'s str,
         range: &Range<usize>,
-    ) -> impl Iterator<Item = (usize, &'p Range<usize>)> + use<'p> {
+    ) -> impl Iterator<Item = Clipped<'s>> + 's {
         let first = self
             .tokens
-            .partition_point(|token| token.end <= range.start);
+            .partition_point(|token| token.range.end <= range.start);
+        let range = range.clone();
         let end = range.end;
         self.tokens
             .get(first..)
@@ -559,53 +587,42 @@ impl ParsedFile {
             .iter()
             .enumerate()
             .take_while(move |(_, token)| {
-                token.start < end || (token.start == end && token.is_empty())
+                token.range.start < end || (token.range.start == end && token.range.is_empty())
             })
-            .map(move |(offset, token)| (first + offset, token))
-    }
-
-    /// What the formatting proof compares of token `token` of `source`, the file parsed: its
-    /// text, but for a plain string literal or a statement's semicolon. A file the proof refuses
-    /// compares text alone.
-    pub(crate) fn item<'s>(&self, token: usize, source: &'s str) -> Item<'s> {
-        let text = self
-            .tokens
-            .get(token)
-            .and_then(|range| source.get(range.clone()))
-            .unwrap_or_default();
-        if self.canonical.is_none() {
-            Item::Text(text)
-        } else if self.terminators.binary_search(&token).is_ok() {
-            Item::Terminator
-        } else if self.quoted.binary_search(&token).is_ok() {
-            Item::Quoted(
-                text.get(1..text.len().saturating_sub(1))
-                    .unwrap_or_default(),
-            )
-        } else {
-            Item::Text(text)
-        }
+            .map(move |(offset, token)| {
+                let bytes = token.range.start.max(range.start)..token.range.end.min(range.end);
+                let whole = bytes == token.range;
+                let text = source.get(bytes.clone()).unwrap_or_default();
+                let item = match token.compared {
+                    Compared::Quoted if whole => Item::Quoted(
+                        text.get(1..text.len().saturating_sub(1))
+                            .unwrap_or_default(),
+                    ),
+                    Compared::Terminator if whole => Item::Terminator,
+                    Compared::Text
+                    | Compared::Omitted
+                    | Compared::Quoted
+                    | Compared::Terminator => Item::Text(text),
+                };
+                Clipped {
+                    index: first + offset,
+                    bytes,
+                    whole,
+                    item,
+                }
+            })
     }
 
     /// What the proof compares of the tokens inside `range` the canonical form keeps, every token
-    /// but the trailing commas it leaves out; a token that starts or ends outside `range` is
-    /// clipped to it and compares by the text inside.
+    /// but the trailing commas it leaves out.
     pub(crate) fn kept_items<'s>(
         &'s self,
         source: &'s str,
         range: &Range<usize>,
     ) -> impl Iterator<Item = Item<'s>> + 's {
-        let range = range.clone();
-        self.within(&range)
-            .filter(|&(index, _)| !self.is_omitted(index))
-            .map(move |(index, token)| {
-                if token.start >= range.start && token.end <= range.end {
-                    self.item(index, source)
-                } else {
-                    let clipped = token.start.max(range.start)..token.end.min(range.end);
-                    Item::Text(source.get(clipped).unwrap_or_default())
-                }
-            })
+        self.clip(source, range)
+            .filter(|token| !self.is_omitted(token.index))
+            .map(|token| token.item)
     }
 
     /// Shrinks the retained buffers to drop allocation slack before long-lived caching.
@@ -615,10 +632,7 @@ impl ParsedFile {
         }
         self.tokens.shrink_to_fit();
         self.gaps.shrink_to_fit();
-        self.omitted.shrink_to_fit();
         self.aside.shrink_to_fit();
-        self.quoted.shrink_to_fit();
-        self.terminators.shrink_to_fit();
         self.paragraphs.shrink_to_fit();
         for paragraph in &mut self.paragraphs {
             paragraph.separator.shrink_to_fit();
@@ -630,8 +644,8 @@ impl ParsedFile {
     pub(crate) fn used_bytes(&self) -> usize {
         size_of::<Self>()
             + self.canonical.as_ref().map_or(0, Vec::len)
-            + (self.tokens.len() + self.gaps.len()) * size_of::<Range<usize>>()
-            + (self.omitted.len() + self.quoted.len() + self.terminators.len()) * size_of::<usize>()
+            + self.tokens.len() * size_of::<Token>()
+            + self.gaps.len() * size_of::<Range<usize>>()
             + self.aside.len()
             + self
                 .paragraphs
@@ -648,9 +662,8 @@ impl ParsedFile {
     pub(crate) fn allocated_bytes(&self) -> usize {
         size_of::<Self>()
             + self.canonical.as_ref().map_or(0, Vec::capacity)
-            + (self.tokens.capacity() + self.gaps.capacity()) * size_of::<Range<usize>>()
-            + (self.omitted.capacity() + self.quoted.capacity() + self.terminators.capacity())
-                * size_of::<usize>()
+            + self.tokens.capacity() * size_of::<Token>()
+            + self.gaps.capacity() * size_of::<Range<usize>>()
             + self.aside.capacity()
             + self.paragraphs.capacity() * size_of::<Paragraph>()
             + self
@@ -739,12 +752,15 @@ pub(crate) fn parse(language: Language, source: &str) -> Option<ParsedFile> {
         });
         return Some(ParsedFile {
             canonical,
-            tokens: crate::text::generic_tokens(source),
+            tokens: crate::text::generic_tokens(source)
+                .into_iter()
+                .map(|range| Token {
+                    range,
+                    compared: Compared::Text,
+                })
+                .collect(),
             gaps: Vec::new(),
-            omitted: Vec::new(),
             aside: Vec::new(),
-            quoted: Vec::new(),
-            terminators: Vec::new(),
             paragraphs,
         });
     }
@@ -789,9 +805,8 @@ struct Serializer<'a> {
     language: Language,
     source: &'a str,
     canonical: Vec<u8>,
-    tokens: Vec<Range<usize>>,
+    tokens: Vec<Token>,
     gaps: Vec<Range<usize>>,
-    omitted: Vec<usize>,
     /// The last leaf; an omitted comma is not one.
     previous: Option<Leaf<'a>>,
     /// The trailing comma left out since the last leaf, which the gap before the next leaf
@@ -802,7 +817,8 @@ struct Serializer<'a> {
     aside: Vec<u8>,
     /// Python only: bracket nesting depth, inside which line breaks are insignificant.
     bracket_depth: usize,
-    /// Whether the source holds something the proof refuses outright.
+    /// Whether the source holds something the proof refuses outright, a parse error first of
+    /// all.
     refused: bool,
     /// The nodes open around the current one, outermost first: the context a gap is judged in,
     /// carried down the walk so no gap looks up through its ancestors.
@@ -813,15 +829,6 @@ struct Serializer<'a> {
     /// The comments that compare as prose, by node: the first of each group with the group's
     /// canonical form, which stands for the others; empty in [`parse`]'s form.
     groups: HashMap<usize, Grouped>,
-    /// The tokens recorded by what lies between their quotes, as [`ParsedFile::quoted`].
-    quoted: Vec<usize>,
-    /// The semicolons that end statements, as [`ParsedFile::terminators`].
-    terminators: Vec<usize>,
-    /// The semicolon recorded where the last statement stopped without one, until the next
-    /// token shows whether automatic semicolon insertion supplies it.
-    owed: Option<Owed>,
-    /// The comments since the last token, when there are any.
-    comments: Option<Comments<'a>>,
 }
 
 /// A leaf the walk has passed, as the gap after it is judged.
@@ -832,41 +839,6 @@ struct Leaf<'a> {
     /// Where it ends in the source.
     end: usize,
     class: Class,
-}
-
-/// Where a statement that stops without a semicolon gets one: after its last token, and before
-/// any comments recorded since.
-#[derive(Debug, Clone, Copy)]
-struct Spot<'a> {
-    /// The offset in the canonical form.
-    at: usize,
-    /// The index the semicolon's token takes.
-    token: usize,
-    /// The statement's last token.
-    last: Leaf<'a>,
-    /// The split of the gap before the semicolon, as [`Serializer::split`].
-    split: Option<(usize, &'a str)>,
-}
-
-/// A run of comments right after a token, which a statement that stops at that token may hold.
-#[derive(Debug, Clone, Copy)]
-struct Comments<'a> {
-    /// Where a semicolon after the token would go.
-    spot: Spot<'a>,
-    /// The index of the frame whose children the comments are.
-    depth: usize,
-}
-
-/// A semicolon recorded where a statement stopped without one (see
-/// [`Serializer::supply_semicolon`]).
-#[derive(Debug, Clone, Copy)]
-struct Owed {
-    /// Where the statement stops, the end of its last token.
-    end: usize,
-    /// Its empty token's index.
-    token: usize,
-    /// Where the tag of its text field lies in the canonical form.
-    tag: usize,
 }
 
 /// A comment of a group that reads as prose.
@@ -914,9 +886,9 @@ struct Frame<'a> {
     /// attribute on a list's last element sees the separator after it too, a trailing comma
     /// and its spacing included. A macro there sees only its own tokens.
     last_child_observed: bool,
-    /// Whether the node is, or is inside, type syntax whose strings keep their quotes (see
-    /// [`is_type_syntax`]).
-    types: bool,
+    /// Whether the node is, or is inside, syntax whose strings keep their quotes (see
+    /// [`keeps_quotes`]).
+    quotes_kept: bool,
 }
 
 /// Whether a Rust node of `kind` holds tokens a macro reads as they are: a token tree, a
@@ -938,31 +910,22 @@ fn serialize<'a>(
         canonical: Vec::with_capacity(source.len() * 2),
         tokens: Vec::new(),
         gaps: Vec::new(),
-        omitted: Vec::new(),
         previous: None,
         skipped: None,
         aside: Vec::new(),
         bracket_depth: 0,
-        refused: false,
+        refused: root.has_error(),
         frames: Vec::new(),
         split: None,
         groups,
-        quoted: Vec::new(),
-        terminators: Vec::new(),
-        owed: None,
-        comments: None,
     };
     serializer.node(root);
     serializer.end();
-    let refused = serializer.refused || root.has_error();
     ParsedFile {
-        canonical: (!refused).then_some(serializer.canonical),
+        canonical: (!serializer.refused).then_some(serializer.canonical),
         tokens: serializer.tokens,
         gaps: serializer.gaps,
-        omitted: serializer.omitted,
         aside: serializer.aside,
-        quoted: serializer.quoted,
-        terminators: serializer.terminators,
         paragraphs: Vec::new(),
     }
 }
@@ -987,10 +950,6 @@ impl<'a> Serializer<'a> {
             } else if entered {
                 let node = cursor.node();
                 let observed = self.observed(node);
-                let class = self.language.class(node);
-                if class == Class::Comment {
-                    self.note_comment();
-                }
                 let field = cursor.field_name();
                 push_field(&mut self.canonical, b'f', field.unwrap_or("").as_bytes());
                 let kind = node.kind();
@@ -999,6 +958,7 @@ impl<'a> Serializer<'a> {
                 if node.is_missing() {
                     self.canonical.push(b'm');
                 }
+                let class = self.language.class(node);
                 if class != Class::Structure {
                     let value = (class == Class::Literal)
                         .then(|| self.plain_string(node, field))
@@ -1010,15 +970,15 @@ impl<'a> Serializer<'a> {
                         parent.jsx_name
                             || (field == Some("name") && parent.node.kind().starts_with("jsx_"))
                     });
-                    let types = parent.is_some_and(|parent| parent.types)
-                        || is_type_syntax(self.language, kind);
+                    let quotes_kept = parent.is_some_and(|parent| parent.quotes_kept)
+                        || keeps_quotes(self.language, node);
                     self.frames.push(Frame {
                         node,
                         jsx_name,
                         observed,
                         attributes_pending: false,
                         last_child_observed: false,
-                        types,
+                        quotes_kept,
                     });
                     self.canonical.push(b'(');
                     continue;
@@ -1038,8 +998,9 @@ impl<'a> Serializer<'a> {
             if !cursor.goto_parent() {
                 break;
             }
-            let ended =
-                self.has_semicolon_slot(cursor.node()) && self.end_statement(cursor.node(), child);
+            if self.has_semicolon_slot(cursor.node()) {
+                self.end_statement(&cursor, child);
+            }
             // A child that turned observed after it was entered, as a match arm or a field
             // initializer holding an attribute does, is observed for its parent's list too.
             if let Some(closed) = self.frames.pop()
@@ -1050,9 +1011,7 @@ impl<'a> Serializer<'a> {
                 parent.last_child_observed |=
                     closed.observed && !is_macro_tokens(closed.node.kind());
             }
-            if !ended {
-                self.canonical.push(b')');
-            }
+            self.canonical.push(b')');
             if cursor.node() == root {
                 break;
             }
@@ -1084,12 +1043,6 @@ impl<'a> Serializer<'a> {
             self.refused = true;
         }
         let next = self.leaf_of(node, class);
-        if class != Class::Comment {
-            self.comments = None;
-            if let Some(owed) = self.owed.take() {
-                self.settle(owed, next, range.start);
-            }
-        }
         let gap_start = self.canonical.len();
         let mut beside_comma = None;
         match (self.previous, self.skipped.take()) {
@@ -1125,32 +1078,20 @@ impl<'a> Serializer<'a> {
         if let Some(Grouped::Head(group)) = self.groups.get(&node.id()) {
             push_field(&mut self.canonical, b'g', group);
         } else if let Some(value) = value {
-            self.quoted.push(self.tokens.len());
             push_field(&mut self.canonical, b'q', value.as_bytes());
         } else {
             push_field(&mut self.canonical, b't', next.text.as_bytes());
         }
-        self.tokens.push(range);
+        self.tokens.push(Token {
+            range,
+            compared: if value.is_some() {
+                Compared::Quoted
+            } else {
+                Compared::Text
+            },
+        });
         self.previous = Some(next);
         self.split = None;
-    }
-
-    /// Notes a comment the walk is about to record: the first after a token starts a run of them
-    /// that a statement stopping at that token may hold (see [`Self::end_statement`]).
-    fn note_comment(&mut self) {
-        if let Some(previous) = self.previous
-            && previous.class != Class::Comment
-        {
-            self.comments = Some(Comments {
-                spot: Spot {
-                    at: self.canonical.len(),
-                    token: self.tokens.len(),
-                    last: previous,
-                    split: self.split,
-                },
-                depth: self.frames.len().saturating_sub(1),
-            });
-        }
     }
 
     /// What lies between the quotes of `literal`, the `field` child of the innermost open node,
@@ -1159,24 +1100,20 @@ impl<'a> Serializer<'a> {
     ///
     /// - JavaScript and TypeScript (ECMA-262, "Static Semantics: SV"): a string literal that is an
     ///   expression or a module specifier means its string value (see [`ecmascript_value`]).
-    ///   Outside them, a directive such as `"use strict"`, a JSX attribute, a literal type, a
-    ///   `typeof` query and an `import(...)` keep their text.
+    ///   Outside them, a directive such as `"use strict"`, a JSX attribute, a literal type, and
+    ///   anything in a `typeof` query or an `import(...)` keep their text.
     /// - Python (Language Reference, "String and Bytes literals"): an unprefixed one-line string in
     ///   an expression is a `str` of what lies between its quotes (see [`python_value`]).
     ///   Docstrings, implicit concatenations, annotations, which
     ///   `from __future__ import annotations` keeps as source text, and anything in an f-string
     ///   keep their text.
     fn plain_string(&self, literal: Node<'a>, field: Option<&str>) -> Option<&'a str> {
-        let (outer, parent) = match self.frames.as_slice() {
-            [.., outer, parent] => (Some(outer.node), parent),
-            [parent] => (None, parent),
-            [] => return None,
-        };
-        let value = !parent.types
+        let parent = self.frames.last()?;
+        let value = !parent.quotes_kept
             && literal.kind() == "string"
             && match self.language {
                 Language::JavaScript | Language::TypeScript | Language::Tsx => {
-                    ecmascript_value(parent.node.kind(), outer, field)
+                    ecmascript_value(parent.node.kind(), field)
                 }
                 Language::Python => python_value(parent.node.kind()),
                 Language::Rust
@@ -1191,16 +1128,13 @@ impl<'a> Serializer<'a> {
     }
 
     /// Whether `statement`, the node just closed in the walk, is a JavaScript or TypeScript
-    /// statement whose closing semicolon automatic semicolon insertion may supply, so the
-    /// canonical form records one whether it is written out or not (PLAN.md, "Commas and other
-    /// punctuation"):
+    /// statement whose closing semicolon automatic semicolon insertion may supply (PLAN.md,
+    /// "Commas and other punctuation"):
     ///
     /// - a simple static import or export, whose source or braces end it;
     /// - a `const` or `let` declaration in a statement list or an `export`, never in a loop's
     ///   head;
-    /// - an expression statement in a statement list or an `if`;
-    /// - a `return` with its operand on its own line, which ECMA-262's `[no LineTerminator here]`
-    ///   requires.
+    /// - an expression statement or a `return` in a statement list or an `if`.
     ///
     /// Empty statements, `for` heads, class and type members, `break`, `continue`, `throw`,
     /// `var` and every other statement keep their semicolons exact.
@@ -1227,9 +1161,8 @@ impl<'a> Serializer<'a> {
             ) || more.contains(&parent)
         };
         match statement.kind() {
-            "expression_statement" => in_list(&["if_statement", "else_clause"]),
-            "return_statement" => {
-                in_list(&["if_statement", "else_clause"]) && self.returns_on_its_line(statement)
+            "expression_statement" | "return_statement" => {
+                in_list(&["if_statement", "else_clause"])
             }
             "lexical_declaration" => {
                 in_list(&["export_statement"])
@@ -1254,133 +1187,88 @@ impl<'a> Serializer<'a> {
         }
     }
 
-    /// Whether `statement`, a `return`, has an operand that starts on its line.
-    fn returns_on_its_line(&self, statement: Node<'a>) -> bool {
-        let (Some(keyword), Some(operand)) = (statement.child(0), statement.child(1)) else {
-            return false;
+    /// Ends the statement at `cursor`, which has a semicolon slot (see
+    /// [`Self::has_semicolon_slot`]) and whose last child is of kind `last_child`: a semicolon
+    /// written out at its end is its terminator, and where automatic semicolon insertion ends it
+    /// (see [`Self::semicolon_is_supplied`]), one is recorded after its last token, as one written
+    /// out there would be.
+    /// Anywhere else, as after a comment that ends the statement, it stays as written.
+    fn end_statement(&mut self, cursor: &TreeCursor<'a>, last_child: &'a str) {
+        let Some(last) = self.previous else {
+            return;
         };
-        operand.is_named()
-            && !operand.is_extra()
-            && !self
-                .text(keyword.end_byte()..operand.start_byte())
-                .chars()
-                .any(|character| self.language.is_break(character))
-    }
-
-    /// Ends `statement`, which has a semicolon slot (see [`Self::has_semicolon_slot`]) and whose
-    /// last child is of kind `last_child`: a semicolon written out at its end is its
-    /// terminator, and where it stops at a token without one, one is supplied there, before any
-    /// comments that close it.
-    /// Returns whether it recorded the statement's close, which it does with a supplied
-    /// semicolon.
-    fn end_statement(&mut self, statement: Node<'a>, last_child: &'a str) -> bool {
-        let Some(previous) = self.previous else {
-            return false;
-        };
-        if previous.end != statement.end_byte() || self.owed.is_some() {
-            return false;
+        if last.end != cursor.node().end_byte() {
+            return;
         }
-        if previous.kind == ";" {
-            self.terminators.push(self.tokens.len().saturating_sub(1));
-            return false;
+        if last.kind == ";" {
+            if let Some(token) = self.tokens.last_mut() {
+                token.compared = Compared::Terminator;
+            }
+            return;
         }
-        let depth = self.frames.len().saturating_sub(1);
-        let spot = match previous.class {
-            Class::Token | Class::Literal => Spot {
-                at: self.canonical.len(),
-                token: self.tokens.len(),
-                last: previous,
-                split: Some((depth, last_child)),
-            },
-            // The grammar ends a statement after a comment on its last line when automatic
-            // semicolon insertion ends it, and before the comment when its semicolon is written
-            // out, so the supplied semicolon and the statement's close go before the comment.
-            Class::Comment => match self.comments {
-                Some(comments) if comments.depth == depth => comments.spot,
-                _ => return false,
-            },
-            Class::Structure | Class::Unclassified => return false,
-        };
-        if !matches!(spot.last.class, Class::Token | Class::Literal) {
-            return false;
+        if !self.semicolon_is_supplied(cursor, last) {
+            return;
         }
-        self.supply_semicolon(spot);
-        true
-    }
-
-    /// Records the semicolon a statement would end with at `spot`, right after its last token,
-    /// exactly as one written out there would be, with the statement's close after it and an
-    /// empty token for display; any comments already recorded after the spot move after them.
-    /// Whether automatic semicolon insertion really supplies it shows only at the next token,
-    /// which settles it (see [`Self::settle`]).
-    fn supply_semicolon(&mut self, spot: Spot<'a>) {
         let semicolon = Leaf {
             kind: ";",
             text: ";",
-            end: spot.last.end,
+            end: last.end,
             class: Class::Token,
         };
-        let mut item = Vec::new();
-        push_field(&mut item, b'f', b"");
-        push_field(&mut item, b'a', b";");
-        push_field(&mut item, b'c', &[Class::Token as u8]);
-        let gap_start = item.len();
-        let split = std::mem::replace(&mut self.split, spot.split);
-        self.gap("", spot.last, semicolon).push(&mut item);
-        self.split = split;
-        let gap = spot.at + gap_start..spot.at + item.len();
-        let tag = spot.at + item.len();
-        push_field(&mut item, b't', b";");
-        item.push(b')');
-        let moved = item.len();
-        self.canonical.splice(spot.at..spot.at, item);
-        for range in self.gaps.get_mut(spot.token..).unwrap_or_default() {
-            *range = range.start + moved..range.end + moved;
-        }
-        self.gaps.insert(spot.token, gap);
-        self.tokens.insert(spot.token, spot.last.end..spot.last.end);
-        self.terminators.push(spot.token);
-        self.owed = Some(Owed {
-            end: spot.last.end,
-            token: spot.token,
-            tag,
+        push_field(&mut self.canonical, b'f', b"");
+        push_field(&mut self.canonical, b'a', b";");
+        push_field(&mut self.canonical, b'c', &[Class::Token as u8]);
+        // The split a semicolon written out would have, as the walk's step to it sets it.
+        self.split = Some((self.frames.len().saturating_sub(1), last_child));
+        let gap_start = self.canonical.len();
+        self.gap("", last, semicolon).push(&mut self.canonical);
+        self.gaps.push(gap_start..self.canonical.len());
+        push_field(&mut self.canonical, b't', b";");
+        self.tokens.push(Token {
+            range: last.end..last.end,
+            compared: Compared::Terminator,
         });
-        self.comments = None;
+        self.previous = Some(semicolon);
+        self.split = None;
     }
 
-    /// Settles the semicolon `owed` where a statement stopped, now that `next`, the first token
-    /// after it, starting at `start`, shows whether automatic semicolon insertion supplies it
-    /// (ECMA-262, 12.10): before a `}`, or after a line terminator before a token that no
-    /// production can take there.
-    /// A supplied semicolon stays, and the gap after it is judged as after one written out.
-    /// Any other is marked unproven in the canonical form, which then equals no form with a
-    /// semicolon written out there, and its token goes; only comments came after it.
-    fn settle(&mut self, owed: Owed, next: Leaf<'a>, start: usize) {
+    /// Whether automatic semicolon insertion ends the statement at `cursor` after `last`, its
+    /// last token, where no semicolon is written (ECMA-262, 12.10): whether the file parses,
+    /// and the statement and the token after it show that no production goes on across them,
+    /// whatever else the file holds.
+    ///
+    /// The statement must be one that tree-sitter and the language read alike: one of two tokens
+    /// or more, since a single word such as `let`, `async` or TypeScript's `declare` may start
+    /// a declaration on the next line, and ending in a token that cannot take an operand from
+    /// the next line (see [`ends_its_construct`]).
+    /// The next token must be a `}`, the end of the file, or, past a line break, a word that
+    /// cannot go on with a statement (see [`cannot_continue_a_statement`]).
+    /// Two files whose canonical forms are equal then differ only by semicolons one writes where
+    /// the language inserts them in the other, and read alike.
+    fn semicolon_is_supplied(&self, cursor: &TreeCursor<'a>, last: Leaf<'a>) -> bool {
+        let statement = cursor.node();
+        let single_word = statement.start_byte() + last.text.len() >= last.end;
+        if self.refused || single_word || !ends_its_construct(last) {
+            return false;
+        }
+        let mut next = cursor.clone();
+        loop {
+            if next.goto_next_sibling() {
+                if !next.node().is_extra() {
+                    break;
+                }
+            } else if !next.goto_parent() {
+                return true;
+            }
+        }
+        while next.goto_first_child() {}
+        let token = next.node();
+        let text = self.text(token.byte_range());
         let broken = self
-            .text(owed.end..start)
+            .text(last.end..token.start_byte())
             .chars()
             .any(|character| self.language.is_break(character));
-        let supplied = next.class == Class::Token
-            && (next.text == "}" || (broken && cannot_continue_a_statement(next.text)));
-        if !supplied {
-            if let Some(tag) = self.canonical.get_mut(owed.tag) {
-                *tag = b'u';
-            }
-            self.tokens.remove(owed.token);
-            self.gaps.remove(owed.token);
-            // No terminator came after it.
-            self.terminators.pop();
-        } else if self
-            .previous
-            .is_some_and(|previous| previous.end == owed.end)
-        {
-            self.previous = Some(Leaf {
-                kind: ";",
-                text: ";",
-                end: owed.end,
-                class: Class::Token,
-            });
-        }
+        text == "}" || (broken && cannot_continue_a_statement(text))
     }
 
     /// Whether `node` is an optional trailing comma, which the canonical form leaves out: an
@@ -1506,9 +1394,11 @@ impl<'a> Serializer<'a> {
             self.gap(gap, previous, self.leaf_of(comma, Class::Token))
                 .push(&mut self.aside);
         }
-        self.omitted.push(self.tokens.len());
         self.gaps.push(aside_start..self.aside.len());
-        self.tokens.push(comma.byte_range());
+        self.tokens.push(Token {
+            range: comma.byte_range(),
+            compared: Compared::Omitted,
+        });
         self.skipped = Some(comma);
     }
 
@@ -2462,14 +2352,20 @@ fn between_plain_quotes(text: &str) -> Option<&str> {
         .then_some(value)
 }
 
-/// Whether a node of `kind` starts type syntax whose strings keep their quotes, even where the
-/// grammar gives its parts the kinds of expressions: a Python annotation, which
-/// `from __future__ import annotations` keeps as source text, and a TypeScript `typeof` query,
-/// whose `x['k']` and `import('m')` look like a subscript and a call.
-fn is_type_syntax(language: Language, kind: &str) -> bool {
+/// Whether the strings in `node` keep their quotes, even where the grammar gives its parts the
+/// kinds of expressions: a Python annotation, which `from __future__ import annotations` keeps
+/// as source text, a TypeScript `typeof` query, whose `x['k']` looks like a subscript, and an
+/// `import(...)`, which TypeScript writes an import type with too.
+fn keeps_quotes(language: Language, node: Node<'_>) -> bool {
     match language {
-        Language::Python => kind == "type",
-        Language::JavaScript | Language::TypeScript | Language::Tsx => kind == "type_query",
+        Language::Python => node.kind() == "type",
+        Language::JavaScript | Language::TypeScript | Language::Tsx => {
+            node.kind() == "type_query"
+                || (node.kind() == "call_expression"
+                    && node
+                        .child_by_field_name("function")
+                        .is_some_and(|function| function.kind() == "import"))
+        }
         Language::Rust | Language::Go | Language::Json | Language::Toml | Language::Markdown => {
             false
         }
@@ -2477,44 +2373,37 @@ fn is_type_syntax(language: Language, kind: &str) -> bool {
 }
 
 /// Whether a JavaScript or TypeScript string literal that is the `field` child of a node of
-/// kind `parent`, inside `outer`, is an expression or a module specifier, whose meaning is its
-/// string value: an argument, an element, an operand, a returned or assigned value, a default,
-/// a `case` label, or the source of an import or export.
-/// An `import(...)` keeps its quotes, since TypeScript writes an import type the same way.
-fn ecmascript_value(parent: &str, outer: Option<Node<'_>>, field: Option<&str>) -> bool {
-    match (parent, field) {
-        ("arguments", _) => outer.is_some_and(|call| {
-            call.child_by_field_name("function")
-                .is_none_or(|function| function.kind() != "import")
-        }),
+/// kind `parent` is an expression or a module specifier, whose meaning is its string value: an
+/// argument, an element, an operand, a returned or assigned value, a default, a `case` label,
+/// or the source of an import or export.
+fn ecmascript_value(parent: &str, field: Option<&str>) -> bool {
+    matches!(
+        (parent, field),
         (
-            "array"
-            | "binary_expression"
-            | "ternary_expression"
-            | "return_statement"
-            | "arrow_function"
-            | "subscript_expression",
+            "arguments"
+                | "array"
+                | "binary_expression"
+                | "ternary_expression"
+                | "return_statement"
+                | "arrow_function"
+                | "subscript_expression",
             _,
-        )
-        | (
+        ) | (
             "pair"
-            | "variable_declarator"
-            | "public_field_definition"
-            | "required_parameter"
-            | "optional_parameter"
-            | "switch_case",
+                | "variable_declarator"
+                | "public_field_definition"
+                | "required_parameter"
+                | "optional_parameter"
+                | "switch_case",
             Some("value"),
-        )
-        | (
+        ) | (
             "assignment_expression"
-            | "augmented_assignment_expression"
-            | "assignment_pattern"
-            | "object_assignment_pattern",
+                | "augmented_assignment_expression"
+                | "assignment_pattern"
+                | "object_assignment_pattern",
             Some("right"),
-        )
-        | ("import_statement" | "export_statement", Some("source")) => true,
-        _ => false,
-    }
+        ) | ("import_statement" | "export_statement", Some("source"))
+    )
 }
 
 /// Whether a Python string literal that is a child of a node of kind `parent` is an operand of
@@ -2554,6 +2443,23 @@ fn last_but_semicolon(statement: Node<'_>) -> Option<Node<'_>> {
         statement.child(count.checked_sub(2)?)
     } else {
         Some(last)
+    }
+}
+
+/// Whether `last`, the last token of a JavaScript or TypeScript statement in a file that parses,
+/// ends what it ends whatever comes on the next line: any literal or token, since such a
+/// statement cannot end with an operator waiting for its operand, but for the words the language
+/// may read as taking an operand from the next line where tree-sitter may read a name, `await`
+/// and TypeScript's type operators.
+/// A comment, which a statement that automatic semicolon insertion ends holds and one with its
+/// semicolon written out does not, ends nothing.
+fn ends_its_construct(last: Leaf<'_>) -> bool {
+    const TAKING_AN_OPERAND: [&str; 6] =
+        ["abstract", "await", "infer", "keyof", "readonly", "unique"];
+    match last.class {
+        Class::Literal => true,
+        Class::Token => !TAKING_AN_OPERAND.contains(&last.text),
+        Class::Comment | Class::Structure | Class::Unclassified => false,
     }
 }
 
@@ -4958,16 +4864,29 @@ mod tests {
         assert_never_equivalent(MEANINGFUL_TRAILING_COMMAS);
     }
 
-    /// Asserts that each pair is equivalent, either way round.
+    /// Asserts that each pair is equivalent.
     fn assert_always_equivalent(cases: &[(Language, &str, &str)]) {
         for &(language, before, after) in cases {
             assert!(
                 equivalent(language, before, after),
                 "{language:?}: {before:?} against {after:?}"
             );
+        }
+    }
+
+    /// Asserts that both sides of each pair parse and are not equivalent, so it is the rule that
+    /// tells them apart and not a parse error.
+    fn assert_parsed_and_different(cases: &[(Language, &str, &str)]) {
+        for &(language, before, after) in cases {
+            for source in [before, after] {
+                assert!(
+                    canonical(language, source).is_some(),
+                    "{language:?}: {source:?} does not parse"
+                );
+            }
             assert!(
-                equivalent(language, after, before),
-                "{language:?}: {after:?} against {before:?}"
+                !equivalent(language, before, after),
+                "{language:?}: {before:?} against {after:?}"
             );
         }
     }
@@ -5158,9 +5077,19 @@ mod tests {
             (TypeScript, "f(`a`)", "f('a')"),
             (TypeScript, "f(`${'a'}`)", r#"f(`${"a"}`)"#),
             (TypeScript, "f(/'/)", r#"f(/"/)"#),
-            // Property names and dynamic imports
+            // Property names and dynamic imports, all of their arguments
             (TypeScript, "f({ 'k': 1 })", r#"f({ "k": 1 })"#),
             (TypeScript, "import('./m')", r#"import("./m")"#),
+            (
+                TypeScript,
+                "import(prefix + '/m')",
+                r#"import(prefix + "/m")"#,
+            ),
+            (
+                JavaScript,
+                "import(f('m'), { with: { type: 'json' } })",
+                r#"import(f("m"), { with: { type: "json" } })"#,
+            ),
         ]
     };
 
@@ -5185,7 +5114,7 @@ mod tests {
                 export { a }
                 export * from './c'
                 export const X = 1
-                const y = f(a) // why
+                const y = f(a)
                 let z
                 z = y + 1
                 function g() {
@@ -5205,7 +5134,7 @@ mod tests {
                 export { a };
                 export * from './c';
                 export const X = 1;
-                const y = f(a); // why
+                const y = f(a);
                 let z;
                 z = y + 1;
                 function g() {
@@ -5234,12 +5163,14 @@ mod tests {
             (
                 JavaScript,
                 indoc! {"
-                    a = 1 /* c */
-                    b = 2 // d
+                    a = 1
+                    // c
+                    b = 2
                 "},
                 indoc! {"
-                    a = 1; /* c */
-                    b = 2; // d
+                    a = 1;
+                    // c
+                    b = 2;
                 "},
             ),
             (
@@ -5254,19 +5185,26 @@ mod tests {
         ]);
     }
 
-    /// Semicolons automatic semicolon insertion is not proven to supply: before a token on the
-    /// same line, a `return` whose operand is on the next line, a semicolon set apart from its
-    /// statement, and statements outside the rule.
+    /// Semicolons automatic semicolon insertion is not proven to supply, though both sides parse:
+    /// after `let` in sloppy mode, a bare `return` or a statement that ends with a comment, a
+    /// semicolon set apart from its statement, and statements outside the rule.
     const UNPROVEN_SEMICOLONS: &[(Language, &str, &str)] = {
         use Language::{JavaScript, TypeScript};
         &[
-            // A token on the same line
+            // A single word, which may start a declaration on the next line: in sloppy mode,
+            // `let` and `x = 1` declare a new `x` in the block, and `let;` assigns the outer one,
+            // and a bare `return`
             (
                 JavaScript,
-                "if (a) b(); else c()\n",
-                "if (a) b() else c()\n",
+                indoc! {"
+                    var let = 0, x = 0; { let
+                     x = 1; } console.log(x)
+                "},
+                indoc! {"
+                    var let = 0, x = 0; { let;
+                     x = 1; } console.log(x)
+                "},
             ),
-            // A `return` whose operand is on the next line
             (
                 JavaScript,
                 indoc! {"
@@ -5279,6 +5217,29 @@ mod tests {
                       return
                       x
                     }
+                "},
+            ),
+            // A comment on the statement's line, which the statement holds without its semicolon
+            (
+                JavaScript,
+                indoc! {"
+                    a = 1 // c
+                    b = 2
+                "},
+                indoc! {"
+                    a = 1; // c
+                    b = 2
+                "},
+            ),
+            (
+                JavaScript,
+                indoc! {"
+                    a = 1 /* c */
+                    b = 2
+                "},
+                indoc! {"
+                    a = 1; /* c */
+                    b = 2
                 "},
             ),
             // A semicolon set apart from its statement
@@ -5345,24 +5306,37 @@ mod tests {
     };
 
     /// A semicolon stays exact where automatic semicolon insertion is not proven to supply it:
-    /// before a token that can go on with the statement, and for statements outside the rule.
+    /// after a statement that may go on across the line break, before a token that may go on
+    /// with the statement, and for statements outside the rule.
     #[test]
     fn unproven_semicolons_stay_significant() {
         use Language::{JavaScript, TypeScript};
-        // Tokens on the next line that go on with the statement, and words that may
         for (language, statement, next) in [
+            // A single word, which may start a declaration on the next line, and a word that
+            // may take an operand from it
+            (JavaScript, "async", "x = 1"),
+            (TypeScript, "declare", "x = 1"),
+            (TypeScript, "type", "x = 1"),
+            (TypeScript, "namespace", "x = 1"),
+            (TypeScript, "module", "x = 1"),
+            (TypeScript, "global", "x = 1"),
+            (TypeScript, "x = abstract", "new A()"),
+            // Tokens on the next line that go on with the statement, and words that may
             (JavaScript, "a = b", "(c)"),
             (JavaScript, "a = b", "[c]"),
             (JavaScript, "a = b", "`c`"),
             (JavaScript, "a = b", "+c"),
             (JavaScript, "a = b", "-c"),
             (JavaScript, "let n = 12", "/2/g"),
-            (JavaScript, "a = b", ".c"),
-            (JavaScript, "a = b", "?.c"),
             (JavaScript, "a = b", "++c"),
             (TypeScript, "let a = b", "as"),
+            (TypeScript, "let a = b", "satisfies"),
+            (TypeScript, "let a = b", "is"),
             (TypeScript, "let a = b", "of()"),
+            (TypeScript, "let a: B", "extends"),
+            (TypeScript, "let a: B", "implements"),
             (TypeScript, "export { a }", "from()"),
+            (TypeScript, "import a from 'a'", "assert"),
         ] {
             let written = formatdoc! {"
                 {statement};
@@ -5372,9 +5346,9 @@ mod tests {
                 {statement}
                 {next}
             "};
-            assert_never_equivalent(&[(language, &written, &supplied)]);
+            assert_parsed_and_different(&[(language, &written, &supplied)]);
         }
-        assert_never_equivalent(UNPROVEN_SEMICOLONS);
+        assert_parsed_and_different(UNPROVEN_SEMICOLONS);
     }
 
     /// A `for` head's semicolons separate its parts and end no statement, so no statement's
@@ -5386,8 +5360,8 @@ mod tests {
             let m = 1;
         "};
         let parsed = parse(Language::TypeScript, source).unwrap();
-        let items: Vec<Item<'_>> = (0..parsed.tokens.len())
-            .map(|token| parsed.item(token, source))
+        let items: Vec<Item<'_>> = parsed
+            .kept_items(source, &(0..source.len()))
             .filter(|item| matches!(item, Item::Text(";") | Item::Terminator))
             .collect();
         assert_eq!(items, [Item::Text(";"), Item::Text(";"), Item::Terminator]);

@@ -889,40 +889,35 @@ fn merged(mut groups: Vec<Group>, changed: &[bool], offset: usize) -> Vec<Group>
     merged
 }
 
-/// The old and new lines the code that `edit` keeps joins.
+/// The old and new lines the code that `edit` keeps joins: each line its old text holds code on
+/// with the other side's line that holds the same piece, in order.
 ///
-/// The same text joins each line it holds code on with the other side's, since it breaks lines
-/// in the same places on both sides.
-/// Code the proof compares alike although its text differs, as a string whose quotes changed,
-/// joins the line it starts on with the other side's; the whitespace of layout joins nothing.
-fn joined_by_code(script: Script<'_>, edit: &Edit, old: &Lines<'_>, new: &Lines<'_>) -> Vec<Pair> {
-    let (Some(removed), Some(added)) = (
-        script.removed.get(edit.removed.clone()),
-        script.added.get(edit.added.clone()),
-    ) else {
-        return Vec::new();
-    };
-    let pair = |old_at: usize, new_at: usize| Pair {
-        old: old.of(edit.removed.start + old_at),
-        new: new.of(edit.added.start + new_at),
-    };
-    if edit.kind == EditKind::Layout {
-        let code = |text: &str| text.find(|character: char| !character.is_whitespace());
-        return code(removed)
-            .zip(code(added))
-            .map(|(old_at, new_at)| pair(old_at, new_at))
-            .into_iter()
-            .collect();
+/// The same text breaks lines in the same places on both sides; so does code the proof compares
+/// alike although its text differs, as a string whose quotes changed. Whitespace joins nothing.
+fn joined_by_code<'a>(
+    script: Script<'a>,
+    edit: &Edit,
+    old: &'a Lines<'_>,
+    new: &'a Lines<'_>,
+) -> impl Iterator<Item = Pair> + 'a {
+    /// Where each line piece of `text` that holds code starts.
+    fn code(text: &str) -> impl Iterator<Item = usize> + '_ {
+        text.split_inclusive('\n')
+            .scan(0, |at, piece| {
+                let start = *at;
+                *at += piece.len();
+                Some((start, piece))
+            })
+            .filter(|(_, piece)| !piece.trim().is_empty())
+            .map(|(start, _)| start)
     }
-    let mut at = 0;
-    removed
-        .split_inclusive('\n')
-        .filter_map(|piece| {
-            let start = at;
-            at += piece.len();
-            (!piece.trim().is_empty()).then(|| pair(start, start))
+    let (removed, added) = (edit.removed.clone(), edit.added.clone());
+    code(script.removed.get(removed.clone()).unwrap_or_default())
+        .zip(code(script.added.get(added.clone()).unwrap_or_default()))
+        .map(move |(old_at, new_at)| Pair {
+            old: old.of(removed.start + old_at),
+            new: new.of(added.start + new_at),
         })
-        .collect()
 }
 
 /// The blank lines `edit`, which changes no code, keeps whole: each whole line of whitespace
