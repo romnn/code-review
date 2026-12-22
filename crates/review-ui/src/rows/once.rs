@@ -1125,7 +1125,9 @@ impl UnmarkedSteps {
                 if !step.places || !here {
                     continue;
                 }
-                if step.ending {
+                // A place within the code is where the line changed, even when the step breaks
+                // or joins it there; only one at the code's end changes its ending.
+                if step.ending && at >= code.end {
                     unmarked.ending = true;
                 } else {
                     let at = at.min(code.end) - whole.start;
@@ -2234,6 +2236,13 @@ pub(super) mod tests {
             (Same, "alpha gamma\n", "alpha gamma\n"),
         ]);
         assert_eq!(on(&deleted, false, 0), Unmarked::default());
+        // A line split in two: the old line changed where it broke, not at its ending.
+        let split = chunk(&[
+            (Same, "key:", "key:"),
+            (Whitespace, "", "\n"),
+            (Same, "value and more\n", "value and more\n"),
+        ]);
+        assert_eq!(on(&split, true, 0), place(4));
         let trailing = chunk(&[(Same, "alpha beta", "alpha beta"), (Whitespace, "", " ")]);
         assert_eq!(on(&trailing, true, 0), place(10));
         assert_eq!(
