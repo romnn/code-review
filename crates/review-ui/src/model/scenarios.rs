@@ -526,7 +526,7 @@ const SCENARIOS: &[Scenario] = &[
         // One renamed file whose only change is the wait, the rest folded away.
         revisions: &[|shown| {
             let path = "internal/queue/consumer.go";
-            shown.heads(path, "renamed from internal/queue/worker.go");
+            shown.shows(path, &["renamed from internal/queue/worker.go"]);
             // Go indents with tabs, so the rows are matched past them.
             shown.shows(
                 path,
@@ -573,7 +573,7 @@ const SCENARIOS: &[Scenario] = &[
         // The moved module has nothing to review; each import marks only the package.
         revisions: &[|shown| {
             let module = "shop/calendar/business_days.py";
-            shown.heads(module, "renamed from shop/utils/business_days.py");
+            shown.shows(module, &["renamed from shop/utils/business_days.py"]);
             shown.lacks(module, &["- ", "+ ", "~ "]);
             for importer in ["shop/orders/delivery.py", "shop/reports/late_orders.py"] {
                 shown.shows(
@@ -655,7 +655,7 @@ const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "size-empty-file-added",
         // The new file says it is empty.
-        revisions: &[|shown| shown.heads("shop/py.typed", "empty file added")],
+        revisions: &[|shown| shown.shows("shop/py.typed", &["empty file added"])],
     },
     Scenario {
         name: "size-new-long-file",

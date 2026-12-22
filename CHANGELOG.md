@@ -8,6 +8,10 @@
   it, which read as the change before; Enter or a click shows its code in place and Enter hides
   it again. A run of them reads as a list, and the file view shows the file's lines around them.
   A hunk's header no longer stands above another hunk's lines where a few unchanged lines join
+  the two, a change without lines, such as a mode change, says what it is in a row above its
+  entries rather than in a header, and lines revealed in a gap show next to the change after it
+  whether or not its code shows. Lines a change only removes are named by their base lines,
+  such as `base L21–22`, hidden or folded.
   the two, and lines revealed in a gap show next to the change after it whether or not its code
   shows.
 - **The unified view numbers the new file only.** A removed line no longer shows its old number in

@@ -635,6 +635,22 @@ enum UnitShows<'h> {
     Body(BodyPlan<'h>),
 }
 
+/// A unit of a display hunk while its section decides what it shows.
+enum Candidate<'h> {
+    /// It folds whatever else shows: the reviewer folded it, or it folds as approved and is no
+    /// reformatting.
+    Folded,
+    /// Reformatting that folds as approved, unless its own body, `plan`, draws code, as `draws`
+    /// says, between code that shows for its own sake.
+    Approved {
+        plan: Option<BodyPlan<'h>>,
+        draws: bool,
+    },
+    /// It shows its body, `plan`, for its own sake; nothing of it shows where the view does not
+    /// know it.
+    Open(Option<BodyPlan<'h>>),
+}
+
 /// How the units of one file section show, decided once for the section from its display
 /// hunks.
 #[derive(Default)]
@@ -665,36 +681,45 @@ impl<'h> SectionShows<'h> {
             view.unit(unit)
                 .is_ok_and(|record| record.proof != Proof::Unproven)
         };
-        let approved = |unit| folds.folds_approved(view, unit);
-        let draws = |unit, plan: &Option<BodyPlan<'_>>| {
-            plan.as_ref()
-                .is_some_and(|plan| draws_code(view, unit, plan, folds))
-        };
         for hunk in view.display_hunks(&ordered) {
-            let plans: Vec<(UnitId, Option<BodyPlan<'h>>)> = hunk
+            // Only a unit whose body can show has its plan made.
+            let candidates: Vec<(UnitId, Candidate<'h>)> = hunk
                 .iter()
-                .map(|&unit| (unit, BodyPlan::of(view, unit, folds)))
+                .map(|&unit| {
+                    let candidate = if folds.units.contains(&unit) {
+                        Candidate::Folded
+                    } else if !folds.folds_approved(view, unit) {
+                        Candidate::Open(BodyPlan::of(view, unit, folds))
+                    } else if reformatting(unit) {
+                        let plan = BodyPlan::of(view, unit, folds);
+                        let draws = plan
+                            .as_ref()
+                            .is_some_and(|plan| draws_code(view, unit, plan, folds));
+                        Candidate::Approved { plan, draws }
+                    } else {
+                        Candidate::Folded
+                    };
+                    (unit, candidate)
+                })
                 .collect();
-            // Approved reformatting whose own body shows code may read on between other code.
-            let can_read_on = |unit, plan: &Option<BodyPlan<'_>>| {
-                approved(unit)
-                    && reformatting(unit)
-                    && !folds.units.contains(&unit)
-                    && draws(unit, plan)
-            };
             // Only reformatting folded as approved can read on, so whether the hunk's other
             // units draw code is asked only where there is some.
-            let reads_on = plans.iter().any(|(unit, plan)| can_read_on(*unit, plan))
-                && plans.iter().any(|(unit, plan)| {
-                    !approved(*unit) && !folds.units.contains(unit) && draws(*unit, plan)
+            let reads_on = candidates
+                .iter()
+                .any(|(_, candidate)| matches!(candidate, Candidate::Approved { draws: true, .. }))
+                && candidates.iter().any(|(unit, candidate)| {
+                    matches!(candidate, Candidate::Open(Some(plan))
+                        if draws_code(view, *unit, plan, folds))
                 });
-            for (unit, plan) in plans {
-                let folded = folds.units.contains(&unit)
-                    || (approved(unit) && !(reads_on && can_read_on(unit, &plan)));
-                let outcome = match plan {
-                    _ if folded => UnitShows::Folded,
-                    Some(plan) => UnitShows::Body(plan),
-                    None => continue,
+            for (unit, candidate) in candidates {
+                let outcome = match candidate {
+                    Candidate::Open(Some(plan)) => UnitShows::Body(plan),
+                    Candidate::Approved {
+                        plan: Some(plan),
+                        draws: true,
+                    } if reads_on => UnitShows::Body(plan),
+                    Candidate::Folded | Candidate::Approved { .. } => UnitShows::Folded,
+                    Candidate::Open(None) => continue,
                 };
                 shows.units.insert(unit, outcome);
             }
@@ -1657,8 +1682,8 @@ fn hunk_header(layout: &mut Layout, file: usize, hunk: usize) {
 /// after it, as a header would.
 ///
 /// Its lines are all the unit replaces, such as `40 lines → 1 line`, or the new ones it adds
-/// or the removed ones of a unit that only removes; a unit without lines, such as a rename, says
-/// what it changes.
+/// or the removed ones of a unit that only removes, named as [`rule_lines`] does; a unit without
+/// lines, such as a rename, says what it changes.
 fn fold_note(view: &Source<'_>, unit: UnitId, header: &Note, folds: &Folds) -> Note {
     let chunk = view.unit(unit).ok().and_then(|record| record.chunk());
     let (what, indent) = match chunk {
@@ -1704,8 +1729,8 @@ fn fold_note(view: &Source<'_>, unit: UnitId, header: &Note, folds: &Folds) -> N
     // Its lines lead, since they tell folds in one scope apart and a narrow pane cuts the end.
     let text = match (chunk, &header.scope) {
         (None, _) => text,
-        (Some(_), Some(scope)) => format!("{} · {text} · {scope}", header.text),
-        (Some(_), None) => format!("{} · {text}", header.text),
+        (Some(chunk), Some(scope)) => format!("{} · {text} · {scope}", rule_lines(chunk)),
+        (Some(chunk), None) => format!("{} · {text}", rule_lines(chunk)),
     };
     Note {
         kind: RowKind::Fold,
@@ -1721,33 +1746,38 @@ fn fold_note(view: &Source<'_>, unit: UnitId, header: &Note, folds: &Folds) -> N
 /// `L14 · snapshot · 1 added line hidden`, at the indentation of the first of them, as a
 /// folded unit's rule.
 ///
-/// It names the lines it hides by their own numbers, the removed ones' in the base for a
-/// change that only removes, and counts both sides of a change that replaces some lines with
-/// fewer or more.
+/// It names the lines it hides as [`rule_lines`] does, and counts both sides of a change that
+/// replaces some lines with fewer or more.
 fn noise_rule(category: NoiseCategory, chunk: &Chunk) -> Note {
-    let (lines, hidden, first) = match (chunk.old.len, chunk.new.len) {
-        (old, 0) => (
-            chunk.old.range(),
-            plural(old, "removed line"),
-            &chunk.removed,
-        ),
-        (0, new) => (chunk.new.range(), plural(new, "added line"), &chunk.added),
-        (old, new) if old == new => (chunk.new.range(), plural(new, "changed line"), &chunk.added),
+    let (hidden, first) = match (chunk.old.len, chunk.new.len) {
+        (old, 0) => (plural(old, "removed line"), &chunk.removed),
+        (0, new) => (plural(new, "added line"), &chunk.added),
+        (old, new) if old == new => (plural(new, "changed line"), &chunk.added),
         (old, new) => (
-            chunk.new.range(),
             format!("{} → {}", plural(old, "line"), plural(new, "line")),
             &chunk.added,
         ),
     };
     let text = format!(
         "{} · {} · {hidden} hidden",
-        line_span(&lines),
+        rule_lines(chunk),
         category.name()
     );
     Note {
         fold: Some(Fold::Expand),
         indent: indentation(first),
         ..Note::plain(RowKind::Fold, text)
+    }
+}
+
+/// Where the lines a rule standing for `chunk` hides are, by their own numbers: its head lines,
+/// such as `L27–29`, or for a change that only removes lines, theirs in the base, such as
+/// `base L21–22`.
+fn rule_lines(chunk: &Chunk) -> String {
+    if chunk.added.is_empty() {
+        format!("base {}", line_span(&chunk.old.range()))
+    } else {
+        line_span(&chunk.new.range())
     }
 }
 
@@ -2297,9 +2327,22 @@ fn unit_body(
             pusher.chunk_with_moves(chunk, head_path, &removed, &added);
             move_notes(pusher, &moves, &described);
         }
-        // A change without lines shows its evidence in full: the entries before and after,
-        // with every value, such as a symlink's target.
+        // A change without lines shows what it is, as its hunk's header says, then its evidence
+        // in full: the entries before and after, with every value, such as a symlink's target.
         BodyPlan::File => {
+            let title = pusher
+                .hunk
+                .and_then(|hunk| pusher.layout.hunk_notes.get(hunk))
+                .map(|note| {
+                    [Some(note.text.as_str()), note.tag.as_deref()]
+                        .into_iter()
+                        .flatten()
+                        .collect::<Vec<_>>()
+                        .join(" · ")
+                });
+            if let Some(title) = title {
+                pusher.push(RowKind::Info, title);
+            }
             if let Ok(Some((old, new))) = view.entries(unit) {
                 pusher.push(RowKind::Info, format!("before  {old}"));
                 pusher.push(RowKind::Info, format!("after   {new}"));
@@ -2439,31 +2482,74 @@ fn section_rows(
         deltas: &deltas,
         shows: section_shows,
     };
-    // Changes without lines, such as a rename and a mode change, are a hunk each, as every
-    // change is, under a header that names what changed.
-    for unit in file_units {
-        let hunk = Hunk { unit, change: None };
-        let index = push_hunk(layout, view, file, hunk.clone(), section_shows, folds);
-        if !layout.is_folded(unit) {
-            hunk_header(layout, file, index);
-        }
-        hunk_rows(layout, view, file, index, &hunk, folds, &extras);
-    }
-    let Some(text) = text else {
-        for hunk in hunks {
+    // Changes without lines, such as a rename and a mode change, lead the section, a hunk
+    // each, as every change is.
+    let file_hunks: Vec<Hunk> = file_units
+        .into_iter()
+        .map(|unit| Hunk { unit, change: None })
+        .collect();
+    let mut pieces: Vec<Piece<'_>> = file_hunks
+        .iter()
+        .map(|hunk| {
             let index = push_hunk(layout, view, file, hunk.clone(), section_shows, folds);
-            // Without the file's text no context shows, so lines are left out before every
-            // hunk and each one is a block of its own.
-            if headed(view, &hunk, section_shows, folds) {
-                hunk_header(layout, file, index);
-            }
-            hunk_rows(layout, view, file, index, &hunk, folds, &extras);
+            hunk_piece(index, hunk, section_shows)
+        })
+        .collect();
+    let Some(text) = text else {
+        // Without the file's text no context shows, so lines are left out before every hunk
+        // and each one is a block of its own.
+        for hunk in &hunks {
+            let index = push_hunk(layout, view, file, hunk.clone(), section_shows, folds);
+            pieces.extend([Piece::Skip, hunk_piece(index, hunk, section_shows)]);
         }
+        place_pieces(layout, view, file, None, &pieces, folds, &extras);
         return;
     };
     hunks.sort_by_key(|hunk| head_span(view, hunk).start);
     reviewed.sort_by_key(|span| span.head.start);
-    // Changes of this file in other steps are never shown as unchanged context.
+    let others = other_steps(view, group, all_units);
+    let mut emitter = Context {
+        file,
+        text,
+        others: &others,
+        bases: BaseLines::of(view, all_units),
+        reviewed,
+    };
+    if folds.view == DiffView::File {
+        place_pieces(layout, view, file, None, &pieces, folds, &extras);
+        whole_file_rows(layout, view, &mut emitter, &hunks, folds, &extras);
+        return;
+    }
+    let lines = text.lines.len();
+    pieces.extend(plan_hunks(
+        layout,
+        view,
+        file,
+        group,
+        &hunks,
+        lines,
+        folds,
+        section_shows,
+    ));
+    place_pieces(
+        layout,
+        view,
+        file,
+        Some(&mut emitter),
+        &pieces,
+        folds,
+        &extras,
+    );
+}
+
+/// The head lines that units of `all_units`, every unit of a file, change in steps other than
+/// `group`'s, which never show as unchanged context: where each starts and ends, a line at
+/// least, and its unit, in head order.
+fn other_steps(
+    view: &Source<'_>,
+    group: &[UnitId],
+    all_units: &[UnitId],
+) -> Vec<(usize, usize, UnitId)> {
     let in_group: HashSet<UnitId> = group.iter().copied().collect();
     let mut others: Vec<(usize, usize, UnitId)> = all_units
         .iter()
@@ -2479,28 +2565,16 @@ fn section_rows(
         })
         .collect();
     others.sort_by_key(|&(start, ..)| start);
-    let mut emitter = Context {
-        file,
-        text,
-        others: &others,
-        bases: BaseLines::of(view, all_units),
-        reviewed,
-    };
-    if folds.view == DiffView::File {
-        whole_file_rows(layout, view, &mut emitter, &hunks, folds, &extras);
-        return;
+    others
+}
+
+/// The piece of display hunk `index`, `hunk`: its rule, or its body, as `shows` says.
+fn hunk_piece<'a>(index: usize, hunk: &'a Hunk, shows: &SectionShows<'_>) -> Piece<'a> {
+    if shows.ruled(hunk.unit) {
+        Piece::Rule { index, hunk }
+    } else {
+        Piece::Code { index, hunk }
     }
-    let pieces = plan_hunks(
-        layout,
-        view,
-        file,
-        group,
-        &hunks,
-        text.lines.len(),
-        folds,
-        section_shows,
-    );
-    place_pieces(layout, view, &mut emitter, &pieces, folds, &extras);
 }
 
 /// A part of a file section's rows in the hunks view, planned before any header row is placed.
@@ -2519,20 +2593,15 @@ enum Piece<'a> {
     Code { index: usize, hunk: &'a Hunk },
     /// Display hunk `index`, `hunk`, as a rule standing for its lines alone.
     Rule { index: usize, hunk: &'a Hunk },
+    /// Lines left out without a row, as the file's text is not there to show them.
+    Skip,
 }
 
 impl Piece<'_> {
-    /// The unit whose rows the piece lays out.
-    fn owner(&self) -> UnitId {
-        match self {
-            Self::Lines { owner, .. } | Self::Gap { owner, .. } => *owner,
-            Self::Code { hunk, .. } | Self::Rule { hunk, .. } => hunk.unit,
-        }
-    }
-
-    /// Whether the piece leaves file lines out, so a block of rows ends at it: a gap, or a rule.
+    /// Whether the piece leaves file lines out, so a block of rows ends at it: a gap, a rule,
+    /// or lines left out without the file's text.
     fn ends_block(&self) -> bool {
-        matches!(self, Self::Gap { .. } | Self::Rule { .. })
+        matches!(self, Self::Gap { .. } | Self::Rule { .. } | Self::Skip)
     }
 }
 
@@ -2574,11 +2643,6 @@ fn plan_hunks<'a>(
         .map(|section| section.path.clone())
         .unwrap_or_default();
     let revealed = |at: usize| folds.gaps.get(&(path.clone(), at)).copied().unwrap_or(0);
-    // A gap breaks the code's flow already, so it names the scopes of the hunk after it.
-    let scope = |hunk: &Hunk| match hunk.at() {
-        Some(at) => head_scope(&path, at, folds),
-        None => unit_scope(view, &path, hunk.unit, folds),
-    };
     let mut pieces = Vec::new();
     let mut line = 0;
     // The hunk whose code shows and whose context reaches `line`; none at the file's start or
@@ -2587,26 +2651,29 @@ fn plan_hunks<'a>(
     for (position, hunk) in hunks.iter().enumerate() {
         let unit = hunk.unit;
         let Range { start, end } = head_span(view, hunk);
-        let ruled = shows.ruled(unit);
-        let after = if ruled {
-            After::Rule(unit)
-        } else {
-            After::Code(unit)
+        let index = push_hunk(layout, view, file, hunk.clone(), shows, folds);
+        let piece = hunk_piece(index, hunk, shows);
+        let after = match piece {
+            Piece::Rule { .. } => After::Rule(unit),
+            _ => After::Code(unit),
         };
+        // A gap breaks the code's flow already, so it names the scopes of the hunk after it.
         let gap = Gap {
             at: start,
             revealed: revealed(start),
-            scope: scope(hunk),
+            scope: layout
+                .hunk_notes
+                .get(index)
+                .and_then(|note| note.scope.as_deref()),
         };
         stretch(&mut pieces, line..start, before, after, folds.context, gap);
-        let index = push_hunk(layout, view, file, hunk.clone(), shows, folds);
+        let ruled = matches!(piece, Piece::Rule { .. });
+        pieces.push(piece);
         if ruled {
-            pieces.push(Piece::Rule { index, hunk });
             line = end.max(start);
             before = None;
             continue;
         }
-        pieces.push(Piece::Code { index, hunk });
         let next_start = hunks
             .get(position + 1)
             .map_or(lines, |next| head_span(view, next).start);
@@ -2635,10 +2702,11 @@ fn plan_hunks<'a>(
 
 /// The gap a stretch of unchanged lines may leave: the head line `at` it opens before, which
 /// keys its reveals, how many lines those reveal, and the scopes it names.
-struct Gap {
+#[derive(Clone, Copy)]
+struct Gap<'s> {
     at: usize,
     revealed: usize,
-    scope: Option<String>,
+    scope: Option<&'s str>,
 }
 
 /// Plans the unchanged head lines `lines` between `before`, the hunk whose code shows and whose
@@ -2656,7 +2724,7 @@ fn stretch(
     before: Option<UnitId>,
     after: After,
     context: usize,
-    gap: Gap,
+    gap: Gap<'_>,
 ) {
     let Range { start, end } = lines;
     let (code_after, hunk_after) = match after {
@@ -2685,7 +2753,7 @@ fn stretch(
         owner: hunk_after.unwrap_or(owner),
         lines: top..bottom,
         at: gap.at,
-        scope: gap.scope,
+        scope: gap.scope.map(str::to_owned),
     });
     push_lines(pieces, owner, bottom..end);
 }
@@ -2697,22 +2765,26 @@ fn push_lines(pieces: &mut Vec<Piece<'_>>, owner: UnitId, lines: Range<usize>) {
     }
 }
 
-/// Lays out `pieces`, a file section's planned rows in the hunks view, with a header row where
-/// a block starts whose rows are all one hunk's: a block being the pieces between two that leave
-/// lines out, a gap or a rule, or the section's edges, as laid out.
+/// Lays out `pieces`, the planned rows of file section `file`, with a header row where a block
+/// starts whose rows are all one hunk's: a block being the pieces between two that leave lines
+/// out, a gap, a rule or lines left out without the file's text, or the section's edges, as
+/// laid out.
+/// It is the one place a hunk's header row is laid out.
 ///
 /// The hunk then has a header if [`headed`] says it may.
 /// Where short stretches of unchanged lines join several units' rows into one block, their bars
 /// say whose each row is, and no header shows.
+/// `emitter` lays out unchanged lines from the file's text, which a section laid out without it
+/// plans none of.
 fn place_pieces(
     layout: &mut Layout,
     view: &Source<'_>,
-    emitter: &mut Context<'_>,
+    file: usize,
+    mut emitter: Option<&mut Context<'_>>,
     pieces: &[Piece<'_>],
     folds: &Folds,
     extras: &Extras<'_, '_>,
 ) {
-    let file = emitter.file;
     let mut block_starts = true;
     for (position, piece) in pieces.iter().enumerate() {
         if block_starts
@@ -2723,17 +2795,23 @@ fn place_pieces(
             hunk_header(layout, file, index);
         }
         block_starts = piece.ends_block();
-        match piece {
-            Piece::Lines { owner, lines } => emitter.lines(layout, *owner, lines.clone()),
-            Piece::Gap {
-                owner,
-                lines,
-                at,
-                scope,
-            } => emitter.gap(layout, *owner, lines.clone(), *at, scope.clone()),
-            Piece::Code { index, hunk } | Piece::Rule { index, hunk } => {
+        match (piece, emitter.as_deref_mut()) {
+            (Piece::Lines { owner, lines }, Some(emitter)) => {
+                emitter.lines(layout, *owner, lines.clone());
+            }
+            (
+                Piece::Gap {
+                    owner,
+                    lines,
+                    at,
+                    scope,
+                },
+                Some(emitter),
+            ) => emitter.gap(layout, *owner, lines.clone(), *at, scope.clone()),
+            (Piece::Code { index, hunk } | Piece::Rule { index, hunk }, _) => {
                 hunk_rows(layout, view, file, *index, hunk, folds, extras);
             }
+            (Piece::Lines { .. } | Piece::Gap { .. }, None) | (Piece::Skip, _) => {}
         }
     }
 }
@@ -2751,13 +2829,18 @@ fn sole_hunk<'a>(pieces: &[Piece<'a>]) -> Option<(usize, &'a Hunk)> {
     };
     block
         .clone()
-        .all(|piece| piece.owner() == hunk.unit)
+        .all(|piece| match piece {
+            Piece::Lines { owner, .. } => *owner == hunk.unit,
+            Piece::Code { hunk: other, .. } => other.unit == hunk.unit,
+            Piece::Gap { .. } | Piece::Rule { .. } | Piece::Skip => false,
+        })
         .then_some((index, hunk))
 }
 
 /// Whether display hunk `hunk` may have a header row where a block of rows all its own starts:
-/// its unit shows its code, not a rule, as `shows` says, and its unit's tag says what kind of
-/// change it is while no other unit shares its display hunk.
+/// its unit shows its lines, not a rule or a change without lines, whose title leads its own
+/// rows, as `shows` says, and its unit's tag says what kind of change it is while no other unit
+/// shares its display hunk.
 ///
 /// Within a display hunk a header would cut one diff apart: the code reads on from the code
 /// around it, as in the file view, its bar and gutter signs say what its lines are, and the
@@ -2767,7 +2850,7 @@ fn sole_hunk<'a>(pieces: &[Piece<'a>]) -> Option<(usize, &'a Hunk)> {
 fn headed(view: &Source<'_>, hunk: &Hunk, shows: &SectionShows<'_>, folds: &Folds) -> bool {
     shows
         .plan(hunk.unit)
-        .is_some_and(|plan| !matches!(plan, BodyPlan::Hidden(..)))
+        .is_some_and(|plan| !matches!(plan, BodyPlan::Hidden(..) | BodyPlan::File))
         && hunk.change.is_none()
         && !shows.grouped.contains(&hunk.unit)
         && header_tag(view, hunk.unit, folds).is_some()
@@ -2922,11 +3005,9 @@ fn shown_delta<'h>(view: &Source<'h>, unit: UnitId) -> Option<Delta<'h>> {
 const SHOWN_UNCHANGED: usize = 10;
 
 /// Lays out the chunks of a file section in the file view: every head line of the file in
-/// order, each display hunk's changes in place, or its rule, without a header row unless
-/// nothing of the hunk shows, and without gaps.
+/// order, each display hunk's changes in place, or its rule, without header rows or gaps.
 ///
-/// Each unit's row in [`Layout::unit_rows`] is the first row of its code, or the hunk's header
-/// when only that shows.
+/// Each unit's row in [`Layout::unit_rows`] is the first row of its hunk.
 fn whole_file_rows(
     layout: &mut Layout,
     view: &Source<'_>,
@@ -2943,21 +3024,8 @@ fn whole_file_rows(
         let Range { start, end } = head_span(view, hunk);
         emitter.lines(layout, unit, line..start.max(line));
         let index = push_hunk(layout, view, file, hunk.clone(), extras.shows, folds);
-        let first = layout.rows.len();
         hunk_rows(layout, view, file, index, hunk, folds, extras);
         line = end.max(start).max(line);
-        // A hunk whose body has no row of its own keeps its header, so it can still be
-        // selected and marked.
-        let shows = layout
-            .rows
-            .get(first..)
-            .is_some_and(|rows| rows.iter().any(|row| row.hunk == Some(index)));
-        if !shows && let Some(header) = layout.hunk_notes.get(index).cloned() {
-            layout
-                .rows
-                .insert(first, note_row(file, unit, Some(index), header));
-            layout.unit_rows.insert(unit, first);
-        }
     }
     let owner = hunks.last().map(|hunk| hunk.unit);
     if let Some(owner) = owner.or_else(|| layout.files.get(file)?.units.first().copied()) {
@@ -3975,49 +4043,116 @@ mod tests {
         assert_eq!(rules(&both), [] as [String; 0]);
     }
 
-    /// A noise change that only removes lines is a rule naming them by their base lines, in
-    /// the hunks view alone and in the file view between the lines around it; expanded, it
-    /// shows them.
+    /// A generated script made executable, with two edits a few lines apart both expanded:
+    /// the change without lines leads with its title as a row of its own, above its entries,
+    /// and the edits' code and the lines between them join its rows into one block, so no
+    /// header stands above another unit's code.
+    #[test]
+    fn a_mode_change_beside_joined_edits_heads_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = "scripts/generate.sh";
+        let script = |edited: &[usize]| -> String {
+            let lines: Vec<String> = (1..40)
+                .map(|line| {
+                    let value = if edited.contains(&line) { "new" } else { "old" };
+                    format!("echo {line} {value}\n")
+                })
+                .collect();
+            [
+                "# Code generated by mkscript. DO NOT EDIT.\n",
+                &lines.concat(),
+            ]
+            .concat()
+        };
+        let head = script(&[10, 18]);
+        let review = crate::testing::review_with_executables(
+            dir.path(),
+            &[(path, script(&[]))],
+            &[(path, head.clone())],
+            &[path],
+        );
+        let layout = lay_out_review(&review, |view| Folds {
+            texts: texts(&[(path, &head)]),
+            single_file: true,
+            expanded: view
+                .unit_ids()
+                .into_iter()
+                .filter(|&unit| view.unit(unit).unwrap().chunk().is_some())
+                .collect(),
+            ..Folds::default()
+        });
+        assert_eq!(layout.hunks.len(), 3, "the mode change and the two edits");
+        assert_eq!(broken_laws(&layout), [] as [String; 0]);
+        assert_eq!(headers(&layout), 0);
+        let title = layout.all_rows()[1].note().map(|note| note.text.clone());
+        assert!(
+            title
+                .as_deref()
+                .is_some_and(|title| title.contains("100644")),
+            "{title:?}"
+        );
+        assert_eq!(count(&layout, RowKind::Edited), 2);
+    }
+
+    /// A noise change that only removes lines is a rule naming them by their base lines, said
+    /// to be the base's, as ten lines added above them move the head's numbers: in the hunks
+    /// view alone, in the file view between the lines around it, and as the fold row of the
+    /// approved change; expanded, it shows them.
     #[test]
     fn a_hidden_deletion_names_its_base_lines() {
         let dir = tempfile::tempdir().unwrap();
-        let head = snapshot(&[(20, ""), (21, "")]);
+        let added: Vec<String> = (0..10).map(|line| format!("new {line}\n")).collect();
+        let head = snapshot(&[
+            (2, &[&added.concat(), "row 2\n"].concat()),
+            (20, ""),
+            (21, ""),
+        ]);
         let review = crate::testing::review_of(
             dir.path(),
             &[(SNAPSHOT, snapshot(&[]))],
             &[(SNAPSHOT, head.clone())],
         );
-        let rule = "L21–22 · snapshot · 2 removed lines hidden · ⏎ shows the code";
+        let rules_said = [
+            "L3–12 · snapshot · 10 added lines hidden · ⏎ shows the code",
+            "base L21–22 · snapshot · 2 removed lines hidden · ⏎ shows the code",
+        ];
         let (units, hunks) = noise_layout(&review, &head, |_| Folds::default());
         assert_eq!(broken_laws(&hunks), [] as [String; 0]);
-        assert_eq!(kinds(&hunks), [RowKind::Fold]);
-        assert_eq!(rules(&hunks), [rule]);
+        assert_eq!(kinds(&hunks), [RowKind::Fold; 2]);
+        assert_eq!(rules(&hunks), rules_said);
 
         let (_, file) = noise_layout(&review, &head, |_| Folds {
             view: DiffView::File,
             ..Folds::default()
         });
-        let kinds = kinds(&file);
-        let at = kinds
+        assert_eq!(rules(&file), rules_said);
+        let rows = file.all_rows();
+        let at = rows
             .iter()
-            .position(|&kind| kind == RowKind::Fold)
+            .rposition(|row| row.kind() == RowKind::Fold)
             .unwrap();
-        assert_eq!(kinds.len(), 59, "the 58 lines left and the rule");
-        assert_eq!(at, 20, "after the 20 lines before it");
-        assert!(
-            kinds
-                .iter()
-                .all(|&kind| kind == RowKind::Context || kind == RowKind::Fold)
-        );
-        assert_eq!(rules(&file), [rule]);
+        assert_eq!(rows[at - 1].text(), "row 19");
+        assert_eq!(rows[at + 1].text(), "row 22");
 
-        let (_, expanded) = noise_layout(&review, &head, |_| Folds {
-            expanded: HashSet::from([units[0]]),
+        let (_, expanded) = noise_layout(&review, &head, |units| Folds {
+            expanded: HashSet::from([units[1]]),
             ..Folds::default()
         });
         assert_eq!(broken_laws(&expanded), [] as [String; 0]);
         assert_eq!(count(&expanded, RowKind::Removed), 2);
-        assert_eq!(count(&expanded, RowKind::Fold), 0);
+
+        let history = review.history().unwrap();
+        let view = history.current_view().unwrap();
+        review
+            .mark(&view, &[units[1]], review_core::MarkVerdict::Accepted)
+            .unwrap();
+        let (_, approved) = noise_layout(&review, &head, |_| Folds::default());
+        assert_eq!(broken_laws(&approved), [] as [String; 0]);
+        let folded = rules(&approved);
+        assert!(
+            folded[1].starts_with("base L21–22 · 2 removed lines"),
+            "{folded:?}"
+        );
     }
 
     /// An approved noise change folds as approved hunks do, its review fold winning over its

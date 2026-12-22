@@ -39,7 +39,9 @@ of approved in several, such as Rosé Pine and Nightfox.
   whose code shows and whose kind its tag says; without the file's text, which leaves out the
   lines between hunks, each such unit's rows are a block of their own. Anywhere else a header
   would split adjacent lines or head another unit's rows, so such a unit's bar and the diff's
-  header carry its kind, as within a display hunk. A unit that only removes
+  header carry its kind, as within a display hunk. A change without lines, such as a mode
+  change, has no header: it says what it is in a row of its own above its entries, so no header
+  of its stands above another unit's code. A unit that only removes
   lines proven formatting-only shows them quietly, signed `≈`, so every unit that shows has a
   row for the keys.
 - **A folded unit is a fold row, not a header.** It draws as the rule of unchanged lines left
@@ -59,8 +61,9 @@ of approved in several, such as Rosé Pine and Nightfox.
   file, a lockfile or a snapshot draws at its place as a folded unit's rule does, along its own
   bar, and names where it is, what kind of file it is in and what it hides:
   `L14 · snapshot · 1 added line hidden · ⏎ shows the code`, both counts of a change that
-  replaces some lines with fewer or more, and the base numbers of the lines a change that only
-  removes takes. It stands for its lines alone, so it has no header and no context of its own
+  replaces some lines with fewer or more, and for a change that only removes lines their
+  numbers in the base, said to be the base's, `base L21–22`, as a folded unit's row leads with
+  them too. It stands for its lines alone, so it has no header and no context of its own
   in the hunks view and ends the block as a fold row does; the file view shows the lines around
   it as ordinary context. Enter or a click shows its code in place, under its header where it
   starts a block, and Enter again hides it, the hunk selected throughout; neither changes where

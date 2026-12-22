@@ -27,6 +27,16 @@ pub(crate) fn review_of<C: AsRef<[u8]>>(
     base: &[(&str, C)],
     head: &[(&str, C)],
 ) -> Review {
+    review_with_executables(dir, base, head, &[])
+}
+
+/// [`review_of`], the paths `executable` of `head` executable there.
+pub(crate) fn review_with_executables<C: AsRef<[u8]>>(
+    dir: &Path,
+    base: &[(&str, C)],
+    head: &[(&str, C)],
+    executable: &[&str],
+) -> Review {
     let repo = dir.join("repo");
     std::fs::create_dir_all(&repo).unwrap();
     let git = |args: &[&str]| {
@@ -64,6 +74,9 @@ pub(crate) fn review_of<C: AsRef<[u8]>>(
     }
     write(head);
     git(&["add", "--all"]);
+    for path in executable {
+        git(&["update-index", "--chmod=+x", path]);
+    }
     git(&["commit", "--quiet", "--allow-empty", "-m", "head"]);
     let review = Review::open(
         &dir.join("data"),

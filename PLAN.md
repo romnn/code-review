@@ -1726,8 +1726,9 @@ it, muted, so it never reads as code.
   fits the row once, to the width the front end leaves it, and the front ends draw its pieces
   as they come. The header is always two rows, so the diff
   never moves as files and hunks come and go.
-  A hunk the reviewer folds keeps its header alone, so it can still be selected and unfolded,
-  and so does a change without lines, such as a mode change. `hunks` is the view described
+  A hunk the reviewer folds keeps its fold row alone, so it can still be selected and unfolded,
+  and a change without lines, such as a mode change, says what it is in a row of its own above
+  its entries, never a header, so its title stays with its evidence. `hunks` is the view described
   under the visual grammar below: each hunk under its header with a few unchanged lines around
   it, the rest folded into gaps, and approved hunks folded as `[diff] approved` says. Fewer
   than ten unchanged lines between two changes, or between a change and the file's start or
@@ -1762,7 +1763,8 @@ it, muted, so it never reads as code.
   classification") is such a rule too until the reviewer expands it, at its place, along its
   own bar, naming where it is, what kind of file it is in and what it hides,
   `── L14 · snapshot · 1 added line hidden · ⏎ shows the code`, with both counts of a change
-  that replaces some lines with fewer or more and the base lines of one that only removes;
+  that replaces some lines with fewer or more and the base lines of one that only removes,
+  `base L21–22`, as its fold row names them once approved;
   Enter or a click shows its code in place and Enter folds it again, the hunk staying
   selected, without changing where it stands, and once approved it folds as approved hunks
   do. A rule claims no unchanged lines: those between two rules or between one and the
