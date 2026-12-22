@@ -17,7 +17,7 @@ use super::effects::{Completion, Job, Outcome, Subject};
 use super::loading::Progress;
 use super::picker::{Found, PreviewText, Unchanged};
 use super::*;
-use crate::config::HunkPosition;
+use crate::config::{DiffLayout, HunkPosition};
 use crate::frame::{Chrome, CodeWidths, Geometry, Heights, List, Scale, Sizes, Wheel};
 use crate::look::{Appearance, Look};
 use crate::paint::code::{ClipMark, Clips};
@@ -2484,6 +2484,15 @@ fn painted_line(
     column: Column,
     start: &str,
 ) -> (crate::paint::code::CodeCell, Vec<std::ops::Range<usize>>) {
+    painted_where(model, column, |text| text.starts_with(start))
+}
+
+/// The first line in `column` whose text `wanted` takes, painted, and its changed words.
+fn painted_where(
+    model: &Model,
+    column: Column,
+    wanted: impl Fn(&str) -> bool,
+) -> (crate::paint::code::CodeCell, Vec<std::ops::Range<usize>>) {
     use crate::paint::code::{At, code_cell};
     let side = usize::from(column == Column::Right);
     screen_rows(model)
@@ -2492,7 +2501,7 @@ fn painted_line(
                 Column::Whole => row.cells().next(),
                 Column::Left | Column::Right => row.sides()[side],
             }?;
-            if !cell.text.starts_with(start) {
+            if !wanted(cell.text) {
                 return None;
             }
             let at = At { line: &row, column };
@@ -2633,6 +2642,99 @@ fn both_halves_of_a_cut_pair_say_so() {
             Some(hiding(&palette, painted_on(&half, 11))),
             "the {column:?} half stands on its changed name's mark"
         );
+    }
+}
+
+/// A cut says when it hides a change no mark shows, a whitespace change that is no re-indent or
+/// a changed line ending, on both versions of the line and in each half side by side: the
+/// marker stands on a mark. A cut that hides only unchanged text past such a change stays
+/// quiet, and panning past it marks the left edge.
+#[test]
+fn a_cut_says_when_it_hides_an_unmarked_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = formatdoc! {"
+        one two  three four five six
+        kept line
+        nine ten eleven twelve{cr}
+        kept line two
+        fourteen fifteen sixteen
+    ", cr = '\r'};
+    let head = indoc! {"
+        one two three four five six
+        kept line
+        nine ten eleven twelve
+        kept line two
+        fourteen fifteen sixteen"};
+    let review = review_of(
+        dir.path(),
+        &[("notes.txt", base.as_str())],
+        &[("notes.txt", head)],
+    );
+    let mut host = Host::open_with(review, whole_file());
+    host.update(|model| model.show_file("notes.txt"));
+    host.dispatch(Action::FocusDiff);
+    lay_out(&mut host);
+    let (spaced, joined) = (
+        "one two  three four five six",
+        "one two three four five six",
+    );
+    // Each line whose ending changed, removed or added, as it shows.
+    let endings = [
+        (true, "nine ten eleven twelve␍"),
+        (false, "nine ten eleven twelve"),
+        (true, "fourteen fifteen sixteen"),
+        (
+            false,
+            "fourteen fifteen sixteen  ⊘ no newline at end of file",
+        ),
+    ];
+    for layout in [DiffLayout::Unified, DiffLayout::SideBySide] {
+        if layout == DiffLayout::SideBySide {
+            host.dispatch(Action::ToggleLayout);
+            lay_out(&mut host);
+        }
+        let model = host.model();
+        assert_eq!(model.rows.presentation.layout, layout);
+        let palette = crate::paint::Palette::of(model);
+        let marked = |clip: Option<ClipMark>| {
+            clip.is_some_and(|clip| clip.color == palette.text && clip.mark.is_some())
+        };
+        let column = |old: bool| match layout {
+            DiffLayout::Unified => Column::Whole,
+            DiffLayout::SideBySide if old => Column::Left,
+            DiffLayout::SideBySide => Column::Right,
+        };
+        let line = |old: bool, text: &str| painted_where(model, column(old), |line| line == text).0;
+        for (old, text) in [(true, spaced), (false, joined)] {
+            // The second space, and on the new line the place where it was, at byte 8.
+            let line = line(old, text);
+            let len = line.shown.len();
+            assert!(
+                marked(drawn(&line, 0..5).right),
+                "{text:?} cut before its change"
+            );
+            assert_eq!(
+                drawn(&line, 0..12).right,
+                Some(ClipMark::quiet(&palette)),
+                "{text:?} cut past its change"
+            );
+            assert!(
+                marked(drawn(&line, 12..len).left),
+                "{text:?} panned past its change"
+            );
+            assert_eq!(
+                drawn(&line, 4..len).left,
+                None,
+                "{text:?} panned before its change"
+            );
+        }
+        for (old, text) in endings {
+            let line = line(old, text);
+            assert!(
+                marked(drawn(&line, 0..5).right),
+                "{text:?} hides its changed ending"
+            );
+        }
     }
 }
 

@@ -992,6 +992,7 @@ mod tests {
             content_len: text.len(),
             highlights: std::slice::from_ref(&(6..8)),
             deleted: &[],
+            unmarked: &[],
             head: None,
             base: None,
             quiet: false,

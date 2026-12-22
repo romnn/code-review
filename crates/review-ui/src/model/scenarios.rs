@@ -1408,3 +1408,53 @@ fn a_hunk_shows_by_its_code_not_its_header_or_context() {
     host.dispatch(Action::ToggleApprove);
     assert!(host.model().pending.is_empty(), "{}", host.model().status);
 }
+
+/// In `size-one-long-line`, the manifest's one line cut between its changed `version` and its
+/// changed `etag` says on both versions of the line that a change lies past the cut: the clip
+/// marker stands on a mark.
+#[test]
+fn a_long_line_cut_between_its_changes_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = DemoPaths::under(dir.path());
+    let fixture = Path::new(DIRECTORY).join("size-one-long-line");
+    let review = prepare(&paths, &fixture, DemoRequest::Fresh).unwrap();
+    let mut host = Host::open_with(review, settings());
+    host.update(|model| model.show_file("public/tiles/manifest.json"));
+    host.settle();
+    host.dispatch(Action::FocusDiff);
+    lay_out(&mut host);
+    let model = host.model();
+    let palette = Palette::of(model);
+    let mut cut = Vec::new();
+    for screen in 0..model.rows.screen_len() {
+        let Some(row) = model.rows.row_on_screen(screen) else {
+            continue;
+        };
+        let Body::Code(cell) = &row.body else {
+            continue;
+        };
+        if !matches!(cell.kind, RowKind::Removed | RowKind::Added) {
+            continue;
+        }
+        let at = At {
+            line: &row,
+            column: Column::Whole,
+        };
+        let painted = code_cell(model, &palette, at, frame(model, screen, &row), cell);
+        // The changed version lies before the generation time, the changed etag far after it.
+        let shown = cell.text.find(r#""generated""#).unwrap();
+        let etag = cell.text.find(r#""z":12,"x":2,"y":3,"#).unwrap();
+        assert!(cell.highlights.iter().any(|mark| mark.end <= shown));
+        assert!(cell.highlights.iter().any(|mark| mark.start > etag));
+        let hidden = shown..painted.shown.len();
+        let right = painted
+            .changes
+            .clips(&[], std::slice::from_ref(&hidden))
+            .right
+            .unwrap();
+        assert_eq!(right.color, palette.text, "{:?}", cell.kind);
+        assert!(right.mark.is_some(), "{:?}", cell.kind);
+        cut.push(cell.kind);
+    }
+    assert_eq!(cut, [RowKind::Removed, RowKind::Added]);
+}

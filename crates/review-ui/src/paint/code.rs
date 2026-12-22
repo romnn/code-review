@@ -291,8 +291,8 @@ pub struct CodeCell {
 /// painted, and the marks a clip marker that hides them stands on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Changes {
-    /// The changed words, or on an edited line the tokens it inserted, by bytes of the shown
-    /// text.
+    /// The changed words, or on an edited line the tokens it inserted, and the changes no mark
+    /// shows, by bytes of the shown text.
     words: Vec<Range<usize>>,
     /// An edited line's deleted text, likewise.
     deleted: Vec<Range<usize>>,
@@ -337,9 +337,9 @@ impl ClipMark {
 }
 
 impl Changes {
-    /// The changes of `cell` within its bytes `shown`, the changed words on the mark
-    /// `word_mark` gives and deleted text on `deleted_mark`'s, each asked only when the row
-    /// shows such text, with markers in `palette`'s colors.
+    /// The changes of `cell` within its bytes `shown`, the changed words and the changes no
+    /// mark shows on the mark `word_mark` gives and deleted text on `deleted_mark`'s, each
+    /// asked only when the row shows such text, with markers in `palette`'s colors.
     #[must_use]
     pub fn new(
         cell: &Cell,
@@ -357,7 +357,9 @@ impl Changes {
                 })
                 .collect()
         };
-        let (words, deleted) = (within(cell.highlights), within(cell.deleted));
+        let mut words = within(cell.highlights);
+        words.extend(within(cell.unmarked));
+        let deleted = within(cell.deleted);
         Self {
             word_mark: (!words.is_empty()).then(word_mark),
             deleted_mark: (!deleted.is_empty()).then(deleted_mark),

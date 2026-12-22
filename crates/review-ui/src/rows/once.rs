@@ -64,17 +64,20 @@ impl<'a> Script<'a> {
 /// How one line of a script shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Shown {
-    /// Removed line `line`, with the words it changed, in its content's bytes.
+    /// Removed line `line`, with the words it changed, in its content's bytes, and the changes
+    /// no mark shows on it, in its bytes with its ending; see [`Side::unmarked`].
     Removed {
         line: usize,
         words: Vec<Range<usize>>,
+        unmarked: Vec<Range<usize>>,
         /// Its place side by side; see [`Paired`].
         paired: Paired,
     },
-    /// Added line `line`, with the words it changed.
+    /// Added line `line`, with the words it changed and the changes no mark shows on it.
     Added {
         line: usize,
         words: Vec<Range<usize>>,
+        unmarked: Vec<Range<usize>>,
         paired: Paired,
     },
     /// Added line `line` shown once: `text` is its content with the deleted words spliced in at
@@ -329,9 +332,15 @@ impl Pairing<'_> {
         lines
             .into_iter()
             .map(|line| match line {
-                Shown::Added { line, words, .. } => Shown::Added {
+                Shown::Added {
                     line,
                     words,
+                    unmarked,
+                    ..
+                } => Shown::Added {
+                    line,
+                    words,
+                    unmarked,
                     paired: self.next(false),
                 },
                 other => other,
@@ -421,11 +430,20 @@ struct Side<'a> {
     kept: Vec<usize>,
     /// Whether a whitespace change touches each line.
     spaced: Vec<bool>,
+    /// What each line changed that its marks may leave unshown, in the line's bytes with its
+    /// ending; see [`unmarked`].
+    unmarked: Vec<Vec<Range<usize>>>,
 }
 
 impl<'a> Side<'a> {
-    /// `lines` with the `words` marked on them and the whitespace changes over `spaces`.
-    fn new(lines: Lines<'a>, words: &[Word], spaces: impl Iterator<Item = Range<usize>>) -> Self {
+    /// `lines` with the `words` marked on them, the whitespace changes over `spaces` and the
+    /// changes `unmarked` by line.
+    fn new(
+        lines: Lines<'a>,
+        words: &[Word],
+        spaces: impl Iterator<Item = Range<usize>>,
+        unmarked: Vec<Vec<Range<usize>>>,
+    ) -> Self {
         let mut marks = vec![Vec::new(); lines.count()];
         // Each word lies on one line.
         for word in words {
@@ -454,11 +472,21 @@ impl<'a> Side<'a> {
             marks,
             kept,
             spaced: whitespace,
+            unmarked,
         }
     }
 
     fn marks(&self, line: usize) -> &[Range<usize>] {
         self.marks.get(line).map(Vec::as_slice).unwrap_or_default()
+    }
+
+    /// What line `line` changed that its marks may leave unshown, as a removed or an added line
+    /// shows it: nothing when it keeps no code, as its color says all of it changed.
+    fn unmarked(&self, line: usize) -> Vec<Range<usize>> {
+        if self.kept(line) == 0 {
+            return Vec::new();
+        }
+        self.unmarked.get(line).cloned().unwrap_or_default()
     }
 
     /// What line `line` marks as a removed or an added line: nothing when it keeps no code, as a
@@ -536,6 +564,7 @@ impl<'a> Shape<'a> {
             // A rewrap moves the soft line breaks of prose, and its lines read as changed.
             EditKind::Same | EditKind::Layout | EditKind::Rewrap => false,
         });
+        let [old_unmarked, new_unmarked] = unmarked(script);
         let Grouped { groups, links } = groups(script, &old, &new);
         let mut anchors: Vec<Pair> = links
             .iter()
@@ -560,8 +589,14 @@ impl<'a> Shape<'a> {
                 old,
                 &marks.old,
                 spaces.clone().map(|edit| edit.removed.clone()),
+                old_unmarked,
             ),
-            new: Side::new(new, &marks.new, spaces.map(|edit| edit.added.clone())),
+            new: Side::new(
+                new,
+                &marks.new,
+                spaces.map(|edit| edit.added.clone()),
+                new_unmarked,
+            ),
             deletions: marks.deletions,
             groups,
             links,
@@ -575,6 +610,7 @@ impl<'a> Shape<'a> {
         Shown::Removed {
             line,
             words: self.old.marked(line, differing),
+            unmarked: self.old.unmarked(line),
             paired,
         }
     }
@@ -584,6 +620,7 @@ impl<'a> Shape<'a> {
         Shown::Added {
             line,
             words: self.new.marked(line, differing),
+            unmarked: self.new.unmarked(line),
             paired,
         }
     }
@@ -1015,6 +1052,90 @@ enum Indent {
     /// The indentation the line lost, in the old text, and where it stands in the new text:
     /// after the indentation the line kept.
     Lost { word: Word, at: usize },
+}
+
+/// What `script` changed that marks may leave unshown, by line of its old side and of its new
+/// side, each change in its line's bytes with the line's ending: a whitespace change, which marks
+/// show only as a re-indent shown once, and a change that does not keep its lines' endings, since
+/// marks hold none.
+///
+/// Each step is trimmed of what its two sides share at either end, so a line ending changed
+/// before indentation both keep is that ending alone, and a line re-indented is the indentation
+/// it gained or lost. A side the step takes no bytes of keeps the place between two bytes where
+/// it changed, on the line that holds it, as the line a final newline was added to or dropped
+/// from.
+pub(super) fn unmarked(script: Script<'_>) -> [Vec<Vec<Range<usize>>>; 2] {
+    let steps: Vec<(Range<usize>, Range<usize>)> = script
+        .edits
+        .iter()
+        .filter(|edit| match edit.kind {
+            EditKind::Whitespace => true,
+            EditKind::Changed => !keeps_endings(script, edit),
+            EditKind::Same | EditKind::Layout | EditKind::Rewrap => false,
+        })
+        .map(|edit| differing_part(script, edit))
+        .collect();
+    [
+        by_line(
+            &Lines::new(script.removed),
+            steps.iter().map(|(old, _)| old),
+        ),
+        by_line(&Lines::new(script.added), steps.iter().map(|(_, new)| new)),
+    ]
+}
+
+/// `changes`, in the bytes of `lines`' text, by the line each is on, in the line's bytes with
+/// its ending; a change that takes no bytes is on the line that holds its place.
+fn by_line<'a>(
+    lines: &Lines<'_>,
+    changes: impl Iterator<Item = &'a Range<usize>>,
+) -> Vec<Vec<Range<usize>>> {
+    let mut on = vec![Vec::new(); lines.count()];
+    for change in changes {
+        let touched = if change.is_empty() {
+            let line = lines.of(change.start);
+            line..line + 1
+        } else {
+            lines.span(change)
+        };
+        for line in touched {
+            let whole = lines.whole(line);
+            if let Some(changes) = on.get_mut(line) {
+                changes.push(
+                    change.start.max(whole.start) - whole.start
+                        ..change.end.min(whole.end) - whole.start,
+                );
+            }
+        }
+    }
+    on
+}
+
+/// The bytes of each side of `edit` that differ from the other side's, past what the two share
+/// at their start and at their end.
+fn differing_part(script: Script<'_>, edit: &Edit) -> (Range<usize>, Range<usize>) {
+    let (old, new) = (
+        script.removed.get(edit.removed.clone()).unwrap_or_default(),
+        script.added.get(edit.added.clone()).unwrap_or_default(),
+    );
+    let start = shared(old.chars(), new.chars());
+    let (old_rest, new_rest) = (
+        old.get(start..).unwrap_or_default(),
+        new.get(start..).unwrap_or_default(),
+    );
+    let end = shared(old_rest.chars().rev(), new_rest.chars().rev());
+    (
+        edit.removed.start + start..edit.removed.end - end,
+        edit.added.start + start..edit.added.end - end,
+    )
+}
+
+/// The bytes of the characters `old` and `new` start with alike.
+fn shared(old: impl Iterator<Item = char>, new: impl Iterator<Item = char>) -> usize {
+    old.zip(new)
+        .take_while(|(old, new)| old == new)
+        .map(|(letter, _)| letter.len_utf8())
+        .sum()
 }
 
 /// Whether `edit` keeps the line endings it touches, so the lines shown once in its place end as
@@ -2002,6 +2123,35 @@ pub(super) mod tests {
         // A line of whitespace alone, without a line ending, is no indentation of code.
         let spaces = chunk(&[(Whitespace, "  ", "    ")]);
         assert_eq!(shapes(&spaces), ["-   ", "+     "]);
+    }
+
+    /// A whitespace change and a changed line ending are what each side changed that no mark
+    /// shows, trimmed of what the two sides share: the space a line lost, the place where the
+    /// other side lost it, a carriage return before a kept line feed and the final newline a
+    /// file dropped, on the lines that hold them; a re-indent's line ending before it is no
+    /// change.
+    #[test]
+    fn unmarked_changes_are_what_differs() {
+        let spaced = chunk(&[
+            (Same, "a", "a"),
+            (Whitespace, "  ", " "),
+            (Same, "b", "b"),
+            (Whitespace, "\r\n", "\n"),
+            (Same, "c", "c"),
+            (Whitespace, "\n", ""),
+        ]);
+        let [old, new] = unmarked(Script::of(&spaced));
+        let one = |range: &Range<usize>| std::slice::from_ref(range).to_vec();
+        assert_eq!(old, [vec![2..3, 4..5], one(&(1..2))]);
+        assert_eq!(new, [vec![2..2, 3..3], one(&(1..1))]);
+        let indented = chunk(&[
+            (Same, "a", "a"),
+            (Whitespace, "\n  ", "\n    "),
+            (Same, "b\n", "b\n"),
+        ]);
+        let [old, new] = unmarked(Script::of(&indented));
+        assert_eq!(old, [Vec::new(), one(&(2..2))]);
+        assert_eq!(new, [Vec::new(), one(&(2..4))]);
     }
 
     /// A deletion across lines shows both versions; a line deleted whole is a removed line of
