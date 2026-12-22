@@ -390,11 +390,13 @@ impl Note {
     /// scope and hint, each with at most three cells before it.
     ///
     /// Outer scopes count for nothing in a header, since they are cut first when room runs
-    /// out; whatever else a row says, the code pans far enough for its end to show.
+    /// out; whatever else a row says, the code pans far enough for its end to show. The state
+    /// word is drawn from the review state as it is now, which can change before the rows are
+    /// laid out again, so a fold counts its longest, `auto-approved`.
     #[must_use]
     pub fn width(&self) -> usize {
         if matches!(self.kind, RowKind::Gap | RowKind::Fold) {
-            return display_width(&self.rule_label(self.badge)) + 6;
+            return display_width(&self.rule_label(Some(Badge::Auto))) + 6;
         }
         let extra = |text: Option<&str>| text.map_or(0, |text| display_width(text) + 3);
         let inner = self

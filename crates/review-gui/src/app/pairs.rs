@@ -226,7 +226,7 @@ impl ReviewApp {
         let Some(cell) = cell else {
             return base.bg(pattern_slash(to_gpui(colors.hairline), 1.0, 6.0));
         };
-        let (parts, layout) = self.code_cell(index, line, cell, column, frame, colors);
+        let (parts, layout) = self.code_cell(line, cell, column, frame, colors);
         let painted = layout.clone();
         self.painted
             .borrow_mut()

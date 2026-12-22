@@ -251,8 +251,6 @@ pub fn ruler(model: &Model, palette: &Palette) -> Vec<RulerMark> {
 /// Where a line of code is drawn: its screen row, its file section and its column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct At<'a> {
-    /// The screen row, counting wrapped pieces.
-    pub row: usize,
     /// The resolved line and its visible byte ranges.
     pub line: &'a Row<'a>,
     /// The column: the whole width, or a half of a side-by-side row.

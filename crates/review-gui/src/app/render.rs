@@ -348,7 +348,6 @@ impl ReviewApp {
     /// it.
     pub(super) fn code_cell(
         &self,
-        index: usize,
         line: &Row,
         cell: &Cell,
         column: Column,
@@ -356,17 +355,7 @@ impl ReviewApp {
         colors: &Palette,
     ) -> (CellParts, super::PaintedLine) {
         let band = frame.band(colors);
-        let painted = code::code_cell(
-            self,
-            colors,
-            At {
-                row: index,
-                line,
-                column,
-            },
-            frame,
-            cell,
-        );
+        let painted = code::code_cell(self, colors, At { line, column }, frame, cell);
         let shown = cell.text.get(painted.shown.clone()).unwrap_or_default();
         // The line's own background lies over its hunk's band.
         let behind = super::pairs::line_background(colors, &[band, painted.background]);
@@ -438,7 +427,7 @@ impl ReviewApp {
         frame: Frame,
         colors: &Palette,
     ) -> Div {
-        let (parts, layout) = self.code_cell(index, line, cell, Column::Whole, frame, colors);
+        let (parts, layout) = self.code_cell(line, cell, Column::Whole, frame, colors);
         let painted = layout.clone();
         self.painted
             .borrow_mut()

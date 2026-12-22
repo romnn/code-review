@@ -1970,7 +1970,6 @@ fn approved_code_reads_as_code_and_the_selected_hunk_stands_out() {
                 )
                 .then(|| {
                     let at = At {
-                        row: index,
                         line: &row,
                         column: Column::Whole,
                     };
@@ -2091,7 +2090,6 @@ fn marked_words_show_on_marks_in_the_themes_colors() {
                         continue;
                     };
                     let at = At {
-                        row: index,
                         line: &row,
                         column: Column::Whole,
                     };
@@ -2246,7 +2244,6 @@ fn painted_bytes(
         let row = model.rows.row_on_screen(index).unwrap();
         let cell = row.cells().next()?;
         let at = At {
-            row: index,
             line: &row,
             column: Column::Whole,
         };
@@ -2254,7 +2251,7 @@ fn painted_bytes(
             model,
             &palette,
             at,
-            crate::paint::code::frame(model, at.row, at.line),
+            crate::paint::code::frame(model, index, at.line),
             cell,
         );
         let ink = Ink {
@@ -2498,16 +2495,12 @@ fn painted_line(
             if !cell.text.starts_with(start) {
                 return None;
             }
-            let at = At {
-                row: index,
-                line: &row,
-                column,
-            };
+            let at = At { line: &row, column };
             let painted = code_cell(
                 model,
                 &crate::paint::Palette::of(model),
                 at,
-                crate::paint::code::frame(model, at.row, at.line),
+                crate::paint::code::frame(model, index, at.line),
                 cell,
             );
             Some((painted, cell.highlights.to_vec()))
@@ -2658,7 +2651,6 @@ fn moved_code_shows_in_the_move_color() {
             .filter_map(|(index, row)| {
                 let cell = row.cells().next()?;
                 let at = At {
-                    row: index,
                     line: &row,
                     column: Column::Whole,
                 };
@@ -2666,7 +2658,7 @@ fn moved_code_shows_in_the_move_color() {
                     model,
                     &palette,
                     at,
-                    crate::paint::code::frame(model, at.row, at.line),
+                    crate::paint::code::frame(model, index, at.line),
                     cell,
                 );
                 Some((cell.kind, cell.moved, painted.background, painted.sign))
@@ -2718,7 +2710,6 @@ fn moved_code_shows_in_the_move_color() {
     assert_eq!(cell.kind, rows::RowKind::NestedSame);
     assert_ne!(cell.highlights.len(), 0, "it inserted something");
     let at = At {
-        row: index,
         line: &row,
         column: Column::Whole,
     };
@@ -2726,7 +2717,7 @@ fn moved_code_shows_in_the_move_color() {
         model,
         &palette,
         at,
-        crate::paint::code::frame(model, at.row, at.line),
+        crate::paint::code::frame(model, index, at.line),
         cell,
     );
     assert_eq!(painted.background, Some(palette.moved_line));
@@ -5058,7 +5049,6 @@ fn a_finished_side_shows_no_change_bar() {
         .unwrap();
     let cell = line.sides()[0].unwrap();
     let at = At {
-        row: screen,
         line: &line,
         column: Column::Left,
     };
@@ -5066,7 +5056,7 @@ fn a_finished_side_shows_no_change_bar() {
         model,
         &palette,
         at,
-        crate::paint::code::frame(model, at.row, at.line),
+        crate::paint::code::frame(model, screen, at.line),
         cell,
     );
     assert_eq!(painted.bar, None);
@@ -15761,7 +15751,6 @@ fn a_rewritten_statement_reads_as_one_diff() {
         .filter_map(|(index, row)| {
             let cell = row.cells().next()?;
             let at = At {
-                row: index,
                 line: &row,
                 column: Column::Whole,
             };
@@ -15769,7 +15758,7 @@ fn a_rewritten_statement_reads_as_one_diff() {
                 model,
                 &palette,
                 at,
-                crate::paint::code::frame(model, at.row, at.line),
+                crate::paint::code::frame(model, index, at.line),
                 cell,
             );
             Some((painted.sign.text, cell.text.trim().to_owned()))
@@ -22546,7 +22535,6 @@ fn strikethrough_is_off_until_turned_on() {
                 .filter(|cell| cell.kind == rows::RowKind::Edited && !cell.deleted.is_empty())
                 .any(|cell| {
                     let at = At {
-                        row: index,
                         line: &row,
                         column: Column::Whole,
                     };
@@ -22554,7 +22542,7 @@ fn strikethrough_is_off_until_turned_on() {
                         model,
                         &palette,
                         at,
-                        crate::paint::code::frame(model, at.row, at.line),
+                        crate::paint::code::frame(model, index, at.line),
                         cell,
                     )
                     .layers
@@ -22676,7 +22664,6 @@ fn approved_deleted_text_stands_out_without_strikethrough() {
             .band(&palette)
             .map_or(editor, |band| crate::paint::composite(editor, band));
         let at = crate::paint::code::At {
-            row,
             line: &line,
             column: Column::Whole,
         };
@@ -22684,7 +22671,7 @@ fn approved_deleted_text_stands_out_without_strikethrough() {
             model,
             &palette,
             at,
-            crate::paint::code::frame(model, at.row, at.line),
+            crate::paint::code::frame(model, row, at.line),
             cell,
         );
         let deleted = cell.deleted[0].start;
@@ -24184,7 +24171,6 @@ fn the_unified_gutter_numbers_only_the_head_file() {
         .filter_map(|(index, row)| {
             let cell = row.cells().next()?;
             let at = At {
-                row: index,
                 line: &row,
                 column: Column::Whole,
             };
@@ -24193,7 +24179,7 @@ fn the_unified_gutter_numbers_only_the_head_file() {
                     model,
                     &palette,
                     at,
-                    crate::paint::code::frame(model, at.row, at.line),
+                    crate::paint::code::frame(model, index, at.line),
                     cell,
                 )
                 .number

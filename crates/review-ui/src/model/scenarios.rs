@@ -1188,7 +1188,6 @@ fn signs(model: &Model, hunk: usize) -> Vec<String> {
                 return None;
             };
             let at = At {
-                row: screen,
                 line: &row,
                 column: Column::Whole,
             };

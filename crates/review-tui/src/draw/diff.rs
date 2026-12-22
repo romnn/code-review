@@ -264,7 +264,6 @@ fn code_row(
         model,
         palette,
         At {
-            row: at.index,
             line: row,
             column: Column::Whole,
         },
@@ -437,17 +436,7 @@ fn pair_row(
             painter.text(x, at.y, cells, &hatch, Brush::new(color, row_bg));
             continue;
         };
-        let parts = code::code_cell(
-            model,
-            palette,
-            At {
-                row: at.index,
-                line: row,
-                column,
-            },
-            frame,
-            cell,
-        );
+        let parts = code::code_cell(model, palette, At { line: row, column }, frame, cell);
         // A half's background lies over the row's band.
         let bg = parts.background.map_or(row_bg, |color| over(row_bg, color));
         painter.fill(Rect::new(x, at.y, cells, 1), bg);
