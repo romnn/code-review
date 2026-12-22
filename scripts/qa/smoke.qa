@@ -164,7 +164,7 @@ key z shift-a
 state
 expect "approved":"shown"
 expect "status":"Approved hunks shown\.( [0-9]+ auto-approved)?"
-expect "row_count":58,
+expect "row_count":57,
 shot 07b-approved-shown
 key z shift-a
 state
@@ -314,24 +314,24 @@ key u
 key 0
 scroll 5000
 state
-expect "scroll_offset":1452.0,
+expect "scroll_offset":1424.0,
 key ,
 key tab
 key f o n t
 state
 expect "cursor":"Font size: 10 pt"
-expect "scroll_offset":1040.0,
+expect "scroll_offset":1019.0,
 key escape
 key escape
 state
-expect "scroll_offset":(1452\.0|1451\.99[0-9]*),
+expect "scroll_offset":(1424\.0|1423\.99[0-9]*),
 # A mouse wheel's notch glides three lines up, and six lines down stop at the end, never past it.
 wheel -3 lines
 state
-expect "scroll_offset":(1368\.0|1367\.99[0-9]*),
+expect "scroll_offset":(1340\.0|1339\.99[0-9]*),
 wheel 6 lines
 state
-expect "scroll_offset":1452.0,
+expect "scroll_offset":1424.0,
 
 # Clicking beside the settings list closes it and gives the keys back to the mode; clicking
 # its search field gives the field the keys, as Tab does.
@@ -363,7 +363,7 @@ key 0
 scroll 5000
 scroll -672
 state
-expect "rows":\[\{"row":27,"source":23,
+expect "rows":\[\{"row":26,"source":22,
 expect "hunk":2,"hunks":3,"hunk_units":\["u1-0249"\],"hunk_badges":\["Unreviewed"\]
 key escape
 state
@@ -403,7 +403,7 @@ expect "applied_theme":"one-dark"
 shot 10-zed
 file src/engine.rs
 state
-expect "rows":\[\{"row":[0-9]+,"source":23,
+expect "rows":\[\{"row":[0-9]+,"source":22,
 expect "row_height":30.0
 file src/engine.rs
 
@@ -445,11 +445,11 @@ expect "selection":null
 # line's end, another line, the title bar, which opens the window menu, or the find field, and
 # a miss says nothing. The title's double click above copied "ledger".
 scroll -5000
-scroll 1110
+scroll 1080
 drag 507 175 589 175
 state
 expect "selected_text":"balances"
-expect "scroll_offset":1110\.0
+expect "scroll_offset":1080\.0
 click 594 175 right
 click 550 265 right
 hit 1593 143
@@ -457,7 +457,7 @@ expect "region":"diff-scrollbar"
 click 1593 143 right
 click 1593 900 right
 state
-expect "scroll_offset":1110\.0
+expect "scroll_offset":1080\.0
 click 300 18 right
 clipboard
 expect ^"ledger"$

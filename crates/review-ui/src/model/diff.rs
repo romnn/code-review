@@ -490,7 +490,7 @@ impl Model {
             .cloned();
         let (file, at) = match (shown.note().and_then(|note| note.fold), hunk) {
             (Some(Fold::Gap { file, at }), _) => (file, at),
-            (Some(Fold::Expand(_)), Some(hunk)) => {
+            (Some(Fold::Expand), Some(hunk)) => {
                 self.toggle_expanded(&hunk);
                 return;
             }

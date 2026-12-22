@@ -1768,16 +1768,17 @@ it, muted, so it never reads as code.
   do. A rule claims no unchanged lines: those between two rules or between one and the
   file's edge show nothing, not even a gap rule or a blank row, so a run of rules reads as a
   list, and those between a rule and a hunk whose code shows are that hunk's context and a
-  gap; `zA` (`[diff] approved = "folded"` or `"shown"`) shows approved hunks like any other,
+  gap, whose revealed lines show next to the hunk after it, as at the file's end next to the
+  one before; `zA` (`[diff] approved = "folded"` or `"shown"`) shows approved hunks like any other,
   and fully reviewed files then stay open too. Formatting-only hunks still show, on a neutral background without red and green,
   each line signed `≈`, labeled `reformatted only`, and once approved automatically they fold like approved hunks;
   an unproven whitespace change keeps red and green and reads
   `whitespace changed · not proven equivalent`. Units the engine's display hunk puts together
   (changes within three lines of each other) read as one diff: a header row stands only where
-  a block starts, after a gap's or a fold row's rule or at the file's top, above a unit alone
-  in its display hunk whose code shows and whose tag says what kind of change it is, never
-  between adjacent lines or the units of one display hunk, whatever their tags say, changed
-  since reviewed included; the lines carry the kind, `≈` for reformatting, and the diff's header
+  a block starts, after a gap's or a fold row's rule or at the file's top, whose rows, as laid
+  out, are all one unit's, alone in its display hunk, whose code shows and whose tag says what
+  kind of change it is, never between adjacent lines, above another unit's rows or between the
+  units of one display hunk, whatever their tags say, changed since reviewed included; the lines carry the kind, `≈` for reformatting, and the diff's header
   names the selected unit's; a change since review keeps an orange bar. Reformatting that
   shares its display hunk with code that shows for its own sake, still to review or opened by
   the reviewer, does not fold when approved, so a rewritten statement never hides its

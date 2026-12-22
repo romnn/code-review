@@ -130,12 +130,12 @@ state
 expect "hunk":1,"hunks"
 expect "hunk_badges":\["Auto"\]
 shot 03-auto-approved
-# Space on the reflow records an explicit reset, so it needs review; space then approves it
-# by hand and moves on to the next hunk that needs the reviewer.
+# Space on the reflow records an explicit reset, so it needs review and shows its code; space
+# then approves it by hand and moves on to the next hunk that needs the reviewer.
 key space
 state
 expect "hunk_badges":\["Unreviewed"\]
-expect "tag":"reformatted only"
+expect "kind":"Edited","hunk":1,
 key space
 state
 expect "hunk":2,"hunks"

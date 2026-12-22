@@ -262,9 +262,8 @@ const SCENARIOS: &[Scenario] = &[
             );
             shown.hides(
                 "src/generated/shipments.ts",
-                "L7–8 · generated · 1 line → 2 lines hidden",
+                &["L7–8 · generated · 1 line → 2 lines hidden"],
             );
-            shown.lacks("src/generated/shipments.ts", &["+ ", "- ", "~ "]);
         }],
     },
     Scenario {
@@ -272,8 +271,15 @@ const SCENARIOS: &[Scenario] = &[
         // The manifest's change shows; the lockfile is set apart, its versions hidden (#302).
         revisions: &[|shown| {
             shown.shows("Cargo.toml", &[r#"~ serde_json = "1.0.{133}[135]""#]);
-            shown.shows("Cargo.lock", &["L39 · lockfile · 1 changed line hidden"]);
-            shown.lacks("Cargo.lock", &["+ ", "- ", "~ "]);
+            shown.hides(
+                "Cargo.lock",
+                &[
+                    "L39 · lockfile · 1 changed line hidden",
+                    "L41 · lockfile · 1 changed line hidden",
+                    "L45 · lockfile · 1 changed line hidden",
+                    "L47 · lockfile · 1 changed line hidden",
+                ],
+            );
         }],
     },
     Scenario {
@@ -286,9 +292,8 @@ const SCENARIOS: &[Scenario] = &[
             );
             shown.hides(
                 "src/snapshots/render__invoice.snap",
-                "L14 · snapshot · 1 added line hidden",
+                &["L14 · snapshot · 1 added line hidden"],
             );
-            shown.lacks("src/snapshots/render__invoice.snap", &["+ ", "- ", "~ "]);
         }],
     },
     Scenario {
@@ -921,22 +926,21 @@ impl Shown {
         });
     }
 
-    /// Expects `path` to show its one change as the rule holding `label` alone: no other rule
-    /// and no unchanged line.
-    fn hides(&mut self, path: &str, label: &str) {
+    /// Expects `path` to show nothing but a rule for each of its changes, after the empty row
+    /// a single file's diff starts with: one row holding each of `labels`, in order.
+    fn hides(&mut self, path: &str, labels: &[&str]) {
         let failure = match self.files.get(path) {
             Some(rows)
-                if rows.iter().all(|row| row.kind != RowKind::Context)
-                    && rows
-                        .iter()
-                        .filter(|row| row.kind == RowKind::Fold)
-                        .map(|row| row.text.contains(label))
-                        .eq([true]) =>
+                if rows.first().is_some_and(|row| row.kind == RowKind::Spacer)
+                    && rows.len() == labels.len() + 1
+                    && rows.iter().skip(1).zip(labels).all(|(row, label)| {
+                        row.kind == RowKind::Fold && row.text.contains(label)
+                    }) =>
             {
                 return;
             }
             Some(rows) => formatdoc! {"
-                {path} shows more than its one rule saying {label:?}:
+                {path} shows more than a rule each saying {labels:?}:
                 {}", numbered(rows)},
             None => format!("{path} is not among the changed files"),
         };

@@ -242,7 +242,7 @@ impl DiffActivation {
                     return Self::Follow(links.into());
                 }
                 match header.fold {
-                    Some(Fold::Expand(_)) => Self::Expand,
+                    Some(Fold::Expand) => Self::Expand,
                     Some(Fold::Gap { .. }) | None => Self::Hunk,
                 }
             })

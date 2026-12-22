@@ -7,6 +7,9 @@
   `L14 · snapshot · 1 added line hidden · ⏎ shows the code`, without the unchanged lines around
   it, which read as the change before; Enter or a click shows its code in place and Enter hides
   it again. A run of them reads as a list, and the file view shows the file's lines around them.
+  A hunk's header no longer stands above another hunk's lines where a few unchanged lines join
+  the two, and lines revealed in a gap show next to the change after it whether or not its code
+  shows.
 - **The unified view numbers the new file only.** A removed line no longer shows its old number in
   the column that numbers the new lines, so the numbers in a hunk never repeat or run backwards;
   side by side still numbers each side in its own file.
