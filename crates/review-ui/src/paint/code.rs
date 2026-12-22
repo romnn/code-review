@@ -14,43 +14,136 @@ use crate::find::Match;
 use crate::look::Look;
 use crate::model::buffer::Marker;
 use crate::model::{Mode, Model};
-use crate::rows::{Cell, FullText, Row, RowKind};
+use crate::rows::{Badge, Cell, FullText, Row, RowKind};
 use crate::syntax::{SideSyntax, Span, Tone};
 use crate::text::{Column, Pane, Selection, TextPos};
 use crate::theme::Theme;
 
-/// Where a diff row is relative to the hunks, for its band and the bar along its left edge,
-/// alike in either view, so the code reads as one file.
+/// Where a diff row is relative to the hunks, for its band, the bar along its left edge and the
+/// mark beside the bar, alike in either view, so the code reads as one file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Frame {
-    /// Outside every hunk's rows: no band and no bar.
+    /// Outside every hunk's rows: no band, no bar and no mark.
     Outside,
-    /// In a hunk's rows: every hunk has a bar in its tone's color, the selected one's wider,
-    /// so whether code still needs the reviewer shows whatever its lines look like.
+    /// In a hunk's rows: every hunk has a bar in its tone's color, capped at its first and last
+    /// rows, the selected one's heavier, so whether code still needs the reviewer and what one
+    /// press of Space marks show whatever its lines look like.
     Hunk {
-        /// What the hunk asks of the reviewer.
-        tone: HunkTone,
+        /// The hunk's review state, the marks still saving included.
+        badge: Option<Badge>,
         /// Whether it is the selected hunk.
         selected: bool,
+        /// Where the row is in the hunk's rows.
+        cap: Cap,
     },
-    /// In a data view's rows, which ask nothing of the reviewer: only the selected entry has a
-    /// bar, in a neutral color, and no row has a band.
+    /// In a data view's rows, which ask nothing of the reviewer and have no band: only the
+    /// selected entry has a bar, a plain one in a neutral color, uncapped, since an entry is no
+    /// extent of Space's, which approves every change the view shows.
     Entry {
         /// Whether the row is in the selected entry.
         selected: bool,
     },
 }
 
-impl Frame {
-    /// The bar along the row's left edge, in the hunk's tone's color, one color for a tone
-    /// whether the hunk is selected or not, its width saying which; none outside the hunks.
+/// Where a row is in the rows a hunk's bar runs along: the bar is capped at their first and
+/// last rows, so where one hunk ends and the next starts shows when both bars have one color.
+///
+/// The rows are all of a hunk's screen rows, never only those a viewport shows, so a bar cut
+/// by the viewport's edge runs on there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cap {
+    /// The only row: the bar is capped at both ends, a shape of its own.
+    Only,
+    /// The first of several: the bar starts here.
+    First,
+    /// Between the first and the last, or along a data view's entry: the bar runs through.
+    Inner,
+    /// The last of several: the bar ends here.
+    Last,
+}
+
+impl Cap {
+    /// Where screen row `index` is in `rows`, which hold it.
+    fn of(rows: &Range<usize>, index: usize) -> Self {
+        match (index == rows.start, index + 1 == rows.end) {
+            (true, true) => Self::Only,
+            (true, false) => Self::First,
+            (false, false) => Self::Inner,
+            (false, true) => Self::Last,
+        }
+    }
+}
+
+/// The bar along a row's left edge, as a front end draws it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Bar {
+    /// Its hunk's tone's color, one color for a tone whether the hunk is selected or not, or
+    /// the selected entry's neutral one.
+    pub color: Hsla,
+    /// Where the row is in the bar's rows.
+    pub cap: Cap,
+    /// Whether it is the selected hunk's or entry's: a heavier stroke than the others', so the
+    /// selection stands out from a neighbour of the same color.
+    pub heavy: bool,
+}
+
+impl Bar {
+    /// How much of its room the bar takes across: all of it when heavy, and a sliver
+    /// otherwise.
     #[must_use]
-    pub fn bar(self, palette: &Palette) -> Option<Hsla> {
+    pub fn share(self) -> f32 {
+        if self.heavy { 1.0 } else { THIN_BAR_SHARE }
+    }
+}
+
+/// The share of its room the bar of a hunk that is not selected takes.
+const THIN_BAR_SHARE: f32 = 0.67;
+
+impl Frame {
+    /// The bar along the row's left edge; none outside the hunks and the selected entry.
+    #[must_use]
+    pub fn bar(self, palette: &Palette) -> Option<Bar> {
         match self {
             Self::Outside | Self::Entry { selected: false } => None,
-            Self::Hunk { tone, .. } => Some(palette.hunk_solid(tone)),
-            Self::Entry { selected: true } => Some(palette.dim),
+            Self::Hunk {
+                badge,
+                selected,
+                cap,
+            } => Some(Bar {
+                color: palette.hunk_solid(HunkTone::of(badge.as_slice())),
+                cap,
+                heavy: selected,
+            }),
+            Self::Entry { selected: true } => Some(Bar {
+                color: palette.dim,
+                cap: Cap::Inner,
+                heavy: true,
+            }),
         }
+    }
+
+    /// The mark beside the bar: `A` on each row of a hunk approved automatically, so what the
+    /// reviewer did not approve themselves shows on its rows, apart from the `≈` of
+    /// formatting-only lines, which the proof gives whether or not they are approved.
+    #[must_use]
+    pub fn mark(self, palette: &Palette) -> Option<Piece> {
+        matches!(
+            self,
+            Self::Hunk {
+                badge: Some(Badge::Auto),
+                ..
+            }
+        )
+        .then(|| Piece::new("A", palette.badge(Badge::Auto)))
+    }
+
+    /// Whether the row's hunk is approved, the marks still saving included.
+    #[must_use]
+    pub fn approved(self) -> bool {
+        matches!(
+            self,
+            Self::Hunk { badge, .. } if HunkTone::of(badge.as_slice()) == HunkTone::Approved
+        )
     }
 
     /// The band behind a hunk's rows; a changed line's own background covers it.
@@ -61,17 +154,13 @@ impl Frame {
     /// hunks.
     #[must_use]
     pub fn band(self, palette: &Palette) -> Option<Hsla> {
-        match self {
-            Self::Hunk {
-                tone: HunkTone::Approved,
-                selected,
-            } => Some(if selected {
+        self.approved().then(|| {
+            if self.selected() {
                 palette.selected_band
             } else {
                 palette.band
-            }),
-            _ => None,
-        }
+            }
+        })
     }
 
     /// Whether the row is in the selected hunk.
@@ -82,22 +171,17 @@ impl Frame {
             Self::Hunk { selected: true, .. } | Self::Entry { selected: true }
         )
     }
-
-    /// How much of the frame's width the bar takes: all of it in the selected hunk, and a
-    /// sliver in the others, so the selected hunk shows at a glance.
-    #[must_use]
-    pub fn bar_share(self) -> f32 {
-        if self.selected() { 1.0 } else { THIN_BAR_SHARE }
-    }
 }
 
-/// The share of the frame's width the bar of a hunk that is not selected takes.
-const THIN_BAR_SHARE: f32 = 0.67;
-
-/// Where diff row `index` is relative to the hunks: in the selected one only while the diff
-/// has the keys.
+/// Where diff row `row`, screen row `index`, is relative to the hunks: in the selected one
+/// only while the diff has the keys.
+///
+/// A row is in the hunk it carries itself (`Row::hunk`), so unchanged context between a hunk's
+/// header and its code, which carries the hunk's unit but is none of the hunk, has no bar. The
+/// hunk's rows are its code's ([`Model::hunk_rows`]), so a header standing apart from them is
+/// capped on its own.
 #[must_use]
-pub fn frame(model: &Model, index: usize) -> Frame {
+pub fn frame(model: &Model, index: usize, row: &Row) -> Frame {
     // A data view's rows belong to no hunk.
     if model.shows_data() {
         let selected = model.mode == Mode::Diff
@@ -106,13 +190,19 @@ pub fn frame(model: &Model, index: usize) -> Frame {
                 .is_some_and(|rows| rows.contains(&index));
         return Frame::Entry { selected };
     }
+    let Some(hunk) = row.hunk else {
+        return Frame::Outside;
+    };
     let selected = (model.mode == Mode::Diff).then(|| model.hunk()).flatten();
-    match hunk_at(model, index) {
-        Some(hunk) => Frame::Hunk {
-            tone: hunk_tone(model, hunk),
-            selected: Some(hunk) == selected,
-        },
-        None => Frame::Outside,
+    let cap = model
+        .hunk_rows
+        .get(hunk)
+        .filter(|rows| rows.contains(&index))
+        .map_or(Cap::Only, |rows| Cap::of(rows, index));
+    Frame::Hunk {
+        badge: model.hunk_badge(hunk),
+        selected: Some(hunk) == selected,
+        cap,
     }
 }
 
@@ -120,18 +210,6 @@ pub fn frame(model: &Model, index: usize) -> Frame {
 #[must_use]
 pub fn hunk_tone(model: &Model, hunk: usize) -> HunkTone {
     HunkTone::of(model.hunk_badge(hunk).as_slice())
-}
-
-/// The hunk that diff row `index` belongs to for its band and bar: from the hunk's first row
-/// through its last, its changed lines and, while it is folded, its header.
-fn hunk_at(model: &Model, index: usize) -> Option<usize> {
-    // Hunks are in row order, so the one that may hold the row is the last starting at or
-    // before it.
-    let hunk = model
-        .hunk_rows
-        .partition_point(|rows| rows.start <= index)
-        .checked_sub(1)?;
-    model.hunk_rows.get(hunk)?.contains(&index).then_some(hunk)
 }
 
 /// A hunk marked on the diff's scrollbar track, its rows as shares of the diff's from the top.
@@ -173,8 +251,6 @@ pub fn ruler(model: &Model, palette: &Palette) -> Vec<RulerMark> {
 /// Where a line of code is drawn: its screen row, its file section and its column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct At<'a> {
-    /// The screen row, counting wrapped pieces.
-    pub row: usize,
     /// The resolved line and its visible byte ranges.
     pub line: &'a Row<'a>,
     /// The column: the whole width, or a half of a side-by-side row.
@@ -353,18 +429,17 @@ struct CellInk {
     bar: Option<Hsla>,
 }
 
-/// Line of code `cell` as the diff draws it at `at`: the piece of it the screen row shows,
-/// with the line number and sign on its first piece only and a dim `↪` on each piece after.
+/// Line of code `cell` as the diff draws it at `at`, in its row's `frame`: the piece of it the
+/// screen row shows, with the line number and sign on its first piece only and a dim `↪` on
+/// each piece after.
 #[must_use]
-pub fn code_cell(model: &Model, palette: &Palette, at: At, cell: &Cell) -> CodeCell {
+pub fn code_cell(model: &Model, palette: &Palette, at: At, frame: Frame, cell: &Cell) -> CodeCell {
     let piece = &at.line.piece;
     let line = piece.row;
     let side = usize::from(at.column == Column::Right);
     let shown = piece.shown.get(side).cloned().flatten();
     let first = shown.as_ref().is_some_and(|bytes| bytes.start == 0);
-    let frame = frame(model, at.row);
-    let approved =
-        hunk_at(model, at.row).is_some_and(|hunk| hunk_tone(model, hunk) == HunkTone::Approved);
+    let approved = frame.approved();
     let faded = approved && matches!(cell.kind, RowKind::Removed | RowKind::NestedOld);
     let mut ink = ink_at(model, palette, at.column, cell, frame, approved);
     let from = ink.background.unwrap_or(palette.background);

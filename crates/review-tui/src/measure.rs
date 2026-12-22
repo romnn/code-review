@@ -14,8 +14,8 @@ use review_ui::paint::{header, settings};
 use review_ui::panes;
 use review_ui::text::Pane;
 
-/// The bar along a row's left edge, in cells.
-pub const FRAME: u16 = 1;
+/// The bar along a row's left edge and the mark beside it, in cells.
+pub const FRAME: u16 = 2;
 
 /// A code row's line-number gutter, in cells: four digits and the room after them.
 pub const GUTTER: u16 = 5;
@@ -558,8 +558,8 @@ mod tests {
                 .half_cells
         };
         assert!(half_cells(127) >= min);
-        assert!(half_cells(96) >= min);
-        assert!(half_cells(95) < min);
-        assert_eq!(halves(127), (62, 63));
+        assert!(half_cells(97) >= min);
+        assert!(half_cells(96) < min);
+        assert_eq!(halves(128), (62, 63));
     }
 }

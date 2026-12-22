@@ -276,8 +276,9 @@ pub struct Note {
     /// For a unit header, the named scopes around the unit, such as `impl Ledger › fn apply`.
     pub scope: Option<String>,
     /// For a unit header, a short label of what kind of change it is, such as
-    /// "reformatted only", "reformatted only · auto-approved", "whitespace changed · not
-    /// proven equivalent" or "changed since revision 1".
+    /// "reformatted only", "whitespace changed · not proven equivalent" or "changed since
+    /// revision 1"; never its review state, which the frame's badge says when it is drawn
+    /// ([`Note::header_tag`]).
     pub tag: Option<String>,
     /// For a hunk's header, whether the hunk is folded, which its row then is, of
     /// [`RowKind::Fold`].
@@ -285,6 +286,10 @@ pub struct Note {
     /// For a rule standing for a unit's lines, the cells the first line it hides is indented
     /// by, tabs expanded as the code shows them.
     pub indent: usize,
+    /// For a folded unit's rule, where the lines it hides are, such as `L27–29`, its text then
+    /// saying what they are, such as `1 line → 3 lines`; `None` for a unit without lines, whose
+    /// text says what it changes.
+    pub lines: Option<String>,
 }
 
 impl Note {
@@ -300,6 +305,7 @@ impl Note {
             tag: None,
             folded: false,
             indent: 0,
+            lines: None,
         }
     }
 
@@ -324,14 +330,59 @@ impl Note {
     }
 
     /// What a gap's or a fold row's rule says: a gap's count and the scopes of the hunk after
-    /// it, or what a unit's rule hides, and what Enter does on it.
+    /// it, or what a unit's rule hides, a folded unit's review state `badge` among it, and
+    /// what Enter does on it.
     #[must_use]
-    pub fn rule_label(&self) -> String {
-        match (self.kind, &self.scope, self.hint()) {
-            (RowKind::Gap, Some(scope), _) => format!("{} · {scope}", self.text),
-            (RowKind::Fold, _, Some(hint)) => format!("{} · {hint}", self.text),
+    pub fn rule_label(&self, badge: Option<Badge>) -> String {
+        let label = match (self.kind, &self.scope) {
+            (RowKind::Gap, Some(scope)) => format!("{} · {scope}", self.text),
+            (RowKind::Fold, _) if self.folded => self.folded_label(badge),
             _ => self.text.clone(),
+        };
+        match (self.kind, self.hint()) {
+            (RowKind::Fold, Some(hint)) => format!("{label} · {hint}"),
+            _ => label,
         }
+    }
+
+    /// A folded unit's rule at review state `badge`: where its lines are, what they are, its
+    /// kind and its state, and the scopes around it, such as `L27–29 · 1 line → 3 lines
+    /// reformatted only · auto-approved · impl Ledger › fn apply`; a unit without lines says
+    /// what it changes, then its kind and state.
+    ///
+    /// Its lines lead, since they tell folds in one scope apart and a narrow pane cuts the end.
+    fn folded_label(&self, badge: Option<Badge>) -> String {
+        let words = [self.tag.as_deref(), badge.map(Badge::state)]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let text = &self.text;
+        let Some(lines) = &self.lines else {
+            return if words.is_empty() {
+                text.clone()
+            } else {
+                format!("{text} · {words}")
+            };
+        };
+        let what = if words.is_empty() {
+            text.clone()
+        } else {
+            format!("{text} {words}")
+        };
+        match &self.scope {
+            Some(scope) => format!("{lines} · {what} · {scope}"),
+            None => format!("{lines} · {what}"),
+        }
+    }
+
+    /// A unit header's tag, with `auto-approved` after it when `badge` says the unit was
+    /// approved automatically, such as `reformatted only · auto-approved`.
+    #[must_use]
+    pub fn header_tag(&self, badge: Option<Badge>) -> Option<String> {
+        let auto = (badge == Some(Badge::Auto)).then(|| Badge::Auto.state());
+        let words: Vec<&str> = [self.tag.as_deref(), auto].into_iter().flatten().collect();
+        (!words.is_empty()).then(|| words.join(" · "))
     }
 
     /// The most cells the note's row draws in from where code starts: a rule's label after at
@@ -339,18 +390,21 @@ impl Note {
     /// scope and hint, each with at most three cells before it.
     ///
     /// Outer scopes count for nothing in a header, since they are cut first when room runs
-    /// out; whatever else a row says, the code pans far enough for its end to show.
+    /// out; whatever else a row says, the code pans far enough for its end to show. The state
+    /// word is drawn from the review state as it is now, which can change before the rows are
+    /// laid out again, so a fold counts its longest, `auto-approved`.
     #[must_use]
     pub fn width(&self) -> usize {
         if matches!(self.kind, RowKind::Gap | RowKind::Fold) {
-            return display_width(&self.rule_label()) + 6;
+            return display_width(&self.rule_label(Some(Badge::Auto))) + 6;
         }
         let extra = |text: Option<&str>| text.map_or(0, |text| display_width(text) + 3);
         let inner = self
             .scope
             .as_deref()
             .map(|scope| scope.rsplit(" › ").next().unwrap_or(scope));
-        display_width(&self.text) + extra(self.tag.as_deref()) + extra(inner) + extra(self.hint())
+        let tag = self.header_tag(self.badge);
+        display_width(&self.text) + extra(tag.as_deref()) + extra(inner) + extra(self.hint())
     }
 }
 
@@ -453,6 +507,18 @@ impl Badge {
                 Verdict::Flagged => Self::Flagged,
             },
             Standing::Changed => Self::Changed,
+        }
+    }
+
+    /// What a folded unit's rule says of the state, such as `to review` or `auto-approved`.
+    #[must_use]
+    pub fn state(self) -> &'static str {
+        match self {
+            Self::Unreviewed | Self::Changed => "to review",
+            Self::Seen => "seen",
+            Self::Accepted => "accepted",
+            Self::Auto => "auto-approved",
+            Self::Flagged => "flagged",
         }
     }
 
@@ -1672,12 +1738,13 @@ fn hunk_header(layout: &mut Layout, file: usize, hunk: usize) {
 /// The row of folded unit `unit`, whose hunk's header says `header`: a rule like a gap's at the
 /// indentation of the first line it hides, naming how many lines it hides, what they are and
 /// where they are, the scopes around them and their lines, so it claims nothing about the code
-/// after it, as a header would.
+/// after it, as a header would. Its review state is the frame's, which [`Note::rule_label`]
+/// puts among them when it is drawn.
 ///
 /// Its lines are all the unit replaces, such as `40 lines → 1 line`, or the new ones it adds
 /// or the removed ones of a unit that only removes, named as [`rule_lines`] does; a unit without
 /// lines, such as a rename, says what it changes.
-fn fold_note(view: &Source<'_>, unit: UnitId, header: &Note, folds: &Folds) -> Note {
+fn fold_note(view: &Source<'_>, unit: UnitId, header: &Note) -> Note {
     let chunk = view.unit(unit).ok().and_then(|record| record.chunk());
     let (what, indent) = match chunk {
         Some(chunk) if chunk.added.is_empty() => (
@@ -1697,39 +1764,12 @@ fn fold_note(view: &Source<'_>, unit: UnitId, header: &Note, folds: &Folds) -> N
         ),
         None => (header.text.clone(), 0),
     };
-    let state = folds
-        .standing(view, unit)
-        .map(|standing| match Badge::of(standing) {
-            Badge::Unreviewed | Badge::Changed => "to review",
-            Badge::Seen => "seen",
-            Badge::Accepted => "accepted",
-            Badge::Auto => "auto-approved",
-            Badge::Flagged => "flagged",
-        });
-    // The tag of reformatting approved automatically says so already.
-    let state = state.filter(|state| !header.tag.as_deref().is_some_and(|tag| tag.contains(state)));
-    let kind = [header.tag.as_deref(), state]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" · ");
-    let text = match chunk {
-        _ if kind.is_empty() => what,
-        Some(_) => format!("{what} {kind}"),
-        None => format!("{what} · {kind}"),
-    };
-    // A unit without lines says what it changes, which names it already.
-    // Its lines lead, since they tell folds in one scope apart and a narrow pane cuts the end.
-    let text = match (chunk, &header.scope) {
-        (None, _) => text,
-        (Some(chunk), Some(scope)) => format!("{} · {text} · {scope}", rule_lines(chunk)),
-        (Some(chunk), None) => format!("{} · {text}", rule_lines(chunk)),
-    };
     Note {
         kind: RowKind::Fold,
-        text,
+        text: what,
         indent,
         folded: true,
+        lines: chunk.map(rule_lines),
         ..header.clone()
     }
 }
@@ -1868,14 +1908,8 @@ fn note_lines(text: &str) -> Vec<&str> {
 /// The label of a proven formatting-only unit.
 const REFORMATTED: &str = "reformatted only";
 
-/// The label of a proven formatting-only unit that no mark decides, approved automatically.
-const AUTO_APPROVED: &str = "reformatted only · auto-approved";
-
 /// The label of a unit proven formatting but for where its comments' lines break.
 const REWRAPPED: &str = "comments rewrapped";
-
-/// The label of a rewrap of comments that no mark decides, approved automatically.
-const REWRAPPED_AUTO: &str = "comments rewrapped · auto-approved";
 
 /// Pushes the rows of display hunk `index`, `hunk`: the fold row of a folded unit, or else the
 /// unit's body, or the one change of it the hunk is, and after the unit's last rows its notes.
@@ -1893,7 +1927,7 @@ fn hunk_rows(
     layout.unit_rows.entry(unit).or_insert(layout.rows.len());
     if extras.shows.is_folded(unit) {
         if let Some(header) = layout.hunk_notes.get(index) {
-            let note = fold_note(view, unit, header, folds);
+            let note = fold_note(view, unit, header);
             layout.rows.push(note_row(file, unit, Some(index), note));
         }
         return;
@@ -1999,17 +2033,13 @@ fn header_tag(view: &Source<'_>, unit: UnitId, folds: &Folds) -> Option<String> 
         });
     }
     match view.collapse(unit) {
-        Ok(Some(Collapse::FormattingOnly)) => {
-            let auto = standing == Some(Standing::AutoApproved);
-            return Some(if auto { AUTO_APPROVED } else { REFORMATTED }.to_owned());
-        }
+        Ok(Some(Collapse::FormattingOnly)) => return Some(REFORMATTED.to_owned()),
         Ok(Some(Collapse::Noise(category))) => return Some(category.name().to_owned()),
         _ => {}
     }
     let record = view.unit(unit).ok()?;
     if record.proof == Proof::Rewrap {
-        let auto = standing == Some(Standing::AutoApproved);
-        return Some(if auto { REWRAPPED_AUTO } else { REWRAPPED }.to_owned());
+        return Some(REWRAPPED.to_owned());
     }
     let chunk = record.chunk()?;
     (chunk.whitespace_only && !record.formatting_only())
@@ -3294,14 +3324,18 @@ mod tests {
                         .as_deref()
                         .is_some_and(|tag| tag.starts_with(REFORMATTED))
                 })
-                .map(|note| note.text.clone())
+                .map(|note| note.rule_label(note.badge))
         };
         let folds = Folds::default();
         let (_dir, automatic) = demo_layout_under(&folds, AUTO_APPROVE);
         let header = hunk_of(&automatic);
         assert!(header.folded, "approved automatically, it folds");
         assert_eq!(header.badge, Some(Badge::Auto));
-        assert_eq!(header.tag.as_deref(), Some(AUTO_APPROVED));
+        assert_eq!(header.tag.as_deref(), Some(REFORMATTED));
+        assert_eq!(
+            header.header_tag(header.badge).as_deref(),
+            Some("reformatted only · auto-approved")
+        );
         // Folded, it is a rule standing for its lines, not a header over what follows.
         assert_eq!(
             row_of(&automatic, RowKind::Fold).as_deref(),
@@ -3750,7 +3784,7 @@ mod tests {
             .iter()
             .filter_map(Row::note)
             .filter(|note| note.kind == RowKind::Fold)
-            .map(Note::rule_label)
+            .map(|note| note.rule_label(note.badge))
             .collect()
     }
 
@@ -4831,7 +4865,7 @@ mod tests {
             .unwrap();
         let fold = rows[at].note().unwrap();
         assert_eq!(
-            fold.text,
+            fold.rule_label(fold.badge),
             "L13–16 · 1 line → 4 lines reformatted only · auto-approved"
         );
         assert_eq!(fold.indent, 4);
@@ -4869,8 +4903,9 @@ mod tests {
         let folds: Vec<String> = layout
             .all_rows()
             .iter()
-            .filter(|row| row.kind() == RowKind::Fold)
-            .filter_map(|row| Some(row.note()?.text.clone()))
+            .filter_map(Row::note)
+            .filter(|note| note.kind == RowKind::Fold)
+            .map(|note| note.rule_label(note.badge))
             .collect();
         assert_eq!(folds, ["L1 · 40 lines → 1 line to review"]);
     }
@@ -4903,7 +4938,7 @@ mod tests {
                 .all_rows()
                 .iter()
                 .filter(|row| row.unit == auto && row.kind() == RowKind::Fold)
-                .find_map(|row| Some(row.note()?.text.clone()))
+                .find_map(|row| row.note().map(|note| note.rule_label(note.badge)))
                 .unwrap()
         };
         assert!(fold_of(HashMap::new()).contains("reformatted only · auto-approved"));

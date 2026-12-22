@@ -25,7 +25,7 @@ use review_ui::text::{Column, Pane, SelectedText, TextPos, Value};
 
 use crate::color::to_gpui;
 
-use super::measure::{DIVIDER, FRAME};
+use super::measure::{self, DIVIDER};
 use super::{ReviewApp, scroll};
 
 /// The text the last frame painted as selected, where a right click copies, each piece of it
@@ -72,8 +72,9 @@ impl ReviewApp {
             return Column::Whole;
         }
         let viewport = self.lists.handles.diff.viewport_bounds();
+        let frame = measure::frame(self.sizes().code_cell());
         let middle =
-            viewport.left() + px(FRAME) + (viewport.size.width - px(FRAME + DIVIDER)) / 2.0;
+            viewport.left() + px(frame) + (viewport.size.width - px(frame + DIVIDER)) / 2.0;
         if x < middle {
             Column::Left
         } else {

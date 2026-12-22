@@ -272,7 +272,8 @@ fn live(model: &Model) -> Value {
 }
 
 /// The diff's screen rows in `range`: the row each shows a piece of, where it comes from, what
-/// it is, where it is and its text: a line's piece, or a note's own text.
+/// it is, where it is and its text: a line's piece, a folded unit's rule in the state its frame
+/// shows, or any other note's own text.
 fn diff_rows(model: &Model, screen: &dyn Screen, range: Range<usize>) -> Vec<Value> {
     range
         .filter_map(|index| {
@@ -294,9 +295,12 @@ fn diff_rows(model: &Model, screen: &dyn Screen, range: Range<usize>) -> Vec<Val
             // A note's own text, the same in every front end, rather than what each draws of
             // it.
             let text = match &row.body {
-                Body::Pair(_) => "",
-                Body::Code(_) => shown(Column::Whole).unwrap_or_default(),
-                Body::Note(note) => &note.text,
+                Body::Pair(_) => String::new(),
+                Body::Code(_) => shown(Column::Whole).unwrap_or_default().to_owned(),
+                Body::Note(note) if note.folded => {
+                    note.rule_label(row.hunk.and_then(|hunk| model.hunk_badge(hunk)))
+                }
+                Body::Note(note) => note.text.clone(),
             };
             Some(json!({
                 "row": index,

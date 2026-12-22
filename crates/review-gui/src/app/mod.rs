@@ -298,7 +298,7 @@ impl ReviewApp {
         // The first frame shows the review opening, across the window without the sidebar.
         let diff_width = f32::from(window.viewport_size().width);
         let lists_code_size = settings.code_size;
-        let geometry = measure::measure(&lists.handles, lists_code_size, diff_width);
+        let geometry = measure::measure(&lists.handles, lists_code_size, fonts.advance, diff_width);
         let model = Model::new(settings, measure::scale(fonts.advance), geometry);
         let mut app = Self {
             keys: keys::Keys::new(&model.settings.keymap, cx),

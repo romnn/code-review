@@ -38,7 +38,7 @@ expect "comparison":null
 file web/images/chart.png
 state
 expect "comparison":\{"base":\{"detail":"PNG · 96 × 64","note":null,"size":
-expect "status":"672 of 6144 pixels changed \(10.9%\) · o tints them( · [0-9]+ auto-approved)?"
+expect "status":"672 of 6144 pixels changed \(10.9%\) · o tints them( · [0-9]+ auto-approved \(A\))?"
 action ToggleChangedPixels
 state
 expect "tinted":true
@@ -61,7 +61,7 @@ expect "text":"The data is the same\. See the text diff for source changes\."
 expect "text":"Shown only in the text view"
 action ToggleApprove
 state
-expect "status":"Nothing here shows whole in the data view: 1 hunk shows only in the text view; Enter on one shows its text\.( [0-9]+ auto-approved)?"
+expect "status":"Nothing here shows whole in the data view: 1 hunk shows only in the text view; Enter on one shows its text\.( [0-9]+ auto-approved \(A\))?"
 action ToggleData
 state
 expect "data":null
@@ -85,12 +85,12 @@ expect "data":null
 file deploy/chart/templates/deployment.yaml
 action ToggleData
 state
-expect "status":"A template has no data view: its text is YAML only once it is rendered\.( [0-9]+ auto-approved)?"
+expect "status":"A template has no data view: its text is YAML only once it is rendered\.( [0-9]+ auto-approved \(A\))?"
 expect "data":null
 file src/engine.rs
 action ToggleData
 state
-expect "status":"Only a JSON, TOML or YAML file has a data view\.( [0-9]+ auto-approved)?"
+expect "status":"Only a JSON, TOML or YAML file has a data view\.( [0-9]+ auto-approved \(A\))?"
 
 # Moving through the files previews each one's diff.
 file src/engine.rs
@@ -109,7 +109,7 @@ expect "scope":"impl Ledger › fn apply_batch"
 # The brace reflow at lines 27–29 is proven formatting-only beside the file's real changes, so
 # it is approved automatically, without a mark, and folds like an approved hunk, into a fold row
 # that names the lines it hides.
-expect "kind":"Fold","hunk":1,"y":[0-9.]+,"text":"L27–29 · 1 line → 3 lines reformatted only · auto-approved · impl Ledger › fn ap[^"]*","tag":"reformatted only · auto-approved"
+expect "kind":"Fold","hunk":1,"y":[0-9.]+,"text":"L27–29 · 1 line → 3 lines reformatted only · auto-approved · impl Ledger › fn ap[^"]*","tag":"reformatted only"
 expect "sync":"rev 1 · [0-9a-f]{7} · synced just now"
 expect "files_header":"#128 feature/reconcile"
 shot 02-engine

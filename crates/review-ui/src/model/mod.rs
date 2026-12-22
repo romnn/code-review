@@ -1960,14 +1960,20 @@ fn is_regular(side: &review_core::analysis::EntrySide) -> bool {
 }
 
 /// The screen rows of each display hunk: those of the rows that carry its index, which are
-/// contiguous.
+/// contiguous but for a header that stands at a block's start above unchanged lines before its
+/// code, which they are after.
+///
+/// What a hunk shows is its code, so these rows are the ones the keys show, Space looks for on
+/// screen and the reading line follows; such a header is the hunk's alone, its bar a short one.
 fn hunk_rows(layout: &Layout) -> Vec<Range<usize>> {
     let mut ranges: Vec<Range<usize>> = vec![0..0; layout.hunks.len()];
     for (rows, row) in layout.stored() {
         let hunk = row.hunk;
         if let Some(range) = hunk.and_then(|hunk| ranges.get_mut(hunk)) {
-            if range.start == range.end {
-                *range = layout.screen_rows(rows.start);
+            let screen = layout.screen_rows(rows.start);
+            // The hunk's rows start anew after rows not its own, past its header.
+            if range.start == range.end || range.end < screen.start {
+                *range = screen;
             } else {
                 range.end = layout.first_on_screen(rows.end);
             }

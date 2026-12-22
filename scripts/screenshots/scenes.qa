@@ -92,7 +92,7 @@ key +
 tui scroll 3
 state
 expect "screen":"Full"
-expect "tag":"reformatted only · auto-approved"
+expect "hunk_badges":\[[^]]*"Auto"
 shot reformatted
 
 # Code moved with edits from another file, which Enter follows.

@@ -30,7 +30,7 @@ const NUMBER_ROOM: f32 = 1.25;
 pub const PANEL_LINE_HEIGHT: f32 = 1.75;
 
 /// The room for the bar along a hunk's rows at the row's left edge, in logical pixels.
-pub const FRAME: f32 = 15.0;
+pub const BAR: f32 = 15.0;
 
 /// A code row's line-number gutter, in cells: four digits and the room after them.
 const GUTTER_CELLS: f32 = 5.0;
@@ -45,6 +45,17 @@ const ANNOTATION_SPACING: f32 = GRID * 10.0;
 
 /// The line between the halves of the side-by-side diff.
 pub const DIVIDER: f32 = 1.0;
+
+/// Where the mark of a row approved automatically starts in the row's frame: past the bar's
+/// room and a grid step of air, so the mark never touches the selected hunk's bar.
+pub const MARK: f32 = BAR + GRID;
+
+/// A row's frame, for code cells `cell` pixels wide: the bar's room, then a code cell for the
+/// mark from [`MARK`].
+#[must_use]
+pub fn frame(cell: f32) -> f32 {
+    MARK + cell.round()
+}
 
 /// A code row's line-number gutter, for code cells `cell` pixels wide.
 #[must_use]
@@ -255,7 +266,7 @@ pub fn scale(advance: f32) -> Scale {
             row_height: sizes.row_height(),
             code_cell,
             text_cell: sizes.ui_cell(),
-            frame: FRAME,
+            frame: frame(code_cell),
             divider: DIVIDER,
             gutter: gutter(code_cell),
             sign: sign(code_cell),
@@ -277,15 +288,15 @@ pub fn scale(advance: f32) -> Scale {
     })
 }
 
-/// The lists `handles` as gpui last laid them out, at code `laid_out` pixels tall, with the
-/// diff pane `diff_width` pixels wide.
-pub fn measure(handles: &Handles, laid_out: f32, diff_width: f32) -> Geometry {
+/// The lists `handles` as gpui last laid them out, at code `laid_out` pixels tall in a font
+/// whose cells are `advance` of its size wide, with the diff pane `diff_width` pixels wide.
+pub fn measure(handles: &Handles, laid_out: f32, advance: f32, diff_width: f32) -> Geometry {
     let diff_list = f32::from(handles.diff.viewport_bounds().size.width);
     Geometry {
         laid_out,
         diff_width: (diff_width - f32::from(Scrollbar::width())).max(0.0),
         diff_list,
-        diff_half: (diff_list - FRAME - DIVIDER) / 2.0,
+        diff_half: (diff_list - frame(laid_out * advance) - DIVIDER) / 2.0,
         drawn_code: frame::CodeWidths::default(),
         buffer_list: f32::from(handles.buffer.viewport_bounds().size.width),
         heights: Heights {

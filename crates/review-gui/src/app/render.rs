@@ -26,7 +26,7 @@ use review_ui::model::buffer::Marker;
 use review_ui::model::{Mode, Overlay, Phase, Updated};
 use review_ui::paint::annotation::{self, Annotation, HunkHeader, NotePan, Scope};
 use review_ui::paint::bars::{self, BarRoom, StatusRoom};
-use review_ui::paint::code::{self, At, BufferLines, Frame};
+use review_ui::paint::code::{self, At, BufferLines, Cap, Frame};
 use review_ui::paint::display::display_width;
 use review_ui::paint::files::{self, ProgressLine};
 use review_ui::paint::header::{self, METER_BAR_CELLS, Meter, StateCard};
@@ -34,7 +34,7 @@ use review_ui::paint::{self, Bar, Palette, Piece, Room};
 use review_ui::rows::{Body, Cell, Note, Row};
 use review_ui::text::{Column, Pane, SelectedText};
 
-use super::measure::FRAME;
+use super::measure::BAR;
 use super::{LaidOut, ReviewApp, ink, measure, scroll};
 use crate::color::to_gpui;
 
@@ -262,6 +262,58 @@ impl ReviewApp {
         self.gutter_width() + super::measure::sign(self.sizes().code_cell())
     }
 
+    /// The frame at a row's left edge, `behind` the row's opaque background: the bar along a
+    /// hunk's rows, across the bar's room in the selected hunk and a sliver of it in the others,
+    /// short of the row's edge at the hunk's first and last rows, and the mark beside it.
+    pub(super) fn frame_bar(
+        &self,
+        frame: Frame,
+        behind: review_ui::color::Hsla,
+        colors: &Palette,
+    ) -> Div {
+        let sizes = self.sizes();
+        let inset = (sizes.row_height() * CAP_INSET).round();
+        let bar = frame.bar(colors).map(|bar| {
+            let (top, bottom) = match bar.cap {
+                Cap::Only => (inset, inset),
+                Cap::First => (inset, 0.0),
+                Cap::Inner => (0.0, 0.0),
+                Cap::Last => (0.0, inset),
+            };
+            div()
+                .absolute()
+                .left_0()
+                .top(px(top))
+                .bottom(px(bottom))
+                .w(px((BAR * bar.share()).round()))
+                .bg(to_gpui(bar.color))
+        });
+        let mark = frame.mark(colors).map(|mark| {
+            div()
+                .absolute()
+                .left(px(measure::MARK))
+                .top_0()
+                .bottom_0()
+                .right_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(sizes.code_size))
+                .text_color(to_gpui(colors.readable(
+                    paint::composite(behind.to_rgb(), mark.color).into(),
+                    behind,
+                )))
+                .child(mark.text)
+        });
+        div()
+            .w(px(measure::frame(sizes.code_cell())))
+            .h_full()
+            .flex_none()
+            .relative()
+            .children(bar)
+            .children(mark)
+    }
+
     /// The rows of the diff list, built on demand by the virtualized list.
     fn render_rows(&mut self, range: Range<usize>) -> Vec<AnyElement> {
         let colors = self.palette();
@@ -269,7 +321,7 @@ impl ReviewApp {
         let rows: Vec<AnyElement> = range
             .filter_map(|index| {
                 let row = self.rows.row_on_screen(index)?;
-                let frame = code::frame(self, index);
+                let frame = code::frame(self, index, &row);
                 let element = match &row.body {
                     Body::Code(cell) => self
                         .code_row(index, &row, cell, frame, &colors)
@@ -290,28 +342,20 @@ impl ReviewApp {
         rows
     }
 
-    /// A line of code's parts, painted in `column` on its row's `band`, if any: the gutter,
-    /// the sign, the highlighted text and the line's colors, every text in a color that reads
-    /// on what it is drawn on; and the text's layout, for mapping the mouse to it.
+    /// A line of code's parts, painted in `column` in its row's `frame`, on the frame's band, if
+    /// any: the gutter, the sign, the highlighted text and the line's colors, every text in a
+    /// color that reads on what it is drawn on; and the text's layout, for mapping the mouse to
+    /// it.
     pub(super) fn code_cell(
         &self,
-        index: usize,
         line: &Row,
         cell: &Cell,
         column: Column,
-        band: Option<review_ui::color::Hsla>,
+        frame: Frame,
         colors: &Palette,
     ) -> (CellParts, super::PaintedLine) {
-        let painted = code::code_cell(
-            self,
-            colors,
-            At {
-                row: index,
-                line,
-                column,
-            },
-            cell,
-        );
+        let band = frame.band(colors);
+        let painted = code::code_cell(self, colors, At { line, column }, frame, cell);
         let shown = cell.text.get(painted.shown.clone()).unwrap_or_default();
         // The line's own background lies over its hunk's band.
         let behind = super::pairs::line_background(colors, &[band, painted.background]);
@@ -383,8 +427,7 @@ impl ReviewApp {
         frame: Frame,
         colors: &Palette,
     ) -> Div {
-        let (parts, layout) =
-            self.code_cell(index, line, cell, Column::Whole, frame.band(colors), colors);
+        let (parts, layout) = self.code_cell(line, cell, Column::Whole, frame, colors);
         let painted = layout.clone();
         self.painted
             .borrow_mut()
@@ -398,7 +441,7 @@ impl ReviewApp {
             .when_some(frame.band(colors).map(to_gpui), gpui::Styled::bg)
             .when_some(parts.background, gpui::Styled::bg)
             .when_some(parts.text_color, gpui::Styled::text_color)
-            .child(frame_bar(frame, colors))
+            .child(self.frame_bar(frame, behind, colors))
             .child(parts.gutter)
             .child(parts.sign)
             .child(self.shifted(
@@ -453,12 +496,13 @@ impl ReviewApp {
                 let cell = self.sizes().code_cell();
                 let label_width =
                     scroll::float(display_width(&label.text)) * self.sizes().ui_cell();
-                let room = (width - FRAME - self.code_columns() - GRID * 10.0 - label_width) / cell;
+                let columns = measure::frame(cell) + self.code_columns();
+                let room = (width - columns - GRID * 10.0 - label_width) / cell;
                 let indent = paint::annotation::gap_indent(indent, self.diff_text().offset(), room);
                 // A press on it reaches the model through the pane's own handler, as one on
                 // any row does.
                 base.cursor_pointer()
-                    .child(frame_bar(frame, colors))
+                    .child(self.frame_bar(frame, colors.background, colors))
                     .child(div().w(px(self.code_columns())).flex_none())
                     .child(
                         self.noted(
@@ -571,7 +615,7 @@ impl ReviewApp {
         } = note;
         let behind = super::pairs::line_background(colors, &[Some(background)]);
         base.bg(to_gpui(background))
-            .child(frame_bar(frame, colors))
+            .child(self.frame_bar(frame, behind, colors))
             .child(div().w(px(self.gutter_width())).flex_none())
             .child(
                 div()
@@ -610,7 +654,7 @@ impl ReviewApp {
         } = line;
         let behind = super::pairs::line_background(colors, &[Some(background)]);
         base.bg(to_gpui(background))
-            .child(frame_bar(frame, colors))
+            .child(self.frame_bar(frame, behind, colors))
             .child(div().w(px(self.code_columns())).flex_none())
             .child(
                 self.noted(
@@ -667,7 +711,7 @@ impl ReviewApp {
             .children(scope.map(|scope| self.scope_title(row, scope)))
             .children(asides);
         base.bg(to_gpui(background))
-            .child(frame_bar(frame, colors))
+            .child(self.frame_bar(frame, behind, colors))
             .child(div().w(px(self.gutter_width())).flex_none())
             .child(
                 div()
@@ -1699,20 +1743,9 @@ fn sync_scrollbars(colors: &Palette, cx: &mut App) {
     theme.colors.scrollbar_thumb_hover = to_gpui(colors.faint);
 }
 
-/// The bar along the left edge of a hunk's rows: across the frame in the selected hunk, a
-/// sliver of it in the others.
-pub(super) fn frame_bar(frame: Frame, colors: &Palette) -> Div {
-    let room = div().w(px(FRAME)).h_full().flex_none();
-    match frame.bar(colors) {
-        Some(color) => room.child(
-            div()
-                .w(px((FRAME * frame.bar_share()).round()))
-                .h_full()
-                .bg(to_gpui(color)),
-        ),
-        None => room,
-    }
-}
+/// How far a capped end of a hunk's bar stops short of its row's edge, as a share of the row's
+/// height, so two hunks' bars stand apart by half a row.
+const CAP_INSET: f32 = 0.25;
 
 /// The lane of the diff's vertical scrollbar where its thumb runs, which the ruler marks:
 /// gpui-component's thumb is this wide, this far from the right edge.
@@ -1847,8 +1880,12 @@ impl ReviewApp {
             let Updated { effects, .. } = self.driver.update(|model| model.measure_pages(viewport));
             self.run(effects, window, cx);
         }
-        let mut geometry =
-            measure::measure(&self.lists.handles, self.lists_code_size, self.diff_width);
+        let mut geometry = measure::measure(
+            &self.lists.handles,
+            self.lists_code_size,
+            self.fonts.advance,
+            self.diff_width,
+        );
         geometry.drawn_code =
             self.code_widths
                 .widths(&self.rows, self.code_size, self.look().style.syntax);
@@ -1900,6 +1937,7 @@ impl ReviewApp {
                     let geometry = measure::measure(
                         &this.lists.handles,
                         this.lists_code_size,
+                        this.fonts.advance,
                         this.diff_width,
                     );
                     let laid_out =
