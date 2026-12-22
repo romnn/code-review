@@ -232,6 +232,7 @@ mod tests {
             content_len: text.len(),
             highlights: Vec::new(),
             deleted: Vec::new(),
+            unmarked: Vec::new(),
             head: None,
             base: None,
             quiet: false,

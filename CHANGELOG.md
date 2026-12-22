@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **A cut line says when it hides a change no mark shows.** The `…` at the edge of a line too
+  long for its room stands on a change's color when the text it hides changed its whitespace,
+  other than a re-indent, or its line ending, such as `CRLF` to `LF` or a final newline added or
+  dropped, as it already did for changed words.
 - **A `Cargo.lock` reads as its packages' version moves.** In either view its change shows in
   place of its text as one quiet row per package, `serde 1.0.216 → 1.0.217`, `+ foo 0.3.1`,
   `− bar 2.0.0`, or `serde 1.0.217 · checksum changed` for a package changed at the same

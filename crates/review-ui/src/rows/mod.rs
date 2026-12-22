@@ -208,6 +208,7 @@ pub(crate) struct StoredCell {
     pub content_len: usize,
     pub highlights: Vec<Range<usize>>,
     pub deleted: Vec<Range<usize>>,
+    pub unmarked: Vec<Range<usize>>,
     pub head: Option<HeadLine>,
     pub base: Option<usize>,
     pub quiet: bool,
@@ -1213,6 +1214,7 @@ pub(crate) fn plain_cell(kind: RowKind, text: String) -> StoredCell {
         text,
         highlights: Vec::new(),
         deleted: Vec::new(),
+        unmarked: Vec::new(),
         head: None,
         base: None,
         quiet: false,
@@ -1284,6 +1286,7 @@ impl Pusher<'_> {
         let ChunkSide {
             text,
             highlights,
+            unmarked,
             kind,
             head,
             base,
@@ -1338,11 +1341,17 @@ impl Pusher<'_> {
                         ..(range.end - offset).min(split.content.len())
                 })
                 .collect();
+            let text = with_ending(split.content, split.ending);
             // A line that keeps no code is new or gone whole, as its color says, so it marks
             // nothing.
-            if kept_code(split.content, &line_highlights) == 0 {
+            let line_unmarked = if kept_code(split.content, &line_highlights) == 0 {
                 line_highlights.clear();
-            }
+                Vec::new()
+            } else {
+                let whole = offset..offset + line.len();
+                let changed = unmarked.on(kind == RowKind::Removed, whole, split.content.len());
+                shown_changes(&changed, split.content.len(), &text)
+            };
             let position = head.map(|head| HeadLine {
                 path: head.path.clone(),
                 line: head.line + index,
@@ -1350,6 +1359,7 @@ impl Pusher<'_> {
             self.add_cell(StoredCell {
                 content_len: split.content.len(),
                 highlights: line_highlights,
+                unmarked: line_unmarked,
                 head: position,
                 base: base.map(|start| start + index),
                 moved: within.is_some(),
@@ -1357,7 +1367,7 @@ impl Pusher<'_> {
                     row,
                     old: kind == RowKind::Removed,
                 }),
-                ..self.cell(kind, with_ending(split.content, split.ending))
+                ..self.cell(kind, text)
             });
             offset += line.len();
         }
@@ -1382,13 +1392,16 @@ impl Pusher<'_> {
                 once::Shown::Removed {
                     line,
                     words,
+                    unmarked,
                     paired,
                 } => {
                     let split = split_line_ending(old_lines.get(line).copied().unwrap_or_default());
+                    let text = with_ending(split.content, split.ending);
                     let at = chunk.old.start + line;
                     StoredCell {
                         content_len: split.content.len(),
                         highlights: words,
+                        unmarked: shown_changes(&unmarked, split.content.len(), &text),
                         base: matches!(old, OldLines::Base).then_some(at),
                         reviewed: match old {
                             OldLines::Reviewed(first) => Some(ReviewedLine {
@@ -1398,21 +1411,24 @@ impl Pusher<'_> {
                             OldLines::Base | OldLines::Nowhere => None,
                         },
                         slot: self.slot(first, paired.slot, true),
-                        ..self.cell(RowKind::Removed, with_ending(split.content, split.ending))
+                        ..self.cell(RowKind::Removed, text)
                     }
                 }
                 once::Shown::Added {
                     line,
                     words,
+                    unmarked,
                     paired,
                 } => {
                     let split = split_line_ending(new.get(line).copied().unwrap_or_default());
+                    let text = with_ending(split.content, split.ending);
                     StoredCell {
                         content_len: split.content.len(),
                         highlights: words,
+                        unmarked: shown_changes(&unmarked, split.content.len(), &text),
                         head: head(line),
                         slot: self.slot(first, paired.slot, false),
-                        ..self.cell(RowKind::Added, with_ending(split.content, split.ending))
+                        ..self.cell(RowKind::Added, text)
                     }
                 }
                 once::Shown::Once {
@@ -1525,10 +1541,12 @@ impl Pusher<'_> {
                 once::Shown::Removed {
                     line,
                     words,
+                    unmarked,
                     paired,
                 } => {
-                    let text = ends.source.get(line).copied().unwrap_or_default();
-                    let split = split_line_ending(text);
+                    let split =
+                        split_line_ending(ends.source.get(line).copied().unwrap_or_default());
+                    let text = with_ending(split.content, split.ending);
                     let kind = if paired.unchanged {
                         RowKind::NestedSame
                     } else {
@@ -1538,18 +1556,21 @@ impl Pusher<'_> {
                     StoredCell {
                         content_len: split.content.len(),
                         highlights: words,
+                        unmarked: shown_changes(&unmarked, split.content.len(), &text),
                         base: ends.base(Some(line)),
                         source: ends.source(line),
                         slot: self.slot(first, paired.slot, true),
-                        ..self.cell(kind, with_ending(split.content, split.ending))
+                        ..self.cell(kind, text)
                     }
                 }
                 once::Shown::Added {
                     line,
                     words,
+                    unmarked,
                     paired,
                 } => {
                     let split = ends.target_line(line);
+                    let text = with_ending(split.content, split.ending);
                     let kind = if paired.unchanged {
                         RowKind::NestedSame
                     } else {
@@ -1558,9 +1579,10 @@ impl Pusher<'_> {
                     StoredCell {
                         content_len: split.content.len(),
                         highlights: words,
+                        unmarked: shown_changes(&unmarked, split.content.len(), &text),
                         head: ends.head(line),
                         slot: self.slot(first, paired.slot, false),
-                        ..self.cell(kind, with_ending(split.content, split.ending))
+                        ..self.cell(kind, text)
                     }
                 }
                 once::Shown::Once {
@@ -1621,9 +1643,11 @@ impl Pusher<'_> {
         } else {
             self.chunk_slots(chunk)
         };
+        let unmarked = once::UnmarkedSteps::of(once::Script::of(chunk));
         let old = ChunkSide {
             text: &chunk.removed,
             highlights: &chunk.removed_highlights(),
+            unmarked: &unmarked,
             kind: RowKind::Removed,
             head: None,
             base: Some(chunk.old.start),
@@ -1637,6 +1661,7 @@ impl Pusher<'_> {
         let new = ChunkSide {
             text: &chunk.added,
             highlights: &chunk.added_highlights(),
+            unmarked: &unmarked,
             kind: RowKind::Added,
             head: head.as_ref(),
             base: None,
@@ -1697,6 +1722,8 @@ struct ChunkSide<'a> {
     text: &'a str,
     /// The words its lines changed, in `text`'s bytes.
     highlights: &'a [Range<usize>],
+    /// The steps of its chunk's script that its lines' marks may leave unshown.
+    unmarked: &'a once::UnmarkedSteps,
     /// Removed or added.
     kind: RowKind,
     /// Where its first line is in the head file, for an added side.
@@ -3235,6 +3262,50 @@ fn with_ending(content: &str, ending: LineEnding) -> String {
         LineEnding::CrLf => format!("{content}␍"),
         LineEnding::Missing => format!("{content}  ⊘ no newline at end of file"),
     }
+}
+
+/// Where `unmarked`, what a line changed that its marks may leave unshown, stands in `text`,
+/// the line as it shows: its first `content_len` bytes of code, then the marker [`with_ending`]
+/// gives its ending. A change of its code stands on its bytes, and a place where it changed on
+/// the character after it, or before it at the code's end. A changed ending stands on the
+/// ending's marker, or on the code's last character where the ending shows none. They come out
+/// in order, joined where they touch.
+fn shown_changes(unmarked: &once::Unmarked, content_len: usize, text: &str) -> Vec<Range<usize>> {
+    let code = text.get(..content_len).unwrap_or_default();
+    let last = || {
+        let letter = code.chars().next_back()?;
+        Some(content_len - letter.len_utf8()..content_len)
+    };
+    let place = |at: usize| match code.get(at..)?.chars().next() {
+        Some(letter) => Some(at..at + letter.len_utf8()),
+        None => last(),
+    };
+    let ending = if !unmarked.ending {
+        None
+    } else if text.len() > content_len {
+        Some(content_len..text.len())
+    } else {
+        last()
+    };
+    let changes = unmarked
+        .code
+        .iter()
+        .filter_map(|change| {
+            if change.is_empty() {
+                place(change.start)
+            } else {
+                Some(change.clone())
+            }
+        })
+        .chain(ending);
+    let mut shown: Vec<Range<usize>> = Vec::new();
+    for range in changes {
+        match shown.last_mut() {
+            Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
+            _ => shown.push(range),
+        }
+    }
+    shown
 }
 
 #[cfg(test)]

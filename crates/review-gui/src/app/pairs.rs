@@ -333,10 +333,7 @@ fn measured_clips(
     let CutOff { left, right } = cut_off(&laid, room, marker);
     let line = &painted.line;
     let bytes = |shown: Vec<Range<usize>>| -> Vec<Range<usize>> {
-        shown
-            .into_iter()
-            .map(|range| line.byte_at_shown(range.start)..line.byte_at_shown(range.end))
-            .collect()
+        shown.into_iter().map(|range| line.source(range)).collect()
     };
     changes.clips(&bytes(left), &bytes(right))
 }

@@ -933,6 +933,7 @@ mod tests {
             content_len: text.len(),
             highlights: &[],
             deleted: &[],
+            unmarked: &[],
             head: None,
             base: None,
             quiet: false,

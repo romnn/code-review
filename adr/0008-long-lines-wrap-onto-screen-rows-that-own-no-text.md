@@ -44,16 +44,30 @@ own, a resize would change what they mean.
   ([ADR 17](0017-a-data-files-changes-show-by-path.md)).
 - **A cut never hides a change silently.** A line cut at its room's right edge ends in a quiet
   `…`; when the cut hides a change (a changed word, an edited line's deleted text, a move's
-  edit), the `…` stands on the mark of the nearest hidden change, in the text color. While the
-  code is panned past a change, a `…` on its mark covers the line's first cell too; panning
-  past only unchanged code shows none, since the reviewer moved every line at once. The
-  changes are the diff's own ranges, so a change shows this way even where the look paints no
-  marks. What decides is the bytes a front end drew whole, after keeping the markers' cells
-  free: the terminal counts its glyphs, a cut wide glyph showing as blanks, and the window
+  edit, a whitespace change or a changed line ending), the `…` stands on the mark of the nearest
+  hidden change, in the text color. While the code is panned past a change, a `…` on its mark
+  covers the line's first cell too; panning past only unchanged code shows none, since the
+  reviewer moved every line at once. The changes are the edit script's own, not what the look
+  paints, so a change shows this way even where no mark is drawn: a removed or an added line's
+  changed words, and the steps of its script no mark shows, a whitespace change other than a
+  re-indent and a change of line endings, each trimmed of what its two versions share at either
+  end. A changed line ending stands on the ending's marker, `␍` or the missing newline's, or on
+  the code's last character where the ending shows none; only a changed ending does, so a space
+  added at the end of a file without a final newline stands on the code's last character, never
+  on the unchanged `⊘ no newline at end of file`. A change that takes no bytes of one version,
+  such as a space only the other has, stands on the character after its place, or before it at
+  the code's end; lines inserted or deleted whole change no line the other version keeps, so
+  they leave no place there. A comment's rewrap is no such change: its words are the same and
+  its every line is signed changed, as
+  [ADR 6](0006-a-hunk-shows-its-code-once-with-the-tokens-that-changed.md) shows reflowed
+  prose, so a line break it moved past the edge leaves the `…` quiet. What decides is the bytes
+  a front end drew whole, after keeping the markers' cells free: the terminal counts its
+  glyphs, a cut wide glyph or a tab cut inside its cells showing as blanks, and the window
   measures the glyphs it laid out against its clip, since a code font need not give every
-  character one width. `Changes::clips` decides, for each screen row and each half of a pair,
-  and both front ends draw what it says. A line that is changed whole, an added or removed line
-  without changed words, keeps the quiet `…`, since its color already says all of it changed.
+  character one width, counting a character it drew only part of, such as an expanded tab, as
+  cut whole. `Changes::clips` decides, for each screen row and each half of a pair, and both
+  front ends draw what it says. A line that is changed whole, an added or removed line that
+  keeps no code, keeps the quiet `…`, since its color already says all of it changed.
   In the window, the diff's vertical scrollbar and hunk ruler have their own lane beside the
   code. The marker uses the code's bounds in the frame drawing it, including after a resize.
   Showing the hidden text instead, by panning or wrapping on its own, would move the code the
@@ -75,8 +89,9 @@ own, a resize would change what they mean.
 ## References
 
 - `crates/review-ui/src/rows/wrap.rs` (`project`, `ScreenRow`, `WrapRoom`)
-- `crates/review-ui/src/paint/display.rs` (`DisplayLine::wrap`)
+- `crates/review-ui/src/paint/display.rs` (`DisplayLine::wrap`, `DisplayLine::source`)
 - `crates/review-ui/src/model/layout.rs` (`wrap_room`, `follow_wrap`, `code_offset`)
 - `crates/review-ui/src/model/select.rs` (`diff_pos`, `diff_shown`)
 - `crates/review-ui/src/paint/code.rs` (`code_cell`, `Changes::clips`)
+- `crates/review-ui/src/rows/once.rs` (`UnmarkedSteps`, the changes no mark shows)
 - PLAN.md, "Views"

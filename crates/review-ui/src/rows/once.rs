@@ -64,17 +64,20 @@ impl<'a> Script<'a> {
 /// How one line of a script shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Shown {
-    /// Removed line `line`, with the words it changed, in its content's bytes.
+    /// Removed line `line`, with the words it changed, in its content's bytes, and what it
+    /// changed that no mark shows.
     Removed {
         line: usize,
         words: Vec<Range<usize>>,
+        unmarked: Unmarked,
         /// Its place side by side; see [`Paired`].
         paired: Paired,
     },
-    /// Added line `line`, with the words it changed.
+    /// Added line `line`, with the words it changed and the changes no mark shows on it.
     Added {
         line: usize,
         words: Vec<Range<usize>>,
+        unmarked: Unmarked,
         paired: Paired,
     },
     /// Added line `line` shown once: `text` is its content with the deleted words spliced in at
@@ -329,9 +332,15 @@ impl Pairing<'_> {
         lines
             .into_iter()
             .map(|line| match line {
-                Shown::Added { line, words, .. } => Shown::Added {
+                Shown::Added {
                     line,
                     words,
+                    unmarked,
+                    ..
+                } => Shown::Added {
+                    line,
+                    words,
+                    unmarked,
                     paired: self.next(false),
                 },
                 other => other,
@@ -461,6 +470,16 @@ impl<'a> Side<'a> {
         self.marks.get(line).map(Vec::as_slice).unwrap_or_default()
     }
 
+    /// What line `line` changed of `steps` that its marks may leave unshown, as a removed or an
+    /// added line shows it, of the old side or the new one: nothing when it keeps no code, as its
+    /// color says all of it changed.
+    fn unmarked(&self, line: usize, steps: &UnmarkedSteps, old: bool) -> Unmarked {
+        if self.kept(line) == 0 {
+            return Unmarked::default();
+        }
+        steps.on(old, self.lines.whole(line), self.lines.content(line).len())
+    }
+
     /// What line `line` marks as a removed or an added line: nothing when it keeps no code, as a
     /// line new or gone whole, and otherwise the words it changed, narrowed to `differing`, the
     /// words that differ from the line it pairs with, where it pairs with one.
@@ -516,6 +535,8 @@ struct Shape<'a> {
     new: Side<'a>,
     /// The deletions, in the order of their old bytes.
     deletions: Vec<Deletion>,
+    /// The steps no mark shows.
+    unmarked: UnmarkedSteps,
     /// The groups of lines that show together, in order.
     groups: Vec<Group>,
     /// The old and new lines kept code or a blank line kept whole joins.
@@ -562,6 +583,7 @@ impl<'a> Shape<'a> {
                 spaces.clone().map(|edit| edit.removed.clone()),
             ),
             new: Side::new(new, &marks.new, spaces.map(|edit| edit.added.clone())),
+            unmarked: UnmarkedSteps::of(script),
             deletions: marks.deletions,
             groups,
             links,
@@ -575,6 +597,7 @@ impl<'a> Shape<'a> {
         Shown::Removed {
             line,
             words: self.old.marked(line, differing),
+            unmarked: self.old.unmarked(line, &self.unmarked, true),
             paired,
         }
     }
@@ -584,6 +607,7 @@ impl<'a> Shape<'a> {
         Shown::Added {
             line,
             words: self.new.marked(line, differing),
+            unmarked: self.new.unmarked(line, &self.unmarked, false),
             paired,
         }
     }
@@ -1015,6 +1039,158 @@ enum Indent {
     /// The indentation the line lost, in the old text, and where it stands in the new text:
     /// after the indentation the line kept.
     Lost { word: Word, at: usize },
+}
+
+/// What a line changed that its marks may leave unshown: changes of its code, in the code's
+/// bytes, a change that takes no bytes of it being the place between two where it changed, and
+/// whether its line ending changed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct Unmarked {
+    pub code: Vec<Range<usize>>,
+    pub ending: bool,
+}
+
+/// The steps of a script that marks may leave unshown: a whitespace change, which marks show
+/// only as a re-indent shown once, and a change that does not keep its lines' endings, since
+/// marks hold none.
+///
+/// Each step is trimmed of what its two sides share at either end, so a line ending changed
+/// before indentation both keep is that ending alone, and a line re-indented is the indentation
+/// it gained or lost. A side the step takes no bytes of keeps the place where it changed, unless
+/// the other side is whole lines inserted or deleted, which change no line this side keeps.
+#[derive(Debug, Default)]
+pub(super) struct UnmarkedSteps {
+    steps: Vec<UnmarkedStep>,
+    /// The length of the old text and of the new text.
+    lens: [usize; 2],
+}
+
+/// A step no mark shows, trimmed: its bytes on each side, whether an empty side is a place
+/// where it changed, and whether it changes a line ending.
+#[derive(Debug)]
+struct UnmarkedStep {
+    sides: [Range<usize>; 2],
+    places: bool,
+    ending: bool,
+}
+
+impl UnmarkedSteps {
+    pub(super) fn of(script: Script<'_>) -> Self {
+        let steps = script
+            .edits
+            .iter()
+            .filter(|edit| match edit.kind {
+                EditKind::Whitespace => true,
+                EditKind::Changed => !keeps_endings(script, edit),
+                EditKind::Same | EditKind::Layout | EditKind::Rewrap => false,
+            })
+            .map(|edit| {
+                let (old, new) = differing_part(script, edit);
+                UnmarkedStep {
+                    places: !whole_lines(script.removed, &old) && !whole_lines(script.added, &new),
+                    ending: ends_line(script.removed, &old) || ends_line(script.added, &new),
+                    sides: [old, new],
+                }
+            })
+            .collect();
+        Self {
+            steps,
+            lens: [script.removed.len(), script.added.len()],
+        }
+    }
+
+    /// What the line `whole`, of the old side or the new one, whose first `content` bytes are its
+    /// code, changed in these steps: the parts of its code they take, the places where a step
+    /// that takes no bytes of it changed something other than a line ending, and whether one
+    /// changed its ending.
+    /// A place at the end of the text is on the last line.
+    pub(super) fn on(&self, old: bool, whole: Range<usize>, content: usize) -> Unmarked {
+        let side = usize::from(!old);
+        let len = self.lens.get(side).copied().unwrap_or_default();
+        let code = whole.start..whole.start + content;
+        let bytes = |step: &UnmarkedStep| step.sides.get(side).cloned().unwrap_or_default();
+        // The steps are in order on both sides.
+        let first = self
+            .steps
+            .partition_point(|step| bytes(step).end < whole.start);
+        let mut unmarked = Unmarked::default();
+        for step in self.steps.get(first..).unwrap_or_default() {
+            let range = bytes(step);
+            if range.start > whole.end {
+                break;
+            }
+            if range.is_empty() {
+                let at = range.start;
+                let here = whole.start <= at && (at < whole.end || at == len);
+                if !step.places || !here {
+                    continue;
+                }
+                // A place within the code is where the line changed, even when the step breaks
+                // or joins it there; only one at the code's end changes its ending.
+                if step.ending && at >= code.end {
+                    unmarked.ending = true;
+                } else {
+                    let at = at.min(code.end) - whole.start;
+                    unmarked.code.push(at..at);
+                }
+            } else if range.start < whole.end && whole.start < range.end {
+                let part = range.start.max(code.start)..range.end.min(code.end);
+                if !part.is_empty() {
+                    unmarked
+                        .code
+                        .push(part.start - whole.start..part.end - whole.start);
+                }
+                unmarked.ending |= range.end > code.end;
+            }
+        }
+        unmarked
+    }
+}
+
+/// Whether `range` of `text` is whole lines: it starts a line and ends one, or the text.
+fn whole_lines(text: &str, range: &Range<usize>) -> bool {
+    let starts = |at: usize| {
+        text.get(..at)
+            .is_some_and(|before| before.is_empty() || before.ends_with('\n'))
+    };
+    !range.is_empty() && starts(range.start) && (starts(range.end) || range.end == text.len())
+}
+
+/// Whether `range` of `text` takes a line ending, or the carriage return of one.
+fn ends_line(text: &str, range: &Range<usize>) -> bool {
+    let bytes = text.get(range.clone()).unwrap_or_default();
+    bytes.contains('\n')
+        || (bytes.ends_with('\r')
+            && text
+                .get(range.end..)
+                .is_some_and(|rest| rest.starts_with('\n')))
+}
+
+/// The bytes of each side of `edit` that differ from the other side's, past what the two share
+/// at their start and at their end.
+fn differing_part(script: Script<'_>, edit: &Edit) -> (Range<usize>, Range<usize>) {
+    let (old, new) = (
+        script.removed.get(edit.removed.clone()).unwrap_or_default(),
+        script.added.get(edit.added.clone()).unwrap_or_default(),
+    );
+    let start = shared(old.chars(), new.chars());
+    let (old_rest, new_rest) = (
+        old.get(start..).unwrap_or_default(),
+        new.get(start..).unwrap_or_default(),
+    );
+    let end = shared(old_rest.chars().rev(), new_rest.chars().rev());
+    (
+        edit.removed.start + start..edit.removed.end - end,
+        edit.added.start + start..edit.added.end - end,
+    )
+}
+
+/// The bytes of the characters `old` and `new` start with alike.
+fn shared(old: impl Iterator<Item = char>, new: impl Iterator<Item = char>) -> usize {
+    old.zip(new)
+        .take_while(|(old, new)| old == new)
+        .map(|(letter, _)| letter.len_utf8())
+        .sum()
 }
 
 /// Whether `edit` keeps the line endings it touches, so the lines shown once in its place end as
@@ -2002,6 +2178,77 @@ pub(super) mod tests {
         // A line of whitespace alone, without a line ending, is no indentation of code.
         let spaces = chunk(&[(Whitespace, "  ", "    ")]);
         assert_eq!(shapes(&spaces), ["-   ", "+     "]);
+    }
+
+    /// A whitespace change and a changed line ending are what a line changed that no mark
+    /// shows, trimmed of what the two sides share: the space a line lost and the place where the
+    /// other side lost it, a carriage return before a kept line feed and the final newline a file
+    /// dropped, on the lines that hold them. A re-indent's line ending before it is no change, a
+    /// line deleted whole changes no line after it, and a space added at the end of a file
+    /// without a final newline is a place in its code, not a changed ending.
+    #[test]
+    fn unmarked_changes_are_what_differs() {
+        let on = |chunk: &Chunk, old: bool, line: usize| {
+            let lines = Lines::new(if old { &chunk.removed } else { &chunk.added });
+            UnmarkedSteps::of(Script::of(chunk)).on(
+                old,
+                lines.whole(line),
+                lines.content(line).len(),
+            )
+        };
+        let changed = |code: &[Range<usize>], ending: bool| Unmarked {
+            code: code.to_vec(),
+            ending,
+        };
+        let place = |at: usize| changed(std::slice::from_ref(&(at..at)), false);
+        let spaced = chunk(&[
+            (Same, "a", "a"),
+            (Whitespace, "  ", " "),
+            (Same, "b", "b"),
+            (Whitespace, "\r\n", "\n"),
+            (Same, "c", "c"),
+            (Whitespace, "\n", ""),
+        ]);
+        assert_eq!(
+            on(&spaced, true, 0),
+            changed(std::slice::from_ref(&(2..3)), true)
+        );
+        assert_eq!(on(&spaced, true, 1), changed(&[], true));
+        assert_eq!(
+            on(&spaced, false, 0),
+            changed(std::slice::from_ref(&(2..2)), true)
+        );
+        assert_eq!(on(&spaced, false, 1), changed(&[], true));
+        let indented = chunk(&[
+            (Same, "a", "a"),
+            (Whitespace, "\n  ", "\n    "),
+            (Same, "b\n", "b\n"),
+        ]);
+        assert_eq!(on(&indented, true, 0), Unmarked::default());
+        assert_eq!(on(&indented, true, 1), place(2));
+        assert_eq!(on(&indented, false, 0), Unmarked::default());
+        assert_eq!(
+            on(&indented, false, 1),
+            changed(std::slice::from_ref(&(2..4)), false)
+        );
+        let deleted = chunk(&[
+            (Changed, "obsolete\n", ""),
+            (Same, "alpha gamma\n", "alpha gamma\n"),
+        ]);
+        assert_eq!(on(&deleted, false, 0), Unmarked::default());
+        // A line split in two: the old line changed where it broke, not at its ending.
+        let split = chunk(&[
+            (Same, "key:", "key:"),
+            (Whitespace, "", "\n"),
+            (Same, "value and more\n", "value and more\n"),
+        ]);
+        assert_eq!(on(&split, true, 0), place(4));
+        let trailing = chunk(&[(Same, "alpha beta", "alpha beta"), (Whitespace, "", " ")]);
+        assert_eq!(on(&trailing, true, 0), place(10));
+        assert_eq!(
+            on(&trailing, false, 0),
+            changed(std::slice::from_ref(&(10..11)), false)
+        );
     }
 
     /// A deletion across lines shows both versions; a line deleted whole is a removed line of

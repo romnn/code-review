@@ -26,6 +26,10 @@ pub struct Cell<'a> {
     /// On an edited line, the byte ranges of `text` that hold deleted text, which is no line's
     /// code: copying leaves it out, and the line's own bytes follow it.
     pub deleted: &'a [Range<usize>],
+    /// On a removed or an added line that keeps code, the byte ranges of `text` that changed
+    /// where its marks may show nothing: a whitespace change, and a changed line ending, on its
+    /// marker or, where it shows none, the code's last character.
+    pub unmarked: &'a [Range<usize>],
     /// For a line of the head file, where it is.
     pub head: Option<HeadLine<&'a str>>,
     /// For a line of the base file, its zero-based line there: a removed line, or the base side
@@ -191,6 +195,7 @@ impl StoredCell {
             content_len: self.content_len,
             highlights: &self.highlights,
             deleted: &self.deleted,
+            unmarked: &self.unmarked,
             head: self.head.as_ref().map(|head| HeadLine {
                 path: head.path.as_str(),
                 line: head.line,
@@ -238,6 +243,7 @@ impl Entry {
                     content_len: text.len(),
                     highlights: &[],
                     deleted: &[],
+                    unmarked: &[],
                     head: Some(HeadLine { path, line }),
                     base: run.base.map(|base| base + offset),
                     reviewed: run.reviewed.as_ref().map(|line| line.at(offset)),

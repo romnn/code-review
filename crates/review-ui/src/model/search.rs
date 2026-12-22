@@ -406,6 +406,7 @@ mod tests {
             content_len: 9,
             highlights: &[span(6, 8)],
             deleted: &[span(4, 6)],
+            unmarked: &[],
             head: None,
             base: None,
             quiet: false,
