@@ -865,30 +865,30 @@ fn is_macro_tokens(kind: &str) -> bool {
     matches!(kind, "token_tree" | "macro_invocation" | "macro_definition")
 }
 
-/// Whether `source` is Python that declares a source encoding other than UTF-8 in its first two
-/// lines, such as `# coding: unicode_escape`, so that Python reads other text than the parser
-/// did: its tokens prove nothing.
+/// Whether `source` is Python whose first two lines may declare a source encoding other than
+/// UTF-8, such as `# coding: unicode_escape`, so that Python may read other text than the parser
+/// did: its tokens prove nothing. Every `coding:` or `coding=` in a comment there counts, so a
+/// file Python reads as UTF-8 may be refused too, which costs only a proof.
 fn reencoded(language: Language, source: &str) -> bool {
     language == Language::Python
         && source.lines().take(2).any(|line| {
-            let Some(comment) = line.trim_start().strip_prefix('#') else {
-                return false;
-            };
-            let Some(at) = comment.find("coding") else {
-                return false;
-            };
-            let Some(rest) = comment[at + "coding".len()..].strip_prefix([':', '=']) else {
-                return false;
-            };
-            let name: String = rest
-                .trim_start()
-                .chars()
-                .take_while(|character| character.is_alphanumeric() || "-_.".contains(*character))
-                .collect();
-            !matches!(
-                name.to_ascii_lowercase().replace('_', "-").as_str(),
-                "utf-8" | "utf8"
-            )
+            line.trim_start().starts_with('#')
+                && line.match_indices("coding").any(|(at, word)| {
+                    let Some(rest) = line[at + word.len()..].strip_prefix([':', '=']) else {
+                        return false;
+                    };
+                    let name: String = rest
+                        .trim_start_matches([' ', '\t'])
+                        .chars()
+                        .take_while(|character| {
+                            character.is_ascii_alphanumeric() || "-_.".contains(*character)
+                        })
+                        .collect();
+                    !matches!(
+                        name.to_ascii_lowercase().replace('_', "-").as_str(),
+                        "utf-8" | "utf8"
+                    )
+                })
         })
 }
 
@@ -4792,6 +4792,22 @@ mod tests {
                 "},
                 indoc! {r#"
                     # coding: unicode_escape
+                    # \x0avalue = \x27\x27\x27
+                    s = "a"
+                    # \x27\x27\x27
+                "#},
+            ),
+            // A stray `coding` before the declaration, which Python skips
+            (
+                Python,
+                indoc! {r"
+                    # coding notes, coding: unicode_escape
+                    # \x0avalue = \x27\x27\x27
+                    s = 'a'
+                    # \x27\x27\x27
+                "},
+                indoc! {r#"
+                    # coding notes, coding: unicode_escape
                     # \x0avalue = \x27\x27\x27
                     s = "a"
                     # \x27\x27\x27
