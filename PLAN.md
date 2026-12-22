@@ -1733,12 +1733,14 @@ it, muted, so it never reads as code.
   the view keeps the code exactly where it is: a line of code both views show keeps its row
   (in the diff the selected hunk's line nearest the reading line, which stays selected), never
   a hunk header only the hunks view has. The bar offers `f` as `file/hunks`.
-- **Visual grammar.** Code rows keep one gutter: line number, sign, code. Our own rows sit on a
+- **Visual grammar.** Code rows keep one gutter: line number, sign, code. Across the width the
+  number is the head file's, so a removed line has none and the column never repeats or runs
+  backwards; side by side numbers each side in its own file. Our own rows sit on a
   separate band without a gutter, in muted text: a hunk header is one quiet line with the review
   state's glyph, the scope breadcrumb first with its innermost scope brightest (what the hunk
   changes), the lines it covers (`L27–29`) only when its code is folded away or no scope names
-  it, since the gutter numbers the shown lines (unit IDs stay out; `Y` copies one), and last
-  at most one tag (`reformatted only`, `reformatted only · auto-approved`, `whitespace changed ·
+  it, since the gutter numbers the head lines that show (unit IDs stay out; `Y` copies one),
+  and last at most one tag (`reformatted only`, `reformatted only · auto-approved`, `whitespace changed ·
   not proven equivalent`, `changed since revision 1`): the lines and the tag are asides, faint,
   the tag italic and in parentheses, four cells apart, on the header's own background, so
   nothing breaks the band as a chip would; unchanged lines left out are one rule (`15

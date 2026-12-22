@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **The unified view numbers the new file only.** A removed line no longer shows its old number in
+  the column that numbers the new lines, so the numbers in a hunk never repeat or run backwards;
+  side by side still numbers each side in its own file.
 - **A fold of approved code says where it is.** The row that stands for a folded hunk names the
   lines it hides and the scopes around them, such as `L7 · 1 line accepted · fn daily_summary`,
   as a fold of unchanged lines names its scope.

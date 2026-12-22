@@ -23929,3 +23929,42 @@ mod opening {
         );
     }
 }
+
+/// Across the width the gutter numbers the head file alone: a removed line shows no number, so
+/// the column never repeats or runs backwards.
+#[test]
+fn the_unified_gutter_numbers_only_the_head_file() {
+    use crate::paint::Palette;
+    use crate::paint::code::{At, code_cell};
+    let dir = tempfile::tempdir().unwrap();
+    let base = indoc::indoc! {"
+        fn first() {}
+        fn gone() {}
+        fn last() {}
+    "};
+    let head = indoc::indoc! {"
+        fn first() {}
+        fn last() {}
+    "};
+    let review = crate::testing::review_of(dir.path(), &[("a.rs", base)], &[("a.rs", head)]);
+    let mut settings = settings();
+    settings.appearance.applied.view = crate::config::DiffView::Hunks;
+    settings.appearance.applied.layout = crate::config::DiffLayout::Unified;
+    let mut host = Host::open_with(review, settings);
+    host.update(|model| model.show_file("a.rs"));
+    host.settle();
+    let model = host.model();
+    let palette = Palette::of(model);
+    let numbers: Vec<String> = screen_rows(model)
+        .filter_map(|(index, row)| {
+            let cell = row.cells().next()?;
+            let at = At {
+                row: index,
+                line: &row,
+                column: Column::Whole,
+            };
+            Some(code_cell(model, &palette, at, cell).number.text)
+        })
+        .collect();
+    assert_eq!(numbers, ["1", "", "2"]);
+}
