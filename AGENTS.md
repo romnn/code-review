@@ -113,7 +113,8 @@ widening a related one.
   fonts for GUI images. `task qa:tui -- scripts/qa/smoke-tui.qa` runs
   review-tui with `--qa`, drawing off screen, and saves each screen as `.txt` and `.ansi` under
   `target/qa/tui/`. Both scripts include
-  `scripts/qa/smoke-common.qa`, the checks both front ends answer alike. Read the screenshots to
+  `scripts/qa/smoke-common.qa`, the checks both front ends answer alike; CI runs only the
+  terminal one, so run `smoke.qa` after a visible change. Read the screenshots to
   check rendering. Commands are documented in `crates/review-gui/src/app/qa/mod.rs`,
   `crates/review-tui/src/qa.rs` and `scripts/qa/run.sh`.
 - `task screenshots` renders every scene of `scripts/screenshots/scenes.qa` in both front ends,
