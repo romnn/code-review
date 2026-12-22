@@ -28,6 +28,12 @@ added, and no comparison of the two heads shows that.
   reason: it was flagged, the target branch moved, the change now affects other base lines, the
   match is uncertain, or the code is the same as reviewed. It shows even where the whole change
   is reformatting or a move.
+- **An added file at a new path names the reviewed file whose contents match.** Against the base
+  it is an added file, with no rename to review, so the approval never carries. When its contents
+  and mode are those a whole mark reviewed at the other path, the reason says so
+  (`Reopened::NewPath`), and one approval settles it. It claims equal contents and no move, which
+  identical files leave ambiguous. The text partial approvals left names no file, since it may be
+  in no revision.
 - **A delta is the reviewed head's lines against the current head's,** as runs: each run a chunk
   of the lines that differ, with an edit script over plain words and punctuation, so every
   whitespace change shows. It is computed from the history alone, without reading blobs, and

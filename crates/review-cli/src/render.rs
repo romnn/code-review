@@ -414,6 +414,9 @@ fn render_unit(
                     Reopened::OtherBaseLines => "it changes other lines than when it was reviewed",
                     Reopened::Uncertain => "it no longer surely matches the reviewed change",
                     Reopened::SameCode => "the same as reviewed, but reopened in between",
+                    Reopened::NewPath(path) => {
+                        &format!("the same contents as reviewed at {path}, at a new path")
+                    }
                     Reopened::Flagged => "changed since it was flagged",
                 };
                 writeln!(

@@ -625,13 +625,17 @@ const SCENARIOS: &[Scenario] = &[
         revisions: &[
             // Both new files were accepted.
             |shown| shown.folds("src/format.ts", "accepted"),
-            // The changed import shows; the moved file is reviewed again (#305).
+            // The changed import shows; the moved file says its contents are those accepted, and
+            // stays open for its new path, which nothing else asks about.
             |shown| {
                 shown.shows(
                     "src/player.ts",
                     &[r#"~ import { formatDuration } from "./{format}[time/duration]";"#],
                 );
-                shown.heads("src/time/duration.ts", "no sure match to revision 1");
+                shown.heads(
+                    "src/time/duration.ts",
+                    "same as revision 1's src/format.ts · new path",
+                );
             },
         ],
     },

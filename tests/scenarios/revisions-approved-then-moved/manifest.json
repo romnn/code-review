@@ -5,7 +5,7 @@
     "revision 2: `src/format.ts` is renamed to `src/time/duration.ts`, unchanged",
     "revision 2: the import in `src/player.ts` points at `./time/duration`"
   ],
-  "want": "At revision 2, the moved function still reads as reviewed in its new file, and only the changed import asks for review.",
+  "want": "At revision 2, the moved file says its contents are those accepted at its old path, so only its new path and the changed import ask for review.",
   "trees": [
     {
       "name": "base-1",

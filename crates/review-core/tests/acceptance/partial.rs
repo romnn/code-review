@@ -481,6 +481,41 @@ fn an_untrusted_link_after_a_partial_approval_shows_whole() -> eyre::Result<()> 
     Ok(())
 }
 
+/// A new file reviewed only in part names no reviewed file once it moves: neither with the edit
+/// still to approve, which nobody accepted, nor without it, which no revision held at the old
+/// path.
+#[test]
+fn a_partly_approved_file_at_a_new_path_names_no_reviewed_file() -> eyre::Result<()> {
+    let edits = [(5, "500"), (25, "2500")];
+    for moved in [&edits[..], &edits[..1]] {
+        let repo = TestRepo::new()?;
+        repo.write("README.md", "readme\n")?;
+        repo.commit("base")?;
+        repo.branch_at("feature", "main")?;
+        repo.write("a.rs", &with_block(&[])?)?;
+        repo.commit("add a file")?;
+        let review = repo.review()?;
+        let first = refresh(&review)?;
+        mark_all(&review, first, MarkVerdict::Accepted)?;
+        repo.write("a.rs", &with_block(&edits)?)?;
+        repo.commit("two edits")?;
+        let second = refresh(&review)?;
+        approve(&review, block_unit(&review, second)?, 0)?;
+
+        repo.git(&["mv", "a.rs", "b.rs"])?;
+        repo.write("b.rs", &with_block(moved)?)?;
+        repo.commit("move it")?;
+        let third = refresh(&review)?;
+        let block = block_unit(&review, third)?;
+        let history = review.history()?;
+        assert_that!(
+            history.view(third)?.since_reviewed(block)?,
+            some(eq(SinceReviewed::Whole(Reopened::Uncertain)))
+        );
+    }
+    Ok(())
+}
+
 /// A whole mark after a partial approval replaces it: a flag shows the unit whole once it
 /// changes again, a reset makes it new, and an acceptance compares later changes with the
 /// head it accepted, not with the partially approved text.
