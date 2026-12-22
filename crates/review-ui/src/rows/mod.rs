@@ -638,14 +638,11 @@ enum UnitShows<'h> {
 /// A unit of a display hunk while its section decides what it shows.
 enum Candidate<'h> {
     /// It folds whatever else shows: the reviewer folded it, or it folds as approved and is no
-    /// reformatting.
+    /// reformatting whose own body draws code.
     Folded,
-    /// Reformatting that folds as approved, unless its own body, `plan`, draws code, as `draws`
-    /// says, between code that shows for its own sake.
-    Approved {
-        plan: Option<BodyPlan<'h>>,
-        draws: bool,
-    },
+    /// Reformatting that folds as approved, unless it stands between code that shows for its own
+    /// sake: its body, the plan, draws code.
+    Approved(BodyPlan<'h>),
     /// It shows its body, `plan`, for its own sake; nothing of it shows where the view does not
     /// know it.
     Open(Option<BodyPlan<'h>>),
@@ -690,12 +687,11 @@ impl<'h> SectionShows<'h> {
                         Candidate::Folded
                     } else if !folds.folds_approved(view, unit) {
                         Candidate::Open(BodyPlan::of(view, unit, folds))
-                    } else if reformatting(unit) {
-                        let plan = BodyPlan::of(view, unit, folds);
-                        let draws = plan
-                            .as_ref()
-                            .is_some_and(|plan| draws_code(view, unit, plan, folds));
-                        Candidate::Approved { plan, draws }
+                    } else if reformatting(unit)
+                        && let Some(plan) = BodyPlan::of(view, unit, folds)
+                        && draws_code(view, unit, &plan, folds)
+                    {
+                        Candidate::Approved(plan)
                     } else {
                         Candidate::Folded
                     };
@@ -706,7 +702,7 @@ impl<'h> SectionShows<'h> {
             // units draw code is asked only where there is some.
             let reads_on = candidates
                 .iter()
-                .any(|(_, candidate)| matches!(candidate, Candidate::Approved { draws: true, .. }))
+                .any(|(_, candidate)| matches!(candidate, Candidate::Approved(_)))
                 && candidates.iter().any(|(unit, candidate)| {
                     matches!(candidate, Candidate::Open(Some(plan))
                         if draws_code(view, *unit, plan, folds))
@@ -714,11 +710,8 @@ impl<'h> SectionShows<'h> {
             for (unit, candidate) in candidates {
                 let outcome = match candidate {
                     Candidate::Open(Some(plan)) => UnitShows::Body(plan),
-                    Candidate::Approved {
-                        plan: Some(plan),
-                        draws: true,
-                    } if reads_on => UnitShows::Body(plan),
-                    Candidate::Folded | Candidate::Approved { .. } => UnitShows::Folded,
+                    Candidate::Approved(plan) if reads_on => UnitShows::Body(plan),
+                    Candidate::Folded | Candidate::Approved(_) => UnitShows::Folded,
                     Candidate::Open(None) => continue,
                 };
                 shows.units.insert(unit, outcome);
