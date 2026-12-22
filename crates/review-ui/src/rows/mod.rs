@@ -3966,7 +3966,7 @@ mod tests {
         assert_eq!(units.len(), 2, "the re-indented line and the edit");
         assert_eq!(broken_laws(&layout), [] as [String; 0]);
         assert!(layout.is_folded(units[0]), "approved, it folds");
-        assert_eq!(rules(&layout), ["1 line generated · auto-approved"]);
+        assert_eq!(rules(&layout), ["L13 · 1 line generated · auto-approved"]);
         assert!(count(&layout, RowKind::Edited) > 0, "the edit's code shows");
 
         let (_, both) = expanding(&|units| units.iter().copied().collect());
@@ -4051,7 +4051,10 @@ mod tests {
             "approved, it folds, expanded or not"
         );
         assert!(!folded.is_folded(units[1]));
-        assert_eq!(rules(&folded), ["1 line snapshot · accepted", open_rule]);
+        assert_eq!(
+            rules(&folded),
+            ["L11 · 1 line snapshot · accepted", open_rule]
+        );
         let expands: Vec<Option<Fold>> = folded.hunk_notes.iter().map(|note| note.fold).collect();
         assert_eq!(expands, [None, Some(Fold::Expand)]);
 
