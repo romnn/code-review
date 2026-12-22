@@ -75,7 +75,9 @@ impl<'a> Checkpoints<'a> {
 /// formatting.
 /// Version 24 compares a paragraph of prose a chunk rewrapped word by word in its edit script,
 /// with [`EditKind::Rewrap`] in comments.
-pub const ANALYSIS_FORMAT: u32 = 24;
+/// Version 26 proves a change of a plain string's quotes formatting, and makes it
+/// [`EditKind::Layout`] in edit scripts; 25 was written only by development builds.
+pub const ANALYSIS_FORMAT: u32 = 26;
 
 /// How the lines of a file's two versions are aligned to cut its changes into chunks.
 ///
@@ -476,7 +478,8 @@ pub enum EditKind {
     Same,
     /// They are whitespace that the language's formatting proof shows equivalent, such as a line
     /// broken anew inside brackets, or a space and a soft line break put for each other between
-    /// two words of a Markdown paragraph, so changing one into the other changes nothing.
+    /// two words of a Markdown paragraph, or code it compares alike, such as a string whose
+    /// quotes changed, so changing one into the other changes nothing.
     Layout,
     /// Tokens that changed, with the whitespace between them; either side may be empty, for an
     /// insertion or a deletion.

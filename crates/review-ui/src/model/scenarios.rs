@@ -161,12 +161,21 @@ const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "format-black-with-one-edit",
-        // The new default stands out; black's quotes and wrap still show as edits (#297).
+        // The new default stands out; black's quotes and wrap read quiet.
         revisions: &[|shown| {
+            let path = "feeds/fetch.py";
             shown.shows(
-                "feeds/fetch.py",
-                &["~ def stale(fetched_at: datetime, max_age_minutes: int = {30}[15]) -> bool:"],
+                path,
+                &[
+                    "~ def stale(fetched_at: datetime, max_age_minutes: int = {30}[15]) -> bool:",
+                    "≈     client: httpx.Client, url: str, etag: str | None = None, timeout: float = 10.0",
+                    r#"≈     headers = {"Accept": "application/atom+xml, application/rss+xml"}"#,
+                    r#"≈         headers["If-None-Match"] = etag"#,
+                    r#"≈         log.debug("feed %s unchanged", url)"#,
+                    r#"≈     return response.content, response.headers.get("ETag")"#,
+                ],
             );
+            shown.lacks(path, &["- ", "+ "]);
         }],
     },
     Scenario {
@@ -211,13 +220,22 @@ const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "format-prettier-with-one-edit",
-        // The threshold stands out; prettier's quotes, semicolons and parentheses still show
-        // as edits (#297).
+        // The threshold stands out; prettier's quotes are not marked, and its semicolons and
+        // parentheses still show as edits (#297).
         revisions: &[|shown| {
+            let path = "src/cart/pricing.ts";
             shown.shows(
-                "src/cart/pricing.ts",
-                &["~ export const FREE_SHIPPING_CENTS = {5000}[6000;]"],
+                path,
+                &[
+                    "~ export const FREE_SHIPPING_CENTS = {5000}[6000;]",
+                    r#"~ import { formatPrice } from "./money"[;]"#,
+                    r#"~   return country === "DE" ? 495 : 1290[;]"#,
+                    r#"~   return coupon.kind === "percent""#,
+                    "~     [(]line[)] => coupon.skus.length === 0 || coupon.skus.includes(line.sku)",
+                    "~     ? Math.round([(]base * coupon.value[)] / 100)",
+                ],
             );
+            shown.lacks(path, &["- ", "+ "]);
         }],
     },
     Scenario {

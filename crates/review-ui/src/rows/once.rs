@@ -782,21 +782,11 @@ fn groups(script: Script<'_>, old: &Lines<'_>, new: &Lines<'_>) -> Grouped {
             }
         }
         match edit.kind {
-            // A kept line's code joins its old line and its new line; the same text breaks
-            // lines in the same places on both sides.
-            EditKind::Same => {
-                let text = script.removed.get(edit.removed.clone()).unwrap_or_default();
-                let mut at = 0;
-                for piece in text.split_inclusive('\n') {
-                    if !piece.trim().is_empty() {
-                        let pair = Pair {
-                            old: old.of(edit.removed.start + at),
-                            new: new.of(edit.added.start + at),
-                        };
-                        sets.union(pair.old, offset + pair.new);
-                        links.insert(pair);
-                    }
-                    at += piece.len();
+            // Kept code joins its old line and its new line.
+            EditKind::Same | EditKind::Layout => {
+                for pair in joined_by_code(script, edit, old, new) {
+                    sets.union(pair.old, offset + pair.new);
+                    links.insert(pair);
                 }
             }
             // A re-indent ties the line it indents, not the line whose break comes before it.
@@ -829,7 +819,6 @@ fn groups(script: Script<'_>, old: &Lines<'_>, new: &Lines<'_>) -> Grouped {
                     }
                 }
             }
-            EditKind::Layout => {}
         }
     }
     // The old and the new lines each set spans, by its root.
@@ -898,6 +887,37 @@ fn merged(mut groups: Vec<Group>, changed: &[bool], offset: usize) -> Vec<Group>
             && !touched(offset + group.new.start..offset + group.new.end);
     }
     merged
+}
+
+/// The old and new lines the code that `edit` keeps joins: each line its old text holds code on
+/// with the other side's line that holds the same piece, in order.
+///
+/// The same text breaks lines in the same places on both sides; so does code the proof compares
+/// alike although its text differs, as a string whose quotes changed. Whitespace joins nothing.
+fn joined_by_code<'a>(
+    script: Script<'a>,
+    edit: &Edit,
+    old: &'a Lines<'_>,
+    new: &'a Lines<'_>,
+) -> impl Iterator<Item = Pair> + 'a {
+    /// Where each line piece of `text` that holds code starts.
+    fn code(text: &str) -> impl Iterator<Item = usize> + '_ {
+        text.split_inclusive('\n')
+            .scan(0, |at, piece| {
+                let start = *at;
+                *at += piece.len();
+                Some((start, piece))
+            })
+            .filter(|(_, piece)| !piece.trim().is_empty())
+            .map(|(start, _)| start)
+    }
+    let (removed, added) = (edit.removed.clone(), edit.added.clone());
+    code(script.removed.get(removed.clone()).unwrap_or_default())
+        .zip(code(script.added.get(added.clone()).unwrap_or_default()))
+        .map(move |(old_at, new_at)| Pair {
+            old: old.of(removed.start + old_at),
+            new: new.of(added.start + new_at),
+        })
 }
 
 /// The blank lines `edit`, which changes no code, keeps whole: each whole line of whitespace
@@ -1595,6 +1615,20 @@ pub(super) mod tests {
                 "~     [)]))",
             ]
         );
+    }
+
+    /// A string whose quotes changed beside an edit joins its old line and its new one as kept
+    /// code does, so a line that holds nothing else shows once, and its quotes are not marked.
+    #[test]
+    fn code_compared_alike_shows_once() {
+        let chunk = chunk(&[
+            (Same, "call(\n  ", "call(\n  "),
+            (Layout, "'a'", r#""a""#),
+            (Same, "\n) + ", "\n) + "),
+            (Changed, "1", "2"),
+            (Same, "\n", "\n"),
+        ]);
+        assert_eq!(shapes(&chunk), ["~ call(", r#"~   "a""#, "~ ) + {1}[2]"]);
     }
 
     /// A long run of re-indented lines, which mark nothing, takes nothing of the word budget

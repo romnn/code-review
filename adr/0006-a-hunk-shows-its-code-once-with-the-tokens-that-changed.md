@@ -83,13 +83,17 @@ and the front ends paint it.
   an edit), comments, literals, Python's indentation and Go's semicolon insertion, judged with
   both whole files, and only where no line ending changes kind. A run of whole lines inserted or
   deleted is one change, from its first line's indentation through its last line's break, when
-  the line break before it and the indentation after it make up the other side's gap. A line
+  the line breaks before it that the other side's gap has too and the indentation after it make
+  up that gap; blank lines before it that only its side has are part of the change. A line
   break only the new side has, beside or inside changed tokens, shows as it is, so it is layout
   where the proof shows breaking the line there means nothing; one only the old side has shows as
   nothing, the tokens around it touching, so it is layout only where the proof shows they may
   touch too. Every other whitespace change is an edit and shows, as do a changed line ending and
-  a missing final newline. In a language the proof does not support or a file with a parse
-  error, no gap is layout.
+  a missing final newline. In a language the proof does not support, or where either file has a
+  parse error, no gap is layout and every token compares by its text. Tokens pair by what the
+  proof compares of them, so two it compares alike whose text differs are layout too: a plain
+  string whose quotes changed (PLAN.md, "Commas and other punctuation"). Such a string joins its
+  old line and its new line as kept code does, so a line that holds nothing else shows once.
 - **Prose compares word by word.** A comment is one token, and a Markdown paragraph's gaps
   have no keys, so a paragraph rewrapped with one word changed would show both wrappings in
   full. Where a chunk holds words of one paragraph of prose on each side and of no other,
@@ -327,9 +331,9 @@ and the front ends paint it.
   otherwise. Where "short" ends is tuned with screenshots of the demo and real pull requests.
 - The analysis format changes (13, 16 for the alignment, 17 for the moves' scripts, 18 for
   moves chosen together, their evidence and the copies, 19 for witnesses, 20 for witnessed
-  chain selection and copy origins counted at every path, and 24 for prose compared word by
-  word), and cached analyses and the correspondences between them are recomputed, each with the
-  alignment its review recorded. The edit script is larger than the highlighted ranges it
+  chain selection and copy origins counted at every path, 24 for prose compared word by word,
+  and 26 for quotes compared as the proof compares them), and cached analyses and the
+  correspondences between them are recomputed, each with the alignment its review recorded. The edit script is larger than the highlighted ranges it
   replaces.
 - A paragraph rewrapped with a few words changed reads once, those words marked, and a comment
   only rewrapped reads once with nothing marked, signed as changed lines. Parsing a file reads

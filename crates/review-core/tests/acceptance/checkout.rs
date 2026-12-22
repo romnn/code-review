@@ -581,7 +581,10 @@ fn an_earlier_versions_binding_keeps_the_review() -> eyre::Result<()> {
         .map(|entry| entry.map(|entry| entry.path()))
         .collect::<Result<Vec<_>, _>>()?
         .into_iter()
-        .find(|path| path.extension().is_some_and(|extension| extension == "json"))
+        .find(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "json")
+        })
         .ok_or_else(|| eyre::eyre!("no binding"))?;
     let read = || -> eyre::Result<serde_json::Value> {
         Ok(serde_json::from_str(&std::fs::read_to_string(&binding)?)?)

@@ -18,6 +18,11 @@
 //! The one token left out is an optional trailing comma: a comma after the last element of a
 //! list production where the language makes it mean nothing, such as a call's arguments, and
 //! no Rust attribute or macro sees it; the gap across it is judged as if it were not there.
+//!
+//! A plain string literal of JavaScript, TypeScript or Python in a value position is recorded
+//! by what lies between its quotes rather than by its text, so `'a'` and `"a"` compare alike
+//! (PLAN.md, "Commas and other punctuation").
+//!
 //! Grammar acceptance is only evidence: the rules for which bytes may change come from each
 //! language's specification.
 
@@ -397,21 +402,58 @@ pub(crate) struct ParsedFile {
     /// The canonical serialization, or `None` when the file has a parse error or holds
     /// something the language does not allow, such as a comment in JSON.
     pub canonical: Option<Vec<u8>>,
-    /// Byte ranges of leaf tokens (literals and comments count as one token), in source order.
-    pub tokens: Vec<Range<usize>>,
+    /// The leaf tokens (literals and comments count as one token), in source order.
+    pub tokens: Vec<Token>,
     /// For each token, the byte range of `canonical` that records the gap before it: what the
     /// proof keeps of that whitespace, and of the line's indentation where it matters, as in
     /// Python.
     /// For an omitted comma and the token after it, the range is of `aside` instead.
     gaps: Vec<Range<usize>>,
-    /// The indices of the tokens that are optional trailing commas, which `canonical` leaves out
-    /// (PLAN.md, "Commas and other punctuation"), in ascending order.
-    omitted: Vec<usize>,
     /// The keys of the gaps on both sides of each omitted comma, as they would be with the
     /// comma kept: `canonical` records one gap across the comma instead, which neither is.
     aside: Vec<u8>,
     /// The paragraphs of prose whose line breaks a rewrap may move, in order.
     pub paragraphs: Vec<Paragraph>,
+}
+
+/// A leaf token of a parsed file: its bytes, and how the formatting proof compares it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Token {
+    pub range: Range<usize>,
+    pub compared: Compared,
+}
+
+/// How the formatting proof compares a token (PLAN.md, "Commas and other punctuation").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Compared {
+    /// By its text, as almost every token.
+    Text,
+    /// Not at all: an optional trailing comma, which the canonical form leaves out.
+    Omitted,
+    /// By what lies between its quotes: a plain string literal, whose value that is.
+    Quoted,
+}
+
+/// What the formatting proof compares of a token: two tokens with equal items mean the same,
+/// whatever their text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Item<'s> {
+    /// Its text, as for almost every token.
+    Text(&'s str),
+    /// What lies between the quotes of a plain string literal, which is its value.
+    Quoted(&'s str),
+}
+
+/// A token of a parsed file that lies in a range, clipped to it.
+pub(crate) struct Clipped<'s> {
+    /// Its index in [`ParsedFile::tokens`].
+    pub index: usize,
+    /// Its bytes inside the range.
+    pub bytes: Range<usize>,
+    /// Whether all of it lies inside the range.
+    pub whole: bool,
+    /// What the proof compares of it when it is whole, and else the text inside the range.
+    pub item: Item<'s>,
 }
 
 /// Whether a gap with key `key` may break lines or not without changing anything: a wrap site
@@ -508,28 +550,58 @@ impl ParsedFile {
 
     /// Whether token `token` is an optional trailing comma that the canonical form leaves out.
     fn is_omitted(&self, token: usize) -> bool {
-        self.omitted.binary_search(&token).is_ok()
+        self.tokens
+            .get(token)
+            .is_some_and(|token| token.compared == Compared::Omitted)
     }
 
-    /// The parts inside `range` of the tokens the canonical form keeps, every token but the
-    /// trailing commas it leaves out; a token that starts or ends outside `range` is clipped to
-    /// it.
-    pub(crate) fn kept_tokens(
-        &self,
+    /// The tokens of `source`, the file parsed, that lie in `range`, wholly or in part, each
+    /// clipped to it.
+    pub(crate) fn clip<'s>(
+        &'s self,
+        source: &'s str,
         range: &Range<usize>,
-    ) -> impl Iterator<Item = Range<usize>> + '_ {
+    ) -> impl Iterator<Item = Clipped<'s>> + 's {
         let first = self
             .tokens
-            .partition_point(|token| token.end <= range.start);
+            .partition_point(|token| token.range.end <= range.start);
         let range = range.clone();
         self.tokens
             .get(first..)
             .unwrap_or_default()
             .iter()
             .enumerate()
-            .take_while(move |(_, token)| token.start < range.end)
-            .filter(move |(offset, _)| !self.is_omitted(first + offset))
-            .map(move |(_, token)| token.start.max(range.start)..token.end.min(range.end))
+            .take_while(move |(_, token)| token.range.start < range.end)
+            .map(move |(offset, token)| {
+                let bytes = token.range.start.max(range.start)..token.range.end.min(range.end);
+                let whole = bytes == token.range;
+                let text = source.get(bytes.clone()).unwrap_or_default();
+                let item = match token.compared {
+                    Compared::Quoted if whole => Item::Quoted(
+                        text.get(1..text.len().saturating_sub(1))
+                            .unwrap_or_default(),
+                    ),
+                    Compared::Text | Compared::Omitted | Compared::Quoted => Item::Text(text),
+                };
+                Clipped {
+                    index: first + offset,
+                    bytes,
+                    whole,
+                    item,
+                }
+            })
+    }
+
+    /// What the proof compares of the tokens inside `range` the canonical form keeps, every token
+    /// but the trailing commas it leaves out.
+    pub(crate) fn kept_items<'s>(
+        &'s self,
+        source: &'s str,
+        range: &Range<usize>,
+    ) -> impl Iterator<Item = Item<'s>> + 's {
+        self.clip(source, range)
+            .filter(|token| !self.is_omitted(token.index))
+            .map(|token| token.item)
     }
 
     /// Shrinks the retained buffers to drop allocation slack before long-lived caching.
@@ -539,7 +611,6 @@ impl ParsedFile {
         }
         self.tokens.shrink_to_fit();
         self.gaps.shrink_to_fit();
-        self.omitted.shrink_to_fit();
         self.aside.shrink_to_fit();
         self.paragraphs.shrink_to_fit();
         for paragraph in &mut self.paragraphs {
@@ -552,8 +623,8 @@ impl ParsedFile {
     pub(crate) fn used_bytes(&self) -> usize {
         size_of::<Self>()
             + self.canonical.as_ref().map_or(0, Vec::len)
-            + (self.tokens.len() + self.gaps.len()) * size_of::<Range<usize>>()
-            + self.omitted.len() * size_of::<usize>()
+            + self.tokens.len() * size_of::<Token>()
+            + self.gaps.len() * size_of::<Range<usize>>()
             + self.aside.len()
             + self
                 .paragraphs
@@ -570,8 +641,8 @@ impl ParsedFile {
     pub(crate) fn allocated_bytes(&self) -> usize {
         size_of::<Self>()
             + self.canonical.as_ref().map_or(0, Vec::capacity)
-            + (self.tokens.capacity() + self.gaps.capacity()) * size_of::<Range<usize>>()
-            + self.omitted.capacity() * size_of::<usize>()
+            + self.tokens.capacity() * size_of::<Token>()
+            + self.gaps.capacity() * size_of::<Range<usize>>()
             + self.aside.capacity()
             + self.paragraphs.capacity() * size_of::<Paragraph>()
             + self
@@ -660,9 +731,14 @@ pub(crate) fn parse(language: Language, source: &str) -> Option<ParsedFile> {
         });
         return Some(ParsedFile {
             canonical,
-            tokens: crate::text::generic_tokens(source),
+            tokens: crate::text::generic_tokens(source)
+                .into_iter()
+                .map(|range| Token {
+                    range,
+                    compared: Compared::Text,
+                })
+                .collect(),
             gaps: Vec::new(),
-            omitted: Vec::new(),
             aside: Vec::new(),
             paragraphs,
         });
@@ -708,9 +784,8 @@ struct Serializer<'a> {
     language: Language,
     source: &'a str,
     canonical: Vec<u8>,
-    tokens: Vec<Range<usize>>,
+    tokens: Vec<Token>,
     gaps: Vec<Range<usize>>,
-    omitted: Vec<usize>,
     /// The last leaf, with its class; an omitted comma is not one.
     previous: Option<(Node<'a>, Class)>,
     /// The trailing comma left out since the last leaf, which the gap before the next leaf
@@ -779,12 +854,42 @@ struct Frame<'a> {
     /// attribute on a list's last element sees the separator after it too, a trailing comma
     /// and its spacing included. A macro there sees only its own tokens.
     last_child_observed: bool,
+    /// Whether the node is, or is inside, syntax whose strings keep their quotes (see
+    /// [`keeps_quotes`]).
+    quotes_kept: bool,
 }
 
 /// Whether a Rust node of `kind` holds tokens a macro reads as they are: a token tree, a
 /// macro invocation or a macro definition.
 fn is_macro_tokens(kind: &str) -> bool {
     matches!(kind, "token_tree" | "macro_invocation" | "macro_definition")
+}
+
+/// Whether `source` is Python whose first two lines may declare a source encoding other than
+/// UTF-8, such as `# coding: unicode_escape`, so that Python may read other text than the parser
+/// did: its tokens prove nothing. Every `coding:` or `coding=` in a comment there counts, so a
+/// file Python reads as UTF-8 may be refused too, which costs only a proof.
+fn reencoded(language: Language, source: &str) -> bool {
+    language == Language::Python
+        && source.lines().take(2).any(|line| {
+            line.trim_start().starts_with('#')
+                && line.match_indices("coding").any(|(at, word)| {
+                    let Some(rest) = line[at + word.len()..].strip_prefix([':', '=']) else {
+                        return false;
+                    };
+                    let name: String = rest
+                        .trim_start_matches([' ', '\t'])
+                        .chars()
+                        .take_while(|character| {
+                            character.is_ascii_alphanumeric() || "-_.".contains(*character)
+                        })
+                        .collect();
+                    !matches!(
+                        name.to_ascii_lowercase().replace('_', "-").as_str(),
+                        "utf-8" | "utf8"
+                    )
+                })
+        })
 }
 
 fn serialize<'a>(
@@ -800,7 +905,6 @@ fn serialize<'a>(
         canonical: Vec::with_capacity(source.len() * 2),
         tokens: Vec::new(),
         gaps: Vec::new(),
-        omitted: Vec::new(),
         previous: None,
         skipped: None,
         aside: Vec::new(),
@@ -812,12 +916,11 @@ fn serialize<'a>(
     };
     serializer.node(root);
     serializer.end();
-    let refused = serializer.refused || root.has_error();
+    let refused = serializer.refused || root.has_error() || reencoded(language, source);
     ParsedFile {
         canonical: (!refused).then_some(serializer.canonical),
         tokens: serializer.tokens,
         gaps: serializer.gaps,
-        omitted: serializer.omitted,
         aside: serializer.aside,
         paragraphs: Vec::new(),
     }
@@ -853,19 +956,25 @@ impl<'a> Serializer<'a> {
                 }
                 let class = self.language.class(node);
                 if class != Class::Structure {
-                    self.leaf(node, class);
+                    let value = (class == Class::Literal)
+                        .then(|| self.plain_string(node, field))
+                        .flatten();
+                    self.leaf(node, class, value);
                 } else if cursor.goto_first_child() {
                     let parent = self.frames.last().copied();
                     let jsx_name = parent.is_some_and(|parent| {
                         parent.jsx_name
                             || (field == Some("name") && parent.node.kind().starts_with("jsx_"))
                     });
+                    let quotes_kept = parent.is_some_and(|parent| parent.quotes_kept)
+                        || keeps_quotes(self.language, node);
                     self.frames.push(Frame {
                         node,
                         jsx_name,
                         observed,
                         attributes_pending: false,
                         last_child_observed: false,
+                        quotes_kept,
                     });
                     self.canonical.push(b'(');
                     continue;
@@ -903,8 +1012,9 @@ impl<'a> Serializer<'a> {
         }
     }
 
-    /// Records one leaf: the gap before it, Python's indentation, and its exact text.
-    fn leaf(&mut self, node: Node<'a>, class: Class) {
+    /// Records one leaf: the gap before it, Python's indentation, and its exact text, or `value`,
+    /// what lies between its quotes, for a plain string whose quotes may change.
+    fn leaf(&mut self, node: Node<'a>, class: Class, value: Option<&'a str>) {
         let range = node.byte_range();
         push_field(&mut self.canonical, b'c', &[class as u8]);
         if range.is_empty() {
@@ -950,13 +1060,54 @@ impl<'a> Serializer<'a> {
         self.gaps
             .push(beside_comma.unwrap_or(gap_start..self.canonical.len()));
         let text = self.text(range.clone());
-        match self.groups.get(&node.id()) {
-            Some(Grouped::Head(group)) => push_field(&mut self.canonical, b'g', group),
+        match (self.groups.get(&node.id()), value) {
+            (Some(Grouped::Head(group)), _) => push_field(&mut self.canonical, b'g', group),
+            (_, Some(value)) => push_field(&mut self.canonical, b'q', value.as_bytes()),
             _ => push_field(&mut self.canonical, b't', text.as_bytes()),
         }
-        self.tokens.push(range);
+        self.tokens.push(Token {
+            range,
+            compared: if value.is_some() {
+                Compared::Quoted
+            } else {
+                Compared::Text
+            },
+        });
         self.previous = Some((node, class));
         self.split = None;
+    }
+
+    /// What lies between the quotes of `literal`, the `field` child of the innermost open node,
+    /// when it is a plain string literal in a value position, so its quotes may change: its value
+    /// is what lies between them (see [`between_plain_quotes`]), and nothing reads its text.
+    ///
+    /// - JavaScript and TypeScript (ECMA-262, "Static Semantics: SV"): a string literal that is an
+    ///   expression or a module specifier means its string value (see [`ecmascript_value`]).
+    ///   Outside them, a directive such as `"use strict"`, a JSX attribute, a literal type, and
+    ///   anything in a `typeof` query or an `import(...)` keep their text.
+    /// - Python (Language Reference, "String and Bytes literals"): an unprefixed one-line string in
+    ///   an expression is a `str` of what lies between its quotes (see [`python_value`]).
+    ///   Docstrings, implicit concatenations, annotations, which
+    ///   `from __future__ import annotations` keeps as source text, and anything in an f-string
+    ///   keep their text.
+    fn plain_string(&self, literal: Node<'a>, field: Option<&str>) -> Option<&'a str> {
+        let parent = self.frames.last()?;
+        let value = !parent.quotes_kept
+            && literal.kind() == "string"
+            && match self.language {
+                Language::JavaScript | Language::TypeScript | Language::Tsx => {
+                    ecmascript_value(parent.node.kind(), field)
+                }
+                Language::Python => python_value(parent.node.kind()),
+                Language::Rust
+                | Language::Go
+                | Language::Json
+                | Language::Toml
+                | Language::Markdown => false,
+            };
+        value
+            .then(|| between_plain_quotes(self.text(literal.byte_range())))
+            .flatten()
     }
 
     /// Whether `node` is an optional trailing comma, which the canonical form leaves out: an
@@ -1082,9 +1233,11 @@ impl<'a> Serializer<'a> {
             self.gap(gap, previous, previous_class, comma, Class::Token)
                 .push(&mut self.aside);
         }
-        self.omitted.push(self.tokens.len());
         self.gaps.push(aside_start..self.aside.len());
-        self.tokens.push(comma.byte_range());
+        self.tokens.push(Token {
+            range: comma.byte_range(),
+            compared: Compared::Omitted,
+        });
         self.skipped = Some(comma);
     }
 
@@ -2043,6 +2196,105 @@ fn ecmascript_wrap_site(
             "jsx_opening_element" | "jsx_self_closing_element"
         ) && !matches!(child, "<" | "</")
     })
+}
+
+/// What lies between the quotes of `text`, a string literal's, when that is its value whatever
+/// the quotes: one `'` or `"` on each side, and between them printable ASCII without a quote or
+/// a backslash, so it holds no escape, prefix, triple quote or line break.
+fn between_plain_quotes(text: &str) -> Option<&str> {
+    let quote = text
+        .chars()
+        .next()
+        .filter(|character| matches!(character, '\'' | '"'))?;
+    let value = text.strip_prefix(quote)?.strip_suffix(quote)?;
+    value
+        .bytes()
+        .all(|byte| matches!(byte, b' '..=b'~') && !matches!(byte, b'\'' | b'"' | b'\\'))
+        .then_some(value)
+}
+
+/// Whether the strings in `node` keep their quotes, even where the grammar gives its parts the
+/// kinds of expressions: a Python annotation, which `from __future__ import annotations` keeps
+/// as source text, a TypeScript `typeof` query, whose `x['k']` looks like a subscript, an
+/// object type or interface body, whose computed keys look like expressions, and an
+/// `import(...)`, which TypeScript writes an import type with too.
+fn keeps_quotes(language: Language, node: Node<'_>) -> bool {
+    match language {
+        Language::Python => node.kind() == "type",
+        Language::JavaScript | Language::TypeScript | Language::Tsx => {
+            matches!(node.kind(), "type_query" | "object_type" | "interface_body")
+                || (node.kind() == "call_expression"
+                    && node
+                        .child_by_field_name("function")
+                        .is_some_and(|function| function.kind() == "import"))
+        }
+        Language::Rust | Language::Go | Language::Json | Language::Toml | Language::Markdown => {
+            false
+        }
+    }
+}
+
+/// Whether a JavaScript or TypeScript string literal that is the `field` child of a node of
+/// kind `parent` is an expression or a module specifier, whose meaning is its string value: an
+/// argument, an element, an operand, a returned or assigned value, a default, a `case` label,
+/// or the source of an import or export.
+fn ecmascript_value(parent: &str, field: Option<&str>) -> bool {
+    matches!(
+        (parent, field),
+        (
+            "arguments"
+                | "array"
+                | "binary_expression"
+                | "ternary_expression"
+                | "return_statement"
+                | "arrow_function"
+                | "subscript_expression",
+            _,
+        ) | (
+            "pair"
+                | "variable_declarator"
+                | "public_field_definition"
+                | "required_parameter"
+                | "optional_parameter"
+                | "switch_case",
+            Some("value"),
+        ) | (
+            "assignment_expression"
+                | "augmented_assignment_expression"
+                | "assignment_pattern"
+                | "object_assignment_pattern",
+            Some("right"),
+        ) | ("import_statement" | "export_statement", Some("source"))
+    )
+}
+
+/// Whether a Python string literal that is a child of a node of kind `parent` is an operand of
+/// an ordinary expression: an argument, an element, a key or value, a subscript, an operand, a
+/// returned or assigned value, or a default. A docstring, a string of an implicit
+/// concatenation and an annotation's are not.
+fn python_value(parent: &str) -> bool {
+    matches!(
+        parent,
+        "argument_list"
+            | "keyword_argument"
+            | "assignment"
+            | "augmented_assignment"
+            | "pair"
+            | "list"
+            | "tuple"
+            | "set"
+            | "subscript"
+            | "comparison_operator"
+            | "binary_operator"
+            | "boolean_operator"
+            | "conditional_expression"
+            | "return_statement"
+            | "expression_list"
+            | "attribute"
+            | "default_parameter"
+            | "typed_default_parameter"
+            | "assert_statement"
+    )
 }
 
 #[cfg(test)]
@@ -4415,6 +4667,263 @@ mod tests {
     #[test]
     fn meaningful_trailing_commas_stay_significant() {
         assert_never_equivalent(MEANINGFUL_TRAILING_COMMAS);
+    }
+
+    /// Asserts that each pair is equivalent.
+    fn assert_always_equivalent(cases: &[(Language, &str, &str)]) {
+        for &(language, before, after) in cases {
+            assert!(
+                equivalent(language, before, after),
+                "{language:?}: {before:?} against {after:?}"
+            );
+        }
+    }
+
+    /// Prettier's and black's change of quotes is formatting wherever a plain string is a value
+    /// or a module specifier.
+    #[test]
+    fn formatter_quotes_are_formatting() {
+        use Language::{JavaScript, Python, Tsx, TypeScript};
+        let typescript = (
+            indoc! {"
+                import { a } from './a'
+                import type { B } from './b'
+                export * from './c'
+                const x = 'x'
+                let y = f('y', x === 'z' ? 'p' : 'q', ['e'])
+                y = 'w'
+                y += 'v'
+                const o = { k: 'v' }
+                function g(p = 'd', { q = 'e' } = o) { return o['k'] }
+                switch (x) { case 'c': break }
+                const h = () => 'arrow'
+                class C { field = 'f' }
+            "},
+            indoc! {r#"
+                import { a } from "./a"
+                import type { B } from "./b"
+                export * from "./c"
+                const x = "x"
+                let y = f("y", x === "z" ? "p" : "q", ["e"])
+                y = "w"
+                y += "v"
+                const o = { k: "v" }
+                function g(p = "d", { q = "e" } = o) { return o["k"] }
+                switch (x) { case "c": break }
+                const h = () => "arrow"
+                class C { field = "f" }
+            "#},
+        );
+        let python = (
+            indoc! {"
+                x = 'a'
+                f('b', key='c')
+                d = {'k': 'v', 'n': ['l', ('t', 'u')]}
+                d['k'] = 'w'
+                s = ', '.join(x) + 'p' if x == 'a' or 'b' else 'q'
+                def g(a='d', b: int = 'e'):
+                    return 'r', 'z'
+                assert x, 'msg'
+                x += ''
+            "},
+            indoc! {r#"
+                x = "a"
+                f("b", key="c")
+                d = {"k": "v", "n": ["l", ("t", "u")]}
+                d["k"] = "w"
+                s = ", ".join(x) + "p" if x == "a" or "b" else "q"
+                def g(a="d", b: int = "e"):
+                    return "r", "z"
+                assert x, "msg"
+                x += ""
+            "#},
+        );
+        assert_always_equivalent(&[
+            (TypeScript, typescript.0, typescript.1),
+            (Tsx, typescript.0, typescript.1),
+            (Python, python.0, python.1),
+            (JavaScript, "f('a', x === 'b')", r#"f("a", x === "b")"#),
+        ]);
+    }
+
+    /// Strings whose quotes may change their value, or whose text something reads.
+    const MEANINGFUL_QUOTES: &[(Language, &str, &str)] = {
+        use Language::{JavaScript, Python, Tsx, TypeScript};
+        &[
+            // An escape, a quote inside, or a character beyond printable ASCII
+            (TypeScript, r"f('a\'b')", r#"f("a'b")"#),
+            (TypeScript, r#"f('a"b')"#, r#"f("a\"b")"#),
+            (TypeScript, r"f('a\nb')", r#"f("a\nb")"#),
+            (TypeScript, "f('é')", r#"f("é")"#),
+            (Python, r"f('a\'b')", r#"f("a'b")"#),
+            (Python, r#"f('a"b')"#, r#"f("a\"b")"#),
+            // Prefixes, triple quotes and f-strings, inside and out
+            (Python, "f(r'a')", r#"f(r"a")"#),
+            (Python, "f(b'a')", r#"f(b"a")"#),
+            (Python, "f(u'a')", r#"f(u"a")"#),
+            (Python, "f(f'a')", r#"f(f"a")"#),
+            (Python, "f(f'{x}')", r#"f(f"{x}")"#),
+            (Python, r#"f(f"{d['k']}")"#, r#"f(f"{d["k"]}")"#),
+            (Python, "f('''a''')", r#"f("""a""")"#),
+            // An implicit concatenation
+            (Python, "f('a' 'b')", r#"f("a" "b")"#),
+            // Docstrings and other statements of a string alone
+            (Python, "'''Doc.'''", r#""""Doc.""""#),
+            (Python, "'Doc.'", r#""Doc.""#),
+            (
+                Python,
+                indoc! {"
+                    def f():
+                        'Doc.'
+                "},
+                indoc! {r#"
+                    def f():
+                        "Doc."
+                "#},
+            ),
+            // A source encoding that makes Python read other text than the parser
+            (
+                Python,
+                indoc! {r"
+                    # coding: unicode_escape
+                    # \x0avalue = \x27\x27\x27
+                    s = 'a'
+                    # \x27\x27\x27
+                "},
+                indoc! {r#"
+                    # coding: unicode_escape
+                    # \x0avalue = \x27\x27\x27
+                    s = "a"
+                    # \x27\x27\x27
+                "#},
+            ),
+            // A stray `coding` before the declaration, which Python skips
+            (
+                Python,
+                indoc! {r"
+                    # coding notes, coding: unicode_escape
+                    # \x0avalue = \x27\x27\x27
+                    s = 'a'
+                    # \x27\x27\x27
+                "},
+                indoc! {r#"
+                    # coding notes, coding: unicode_escape
+                    # \x0avalue = \x27\x27\x27
+                    s = "a"
+                    # \x27\x27\x27
+                "#},
+            ),
+            // Computed keys in object types, which look like expressions
+            (
+                TypeScript,
+                "type T = { [keys['a']]: number }",
+                r#"type T = { [keys["a"]]: number }"#,
+            ),
+            // Annotations, which `from __future__ import annotations` keeps as source text
+            (Python, "x: 'Foo' = 1", r#"x: "Foo" = 1"#),
+            (
+                Python,
+                "x: Optional['Foo'] = 1",
+                r#"x: Optional["Foo"] = 1"#,
+            ),
+            (
+                Python,
+                "def f(a: 'A') -> 'B': pass",
+                r#"def f(a: "A") -> "B": pass"#,
+            ),
+            (Python, "type X = 'Y'", r#"type X = "Y""#),
+            // A pattern
+            (
+                Python,
+                indoc! {"
+                    match x:
+                        case 'a':
+                            pass
+                "},
+                indoc! {r#"
+                    match x:
+                        case "a":
+                            pass
+                "#},
+            ),
+            // A directive prologue
+            (
+                JavaScript,
+                indoc! {"
+                    'use strict'
+                    f()
+                "},
+                indoc! {r#"
+                    "use strict"
+                    f()
+                "#},
+            ),
+            (
+                TypeScript,
+                indoc! {"
+                    function f() {
+                      'use client'
+                    }
+                "},
+                indoc! {r#"
+                    function f() {
+                      "use client"
+                    }
+                "#},
+            ),
+            // JSX attributes, which take no escapes, and expressions in JSX
+            (Tsx, "<a href='x' />", r#"<a href="x" />"#),
+            (JavaScript, "<a href='x' />", r#"<a href="x" />"#),
+            (Tsx, "<a>{'x'}</a>", r#"<a>{"x"}</a>"#),
+            // TypeScript's type syntax
+            (TypeScript, "type A = 'a' | 'b'", r#"type A = "a" | "b""#),
+            (TypeScript, "let x: 'a' = y", r#"let x: "a" = y"#),
+            (TypeScript, "let x = y as 'a'", r#"let x = y as "a""#),
+            (
+                TypeScript,
+                "let x: typeof import('m')",
+                r#"let x: typeof import("m")"#,
+            ),
+            (
+                TypeScript,
+                "let x: import('m').T",
+                r#"let x: import("m").T"#,
+            ),
+            (
+                TypeScript,
+                "declare module 'm' {}",
+                r#"declare module "m" {}"#,
+            ),
+            (
+                TypeScript,
+                "import x = require('m')",
+                r#"import x = require("m")"#,
+            ),
+            // Templates and regular expressions
+            (TypeScript, "f(`a`)", "f('a')"),
+            (TypeScript, "f(`${'a'}`)", r#"f(`${"a"}`)"#),
+            (TypeScript, "f(/'/)", r#"f(/"/)"#),
+            // Property names and dynamic imports, all of their arguments
+            (TypeScript, "f({ 'k': 1 })", r#"f({ "k": 1 })"#),
+            (TypeScript, "import('./m')", r#"import("./m")"#),
+            (
+                TypeScript,
+                "import(prefix + '/m')",
+                r#"import(prefix + "/m")"#,
+            ),
+            (
+                JavaScript,
+                "import(f('m'), { with: { type: 'json' } })",
+                r#"import(f("m"), { with: { type: "json" } })"#,
+            ),
+        ]
+    };
+
+    /// A string whose quotes may change its value, or whose text something reads, keeps its
+    /// quotes.
+    #[test]
+    fn meaningful_quotes_stay_significant() {
+        assert_never_equivalent(MEANINGFUL_QUOTES);
     }
 
     #[test]

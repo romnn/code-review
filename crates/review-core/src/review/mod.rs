@@ -1798,7 +1798,11 @@ impl Review {
                     })
                 },
                 reformatted: &|current, units| {
-                    crate::correspond::reformatted_since(replay.borrow_mut().git_mut(), current, units)
+                    crate::correspond::reformatted_since(
+                        replay.borrow_mut().git_mut(),
+                        current,
+                        units,
+                    )
                 },
             },
             |analysis_pairs, correspond_pairs| {

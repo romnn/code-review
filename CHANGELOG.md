@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **A blank line added before new lines reads as part of them.** Lines added where only the new
+  version has them, after a new blank line, show as one insertion with that blank line, so the line
+  before keeps its own line break and Python and Go no longer show a whitespace change there.
+- **A formatter's quotes are formatting.** A change of a plain string's quotes in JavaScript,
+  TypeScript or Python, such as `'./money'` to `"./money"`, as prettier and black make it, is
+  proven formatting, so a formatter's run shows quiet and the one real edit in it stands out;
+  beside a real edit in one hunk the quotes are not marked. A string with an escape, a quote or a
+  prefix, a docstring, a JSX attribute or a string in type syntax keeps its quotes. Semicolons and
+  parentheses a formatter adds still show as edits.
 - **A change in a generated file, a lockfile or a snapshot is one rule until expanded.** It
   stands at its place as a folded hunk does, naming where it is and what it hides, such as
   `L14 · snapshot · 1 added line hidden · ⏎ shows the code`, without the unchanged lines around

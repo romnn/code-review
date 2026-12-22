@@ -99,6 +99,7 @@ impl Side<'_, '_> {
                 (_, true) => Some(Key::Comment { soft: word.soft }),
                 (_, false) => word.soft.then_some(Key::SoftBreak),
             },
+            item: None,
         });
         self.tokens.splice(from..to, words);
     }

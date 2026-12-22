@@ -239,8 +239,9 @@ be proven, and is never used as identity. Three review rounds found new holes in
 canonical form, which normalized every gap between tree nodes and then patched exceptions (a
 blacklist). This section specifies its replacement, a conservative canonical form in which every
 normalization is positively justified. It is implemented in `review-core/src/syntax/mod.rs` as
-`ANALYSIS_FORMAT` 9. Every syntax token is kept but optional trailing commas (see "Commas and
-other punctuation"): the form normalizes whitespace, never other punctuation.
+`ANALYSIS_FORMAT` 9. Every syntax token is kept, by its text, but two that "Commas and other
+punctuation" justifies: optional trailing commas, and plain strings, which it records by value.
+Beyond those, the form normalizes whitespace, never other punctuation.
 
 #### What equivalent means
 
@@ -286,7 +287,8 @@ and only items positively classified as trivia are normalized.
      identifier, keyword, punctuator or operator, recorded with its exact text;
    - an **opaque literal**: a node of a kind the table lists as literal (strings and their
      interpolations, characters, numbers, regular expressions, template literals, JSX text, TOML
-     quoted keys and dates, comments), recorded with its exact bytes, hidden children included;
+     quoted keys and dates, comments), recorded with its exact bytes, hidden children included,
+     but a plain string, recorded by its value (see "Commas and other punctuation");
    - a **prefix**: the bytes before the first item, recorded exactly (a JavaScript or Rust
      hashbang must start at byte 0);
    - a **gap**: the bytes between two adjacent items.
@@ -410,7 +412,8 @@ without one stays unproven.
   continuation (a backslash and a line break between tokens) is unclassified, so it and the gaps
   on both sides, the next line's indentation included, are exact.
 - Literals: strings of every prefix, with f-string and t-string replacement fields (`f"{x=}"`
-  prints its own source text), implicit concatenations element by element, numbers, comments.
+  prints its own source text), implicit concatenations element by element, numbers, comments;
+  a plain string in an expression compares by its value (see "Commas and other punctuation").
 
 **JavaScript, TypeScript and TSX** (ECMA-262 16th edition, 12.10 "Automatic Semicolon
 Insertion"; TypeScript has no specification, so its rules come from the TypeScript 6.0 parser,
@@ -438,7 +441,9 @@ Insertion"; TypeScript has no specification, so its rules come from the TypeScri
 - Touching: recorded except next to a bracket and between an identifier and a following `.`
   or `?.` (separable gaps above); inside JSX element names every gap is exact.
 - Literals: strings, template literals with their substitutions, regular expressions, numbers,
-  comments (including `<!--` and `-->` HTML-like comments), JSX text, the hashbang.
+  comments (including `<!--` and `-->` HTML-like comments), JSX text, the hashbang; a plain
+  string that is a value or a module specifier compares by its value (see "Commas and other
+  punctuation").
 
 **JSON** (RFC 8259, section 2).
 - Alphabet: space, tab, LF, CR; wrap sites: every gap. *"Insignificant whitespace is allowed
@@ -465,9 +470,18 @@ formats such as MDX unproven. [CommonMark soft line breaks](https://spec.commonm
 
 #### Commas and other punctuation
 
-Every syntax token is kept but one: an optional trailing comma, which the canonical form leaves
-out, so a reflow that adds or removes one is formatting-only where the language guarantees the
-comma changes nothing. A semicolon, a parenthesis or any other comma is a token like the rest.
+Every syntax token is kept by its text but two: an optional trailing comma, which the
+canonical form leaves out, and a plain string literal, which it records by its value. A reflow
+that adds or removes such a comma or changes such a string's quotes is then formatting-only where
+the language guarantees it changes nothing. A semicolon, a parenthesis or any other comma is a
+token like the rest. Each is a decision of the whole-file walk, which has the language, the node
+kind, its field, the enclosing context and the original bytes, so every proof that uses the
+canonical form decides alike: the whole-file proof, the per-chunk and since-review splice proofs,
+and a chunk's cheap check that its kept tokens compare alike (`ParsedFile::kept_items`). The
+original bytes stay in the file's tokens for display.
+
+##### Trailing commas
+
 The comma is left out with its field and kind, and the gap across it is judged as if it were not
 there: the whitespace on its two sides, joined. That gap ends at the list's closing delimiter,
 where whether the tokens touch is not recorded, even after Rust punctuation such as the `>` of
@@ -516,6 +530,38 @@ every macro receives its input, so a comma any of them can see stays:
 - Inside an attribute's payload, a macro invocation's token tree and a `macro_rules!` definition,
   both sides of its rules, every comma stays.
 
+##### Quotes
+
+A plain string literal is recorded by what lies between its quotes, in a field of its own kind,
+so `'a'` and `"a"` compare alike and neither equals another token. What lies between them is its
+value when it is printable ASCII without a quote or a backslash, the same on both sides: no
+escape, prefix, triple quote or line break can be in it (ECMA-262, "Static Semantics: SV"; the
+Python Language Reference, "String and Bytes literals").
+
+- JavaScript, TypeScript and TSX: a single- or double-quoted string that is an expression whose
+  meaning is its value (an argument, an array element, an operand of a binary or conditional
+  expression, a returned, assigned or initial value, a default, a property's value, a `case`
+  label, an arrow function's body or a subscript), or the source of a static import or export,
+  `import type` included. Kept opaque: directive prologues (`"use strict"`), JSX attribute strings
+  and text, which take no escapes, strings in type syntax (literal types, `typeof` queries and
+  `import("m")` types, and so every string in a dynamic import's arguments too, which read the
+  same), property names, regular expressions, and template literals with their substitutions.
+- Python: an unprefixed one-line `str` literal that is an operand of an ordinary expression (an
+  argument, an element, a dictionary key or value, a subscript, an operand, a returned, assigned
+  or default value, or an `assert` message). Kept opaque: every prefix (`u r b f t` and their
+  combinations), triple quotes, implicit concatenations, docstrings and any other statement of a
+  string alone, annotations, which `from __future__ import annotations` keeps as source text,
+  patterns, and anything inside an f-string or t-string, which is part of its opaque literal.
+
+##### In an edit script
+
+Tokens pair by what the proof compares of them, and a pair whose text differs, a string whose
+quotes changed, is layout (ADR 6), so a hunk that holds it beside a real edit shows it quiet.
+Where the proof refuses either file, both sides compare their tokens by text. A trailing comma
+pairs with nothing and stays a change there.
+
+##### Deferred
+
 Kept, deferred to a later pass one production at a time, each with its negative fixtures first:
 
 - Rust: tuples and tuple patterns (`(x,)` is a tuple, `(x)` is not; `let (x,) = v`), field
@@ -526,6 +572,13 @@ Kept, deferred to a later pass one production at a time, each with its negative 
 - TypeScript generics: type arguments forbid one (`f<string,>()`, diagnostic 1009), and in TSX,
   `.mts` and `.cts` the comma in `<T,>` decides whether a generic arrow function parses.
 - TOML (inline tables allow no trailing comma) and JSON (which allows none).
+- JavaScript's and TypeScript's semicolons that automatic semicolon insertion supplies,
+  parentheses in any language, and rustfmt's braces around a closure's body (#297). Each has
+  concrete false proofs to rule out first: tree-sitter reads `{ let\n x = 1 }`,
+  `return /* c */ new\nC()` and, in JavaScript, which it parses with the TSX grammar,
+  `let y = f<T>\nx` otherwise than the language does, and
+  `(a?.b).c`, `(0, eval)()`, `() => ({})`, Python's `(x,)`, a multi-line `return (3\n+ 4)`, Rust
+  macros that see tokens and Rust 2024's temporary scopes at a block's tail change meaning.
 
 #### Coverage
 
@@ -546,7 +599,8 @@ from the rules, without measurement on real formatter output.
 | prettier | Chains broken before `.` or `?.`, wraps after binary operators and `=>`, ternaries with leading `?` and `:` | yes, tested |
 | prettier | Union types reflowed with a leading `\|` | no: it adds a token |
 | prettier | JSX attributes one per line | yes, expected |
-| prettier | Quote normalization, added semicolons or parentheses, JSX text re-wrapping | no |
+| prettier | Quote normalization of strings that are values or module specifiers | yes, tested |
+| prettier | Added semicolons or parentheses, quotes of property names and in type syntax, JSX text re-wrapping | no |
 | gofmt | Indentation, alignment of fields and trailing comments, block expansion | yes, tested |
 | gofmt | Lists broken after commas without a comma change | yes, tested |
 | gofmt | `gofmt -s` simplifications, import sorting | no |
@@ -554,7 +608,8 @@ from the rules, without measurement on real formatter output.
 | black, prettier, gofmt | Spacing next to operators and commas (`f(a,b)` to `f(a, b)`, `x=y+1`) | no: touching is kept |
 | any | Spacing inside brackets (`f( a )` to `f(a)`) | yes, tested |
 | black | Arguments, lists, dictionaries broken vertically when that adds a trailing comma, and the magic trailing comma's expansion of them | yes, tested |
-| black | A trailing comma in a tuple, subscript, set, signature or import, added parentheses, quote normalization, numeric literal case | no |
+| black | Quote normalization of unprefixed one-line strings in expressions | yes, tested |
+| black | A trailing comma in a tuple, subscript, set, signature or import, added parentheses, quotes of docstrings and annotations, numeric literal case | no |
 | JSON | Pretty-printing | yes, tested |
 | TOML | Arrays reflowed without a comma change | yes, expected |
 | TOML | Alignment and spacing around `=` | no: touching is kept |
@@ -583,6 +638,10 @@ The tests in `syntax/mod.rs` and `analysis/build.rs` pin the rules:
   punctuation". `a_trailing_comma_reflow_is_proven_beside_a_real_change`,
   `a_trailing_comma_under_an_added_attribute_is_not_proven` and
   `a_trailing_comma_after_an_edited_string_is_proven` run them through the per-chunk proof.
+- `formatter_quotes_are_formatting` holds prettier's and black's quotes, and
+  `meaningful_quotes_stay_significant` the hazards of "Commas and other punctuation".
+  `formatter_quotes_are_proven_beside_a_real_change` runs them through the per-chunk proof, and
+  `quotes_beside_an_edit_are_layout` through the edit script.
 - The older tests kept their verdicts, except two that flipped to not proven: `a + -b` against
   `a +-b` outside macros (Rust touching), and a re-indented explicit Python continuation (exact
   continuation gaps). The trailing-comma cases kept their verdicts too: each is under an

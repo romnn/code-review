@@ -1,6 +1,9 @@
 //! The edit script of a chunk: how its removed text becomes its added text, token by token.
 //!
-//! Tokens are aligned by a diff that ignores whitespace. Whitespace is judged where it stands:
+//! Tokens are aligned by a diff that ignores whitespace and compares each token by what the
+//! formatting proof compares of it: its text, but a plain string literal's value. Two tokens
+//! the diff pairs are the same text, or layout when they differ in text alone, as `'a'` and
+//! `"a"` do. Whitespace is judged where it stands:
 //! - A gap both sides have, before a token both keep or before a run of replaced tokens, is the
 //!   same text, or layout when the language's formatting proof gives the two gaps the same key
 //!   and no line ending changes, or else a whitespace change of its own. A move's two ends
@@ -10,7 +13,8 @@
 //!   other gaps are its text.
 //! - Where one side inserts or deletes tokens, it has one gap more than the other. A run of
 //!   whole lines is one change from its first line's indentation through its last line's break,
-//!   when the line break before it and the indentation after it make up the other side's gap.
+//!   when the line breaks before it that the other side's gap has too and the indentation after
+//!   it make up that gap; blank lines before it that only this side has are part of the change.
 //!   Otherwise the other side's gap pairs with the one before the run when they are the same
 //!   text, and else with the one after it.
 //! - A gap only one side has, beside or inside a run of changed tokens, belongs to the change
@@ -23,7 +27,7 @@
 use std::ops::Range;
 
 use super::{Edit, EditKind};
-use crate::syntax::{breaks_free, may_vanish};
+use crate::syntax::{Item, breaks_free, may_vanish};
 use crate::text::{diff_tokens, generic_tokens};
 
 /// One side of a chunk: its text and its tokens.
@@ -32,19 +36,25 @@ pub(super) struct ScriptSide<'a> {
     pub tokens: &'a [Token<'a>],
 }
 
-/// A token of one side: its bytes, and the key of the gap before it, where something tells what
-/// the gap means.
+/// A token of one side: its bytes, the key of the gap before it, where something tells what the
+/// gap means, and what the formatting proof compares of it, where the proof judges it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Token<'a> {
     pub bytes: Range<usize>,
     pub key: Option<Key<'a>>,
+    /// `None` where the token compares by its text alone.
+    pub item: Option<Item<'a>>,
 }
 
 /// The tokens of `text` as plain words and punctuation, whose gaps have no keys.
 pub(super) fn plain_tokens(text: &str) -> Vec<Token<'static>> {
     generic_tokens(text)
         .into_iter()
-        .map(|bytes| Token { bytes, key: None })
+        .map(|bytes| Token {
+            bytes,
+            key: None,
+            item: None,
+        })
         .collect()
 }
 
@@ -69,6 +79,14 @@ impl ScriptSide<'_> {
             .get(index)
             .and_then(|token| self.text.get(token.bytes.clone()))
             .unwrap_or_default()
+    }
+
+    /// What the diff compares of token `index`: what the proof compares, or else its text.
+    fn item(&self, index: usize) -> Item<'_> {
+        self.tokens
+            .get(index)
+            .and_then(|token| token.item)
+            .unwrap_or_else(|| Item::Text(self.token(index)))
     }
 
     /// Where token `index` starts, or the end of the text past the last token.
@@ -141,12 +159,8 @@ pub(super) fn edit_script(
             added: 0..new.text.len(),
         }];
     }
-    let before: Vec<&str> = (0..old.tokens.len())
-        .map(|index| old.token(index))
-        .collect();
-    let after: Vec<&str> = (0..new.tokens.len())
-        .map(|index| new.token(index))
-        .collect();
+    let before: Vec<Item<'_>> = (0..old.tokens.len()).map(|index| old.item(index)).collect();
+    let after: Vec<Item<'_>> = (0..new.tokens.len()).map(|index| new.item(index)).collect();
     let mut script = Script {
         old,
         new,
@@ -233,16 +247,17 @@ impl<'a> Script<'a> {
         }
     }
 
-    /// Token `i` of the old side and token `j` of the new one, the same text, with the gap
-    /// before each.
+    /// Token `i` of the old side and token `j` of the new one, which the proof compares alike,
+    /// with the gap before each: the same text, or else layout.
     fn keep(&mut self, i: usize, j: usize) {
         let (old, new) = (self.old, self.new);
         self.both_gap(i, j);
-        self.push(
-            EditKind::Same,
-            old.start(i)..old.end(i),
-            new.start(j)..new.end(j),
-        );
+        let kind = if old.token(i) == new.token(j) {
+            EditKind::Same
+        } else {
+            EditKind::Layout
+        };
+        self.push(kind, old.start(i)..old.end(i), new.start(j)..new.end(j));
     }
 
     /// The gap both sides have before old token `i` and new token `j`, judged by their keys:
@@ -362,14 +377,15 @@ impl<'a> Script<'a> {
         let lead = tokens.get(&(self.at(side)..first.start));
         let trail = tokens.get(&(last.end..tokens.start(next)));
         // A run of whole lines: it starts a line, after a line break or at the chunk's start, and
-        // a line break ends it. The line break before it and the indentation after it are the
-        // other side's gap, and the lines between are the change.
-        let head = lead.rfind('\n').map_or(0, |at| at + 1);
+        // a line break ends it. The line breaks before it that the other side's gap has too and
+        // the indentation after it are that gap, and the lines between, blank lines before the
+        // run included, are the change.
         if let Some(line_end) = trail.find('\n')
-            && (head > 0 || self.at(side) == 0)
             && let rest = trail.get(line_end + 1..).unwrap_or_default()
-            && other_gap.len() == head + rest.len()
-            && other_gap.starts_with(lead.get(..head).unwrap_or_default())
+            && let Some(head) = other_gap.len().checked_sub(rest.len())
+            && let Some(shared) = lead.get(..head)
+            && (shared.ends_with('\n') || (head == 0 && self.at(side) == 0))
+            && other_gap.starts_with(shared)
             && other_gap.ends_with(rest)
         {
             let other_at = self.at(other);
