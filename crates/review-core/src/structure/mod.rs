@@ -365,6 +365,15 @@ pub enum Fallback {
         /// The one-based line where the package starts.
         line: usize,
     },
+    /// A lockfile version is in a format Cargo does not write: Cargo marks those it writes with
+    /// `version = 3` or `4`, and none before them.
+    #[error("the {} version has lockfile format {found}, which is not read", version(*.side))]
+    LockfileFormat {
+        /// The version.
+        side: Side,
+        /// The format it names, as spelled.
+        found: String,
+    },
     /// A lockfile version lists one package, by its name, source and version, twice.
     #[error("the {} version lists a package twice, again at line {line}", version(*.side))]
     RepeatedPackage {

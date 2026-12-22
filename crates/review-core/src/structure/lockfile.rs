@@ -11,22 +11,33 @@
 //! - For one name and source, the records left pair as a version move only when exactly one is
 //!   left on each side: two versions replaced by two others are two removals and two additions,
 //!   since nothing says which became which.
+//! - A package without a source, a workspace member or a path dependency, never moves: Cargo
+//!   records no path, so two records of one name may be different packages.
 //! - Every other record is an addition or a removal: a package renamed, or a Git package whose
 //!   pinned commit changed, which is part of its source.
 //!
-//! What changed outside the packages, such as the lockfile's own `version` or a comment, is
-//! found by its data too, as the lines that hold it, so a reader of the packages learns that the
-//! text holds more.
+//! An empty version, which stands for one the file does not have, lists no package, so every
+//! package of an added or deleted lockfile is added or removed. Only the formats Cargo writes
+//! are read: those it marks with `version = 3` or `4`, and the unmarked ones before them.
+//!
+//! What changed outside the packages is left to the text: the diff holds the lines of the
+//! changed packages' records, and a text unit that changes any other line changes the lockfile
+//! outside them, as [`Changes::units_changing_outside`](crate::view::Changes::units_changing_outside)
+//! finds.
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use super::align::{Budget, Element};
-use super::tree::{Document, Member, Shape, Value, line_at};
-use super::{Fallback, Limits, toml};
+use super::tree::{Document, Member, Shape, Value};
+use super::{Fallback, Limits, LineStarts, toml};
 use crate::view::Side;
 
-/// A package as one version of a lockfile records it.
+/// The lockfile formats Cargo marks with a `version`, which are read with the unmarked ones
+/// before them.
+const FORMATS: [i64; 2] = [3, 4];
+
+/// A package as one version of a lockfile records it, in a change.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Package {
     /// Its name.
@@ -37,9 +48,9 @@ pub struct Package {
     /// a Git repository with its pinned commit; none for a workspace member or a path
     /// dependency, which Cargo records without one.
     pub source: Option<String>,
-    /// The zero-based lines of its record in that version, from its `[[package]]` header
-    /// through its last member.
-    pub lines: Range<usize>,
+    /// The zero-based lines of that version that hold what changed of it, in order: all of its
+    /// record for a package only that version has, else the members that differ.
+    pub changed: Vec<Range<usize>>,
 }
 
 /// What changed between two versions of a lockfile.
@@ -48,13 +59,16 @@ pub struct LockfileDiff {
     /// The package changes, in the order of their packages' names; one name's in the new
     /// version's order, its removals last.
     pub packages: Vec<PackageChange>,
-    /// The zero-based lines of the old version that hold what changed outside the packages: a
-    /// member of the lockfile other than `package`, such as its `version`, that the new version
-    /// has otherwise or not at all, and a comment the new version does not have.
-    pub old_outside: Vec<Range<usize>>,
-    /// The zero-based lines of the new version that hold what changed outside the packages, as
-    /// [`Self::old_outside`] says of the old one.
-    pub new_outside: Vec<Range<usize>>,
+    /// The names whose packages come from more than one source across both versions, which
+    /// only their sources tell apart.
+    pub shared_names: HashSet<String>,
+    /// The zero-based lines of the old version that hold the changed packages' records, sorted
+    /// and apart: each of a record's declarations with the blank lines next to it. A comment
+    /// between records is the lockfile's own.
+    pub old_listed: Vec<Range<usize>>,
+    /// The zero-based lines of the new version that hold the changed packages' records, as
+    /// [`Self::old_listed`] says of the old one.
+    pub new_listed: Vec<Range<usize>>,
 }
 
 /// How one package changed between two versions of a lockfile.
@@ -112,53 +126,55 @@ impl PackageChange {
     }
 }
 
-/// Compares `old` with `new`, two versions of a `Cargo.lock`, package by package, and finds
-/// where they differ outside the packages.
+/// Compares `old` with `new`, two versions of a `Cargo.lock`, package by package.
 ///
 /// # Errors
 ///
 /// Returns a [`Fallback`] when a version is not valid TOML or exceeds the reader's bounds,
-/// [`Fallback::Package`] when it has a package without a name and a version as strings or a
-/// `package` that is no list of tables, and [`Fallback::RepeatedPackage`] when it lists one
-/// name, source and version twice.
+/// [`Fallback::LockfileFormat`] when it is in a format Cargo does not write, [`Fallback::Package`]
+/// when it has a package without a name and a version as strings or a `package` that is no
+/// list of tables, and [`Fallback::RepeatedPackage`] when it lists one name, source and
+/// version twice.
 pub fn diff_cargo_lock(old: &str, new: &str) -> Result<LockfileDiff, Fallback> {
     let limits = Limits::default();
     let old_document = toml::read(old, Side::Base, &limits)?;
     let new_document = toml::read(new, Side::Head, &limits)?;
-    let old_records = records(&old_document, Side::Base)?;
-    let new_records = records(&new_document, Side::Head)?;
+    let old = Version::read(&old_document, Side::Base)?;
+    let new = Version::read(&new_document, Side::Head)?;
     let budget = Budget::new(&limits);
-    let old_by_identity: HashMap<Identity<'_>, &Record<'_>> = old_records
+    let differing =
+        |before: &Record<'_>, after: &Record<'_>| changed_keys(&old, before, &new, after, &budget);
+    let old_by_identity: HashMap<Identity<'_>, &Record<'_>> = old
+        .records
         .iter()
         .map(|record| (record.identity(), record))
         .collect();
+    let mut changes = Vec::new();
+    let mut old_listed: Vec<&Record<'_>> = Vec::new();
+    let mut new_listed: Vec<&Record<'_>> = Vec::new();
 
     // Records with the same name, source and version
     let mut paired: HashSet<Identity<'_>> = HashSet::new();
     let mut new_left = Vec::new();
-    let mut changes = Vec::new();
-    for record in &new_records {
-        let Some(before) = old_by_identity.get(&record.identity()) else {
+    for record in &new.records {
+        let Some(&before) = old_by_identity.get(&record.identity()) else {
             new_left.push(record);
             continue;
         };
         paired.insert(record.identity());
-        let keys = changed_keys(
-            &old_document,
-            before.value,
-            &new_document,
-            record.value,
-            &budget,
-        );
+        let keys = differing(before, record);
         if !keys.is_empty() {
             changes.push(PackageChange::Changed {
-                old: before.package.clone(),
-                new: record.package.clone(),
+                old: old.package(before, Some(&keys)),
+                new: new.package(record, Some(&keys)),
                 keys,
             });
+            old_listed.push(before);
+            new_listed.push(record);
         }
     }
-    let old_left: Vec<&Record<'_>> = old_records
+    let old_left: Vec<&Record<'_>> = old
+        .records
         .iter()
         .filter(|record| !paired.contains(&record.identity()))
         .collect();
@@ -171,77 +187,130 @@ pub fn diff_cargo_lock(old: &str, new: &str) -> Result<LockfileDiff, Fallback> {
     for &record in &new_left {
         left.entry(record.origin()).or_default().new += 1;
     }
-    let moved_from = |record: &Record<'_>| left.get(&record.origin()).and_then(Left::moved);
+    let moved_from = |record: &Record<'_>| {
+        // Without a source, two records of one name may be different packages.
+        record.source.as_ref()?;
+        left.get(&record.origin()).and_then(Left::moved)
+    };
 
     // Moves and additions in the new version's order, then removals in the old one's
     for record in new_left {
+        new_listed.push(record);
         changes.push(match moved_from(record) {
-            Some(before) => PackageChange::Moved {
-                old: before.package.clone(),
-                new: record.package.clone(),
-            },
+            Some(before) => {
+                let keys = differing(before, record);
+                PackageChange::Moved {
+                    old: old.package(before, Some(&keys)),
+                    new: new.package(record, Some(&keys)),
+                }
+            }
             None => PackageChange::Added {
-                new: record.package.clone(),
+                new: new.package(record, None),
             },
         });
     }
     for record in old_left {
+        old_listed.push(record);
         if moved_from(record).is_none() {
             changes.push(PackageChange::Removed {
-                old: record.package.clone(),
+                old: old.package(record, None),
             });
         }
     }
     changes.sort_by(|left, right| left.name().cmp(right.name()));
     Ok(LockfileDiff {
         packages: changes,
-        old_outside: outside(&old_document, &new_document, &budget),
-        new_outside: outside(&new_document, &old_document, &budget),
+        shared_names: shared_names(&old.records, &new.records),
+        old_listed: old.listed(&old_listed),
+        new_listed: new.listed(&new_listed),
     })
 }
 
-/// The lines of `document` that hold what `other`, the lockfile's other version, has otherwise
-/// or not at all outside the packages: its members other than `package`, and its comments.
-fn outside(document: &Document<'_>, other: &Document<'_>, budget: &Budget) -> Vec<Range<usize>> {
-    let (Shape::Object(members), Shape::Object(others)) = (&document.root.shape, &other.root.shape)
-    else {
-        return Vec::new();
-    };
-    let changed = members.iter().filter(|member| {
-        member.key != "package"
-            && find(others, &member.key).is_none_or(|kept| {
-                Element {
-                    document,
-                    value: &member.value,
-                    budget,
-                } != Element {
-                    document: other,
-                    value: kept,
-                    budget,
-                }
-            })
-    });
-    let kept: HashSet<&str> = other
-        .trivia
-        .comments
-        .iter()
-        .filter_map(|bytes| comment(other.source, bytes))
-        .collect();
-    let comments =
-        document.trivia.comments.iter().filter(|bytes| {
-            comment(document.source, bytes).is_none_or(|text| !kept.contains(text))
-        });
-    changed
-        .flat_map(|member| document.fragments(&member.value, Some(member)))
-        .chain(comments.cloned())
-        .map(|bytes| lines(document.source, &bytes))
-        .collect()
+/// One version of a lockfile as read: its document, where its lines start, and its package
+/// records in order.
+struct Version<'d> {
+    document: &'d Document<'d>,
+    lines: LineStarts,
+    records: Vec<Record<'d>>,
 }
 
-/// The zero-based lines of `source` that `bytes` spans.
-fn lines(source: &str, bytes: &Range<usize>) -> Range<usize> {
-    let last = bytes.end.saturating_sub(1).max(bytes.start);
-    line_at(source, bytes.start) - 1..line_at(source, last)
+impl<'d> Version<'d> {
+    /// Reads `document`, the `side` version of a lockfile.
+    fn read(document: &'d Document<'d>, side: Side) -> Result<Self, Fallback> {
+        format(document, side)?;
+        let lines = LineStarts::of(document.source);
+        let records = records(document, &lines, side)?;
+        Ok(Self {
+            document,
+            lines,
+            records,
+        })
+    }
+
+    /// `record` as a change shows it, the members `keys` changed, or all of it when none are
+    /// named.
+    fn package(&self, record: &Record<'_>, keys: Option<&[String]>) -> Package {
+        let mut stretches = match keys {
+            None => self.document.fragments(record.value, None),
+            Some(keys) => record
+                .members
+                .iter()
+                .filter(|member| keys.contains(&member.key))
+                .flat_map(|member| self.document.fragments(&member.value, Some(member)))
+                .collect(),
+        };
+        stretches.sort_by_key(|stretch| stretch.start);
+        Package {
+            name: record.name.clone(),
+            version: record.version.clone(),
+            source: record.source.clone(),
+            changed: stretches
+                .iter()
+                .map(|stretch| self.lines.spanned(stretch))
+                .collect(),
+        }
+    }
+
+    /// The lines of `records`, sorted and apart: each of their declarations with the blank
+    /// lines next to it.
+    fn listed(&self, records: &[&Record<'_>]) -> Vec<Range<usize>> {
+        let mut lines: Vec<Range<usize>> = records
+            .iter()
+            .flat_map(|record| self.document.fragments(record.value, None))
+            .map(|stretch| {
+                let mut lines = self.lines.spanned(&stretch);
+                while lines.start > 0 && self.blank(lines.start - 1) {
+                    lines.start -= 1;
+                }
+                while self.blank(lines.end) {
+                    lines.end += 1;
+                }
+                lines
+            })
+            .collect();
+        lines.sort_by_key(|lines| lines.start);
+        let mut joined: Vec<Range<usize>> = Vec::with_capacity(lines.len());
+        for next in lines {
+            match joined.last_mut() {
+                Some(last) if next.start <= last.end => last.end = last.end.max(next.end),
+                _ => joined.push(next),
+            }
+        }
+        joined
+    }
+
+    /// Whether this version has the zero-based line `line` and it holds only whitespace; the
+    /// end of a text whose last line ends is no line.
+    fn blank(&self, line: usize) -> bool {
+        let source = self.document.source;
+        let Some(start) = self.lines.start(line).filter(|&start| start < source.len()) else {
+            return false;
+        };
+        let end = self.lines.start(line + 1).unwrap_or(source.len());
+        source
+            .get(start..end)
+            .is_some_and(|text| text.trim().is_empty())
+    }
 }
 
 /// A package's name and source, whose versions are what a lockfile moves.
@@ -278,35 +347,70 @@ impl<'r> Left<'r> {
     }
 }
 
-/// A package's record as read, with its value in the document, whose other members a change
-/// at the same version is told by.
+/// A package's record as read.
 struct Record<'d> {
-    package: Package,
+    name: String,
+    version: String,
+    source: Option<String>,
+    /// Its value in the document, whose declarations are where it is.
     value: &'d Value,
+    /// Its members, by which a change at the same version is told.
+    members: &'d [Member],
 }
 
 impl Record<'_> {
     fn identity(&self) -> Identity<'_> {
         Identity {
             origin: self.origin(),
-            version: &self.package.version,
+            version: &self.version,
         }
     }
 
     fn origin(&self) -> Origin<'_> {
         Origin {
-            name: &self.package.name,
-            source: self.package.source.as_deref(),
+            name: &self.name,
+            source: self.source.as_deref(),
         }
     }
 }
 
-/// The package records of `document`, the `side` version of a lockfile, in order; none when it
-/// has no `package` list, as a lockfile of a workspace without packages has none.
-fn records<'d>(document: &'d Document<'d>, side: Side) -> Result<Vec<Record<'d>>, Fallback> {
+/// Checks that `document`, the `side` version of a lockfile, is in a format Cargo writes: one
+/// it marks with a `version` of [`FORMATS`], or none, as the formats before them.
+fn format(document: &Document<'_>, side: Side) -> Result<(), Fallback> {
+    let Shape::Object(members) = &document.root.shape else {
+        return Ok(());
+    };
+    let Some(marked) = find(members, "version") else {
+        return Ok(());
+    };
+    let spelled = document
+        .source
+        .get(marked.bytes.clone())
+        .unwrap_or_default();
+    let format = spelled
+        .parse::<toml_edit::Value>()
+        .ok()
+        .and_then(|value| value.as_integer());
+    if format.is_some_and(|format| FORMATS.contains(&format)) {
+        return Ok(());
+    }
+    Err(Fallback::LockfileFormat {
+        side,
+        found: spelled.to_owned(),
+    })
+}
+
+/// The package records of `document`, the `side` version of a lockfile whose lines start at
+/// `lines`, in order; none when it has no `package` list, as a lockfile of a workspace without
+/// packages has none.
+fn records<'d>(
+    document: &'d Document<'d>,
+    lines: &LineStarts,
+    side: Side,
+) -> Result<Vec<Record<'d>>, Fallback> {
     let unreadable = |bytes: &Range<usize>| Fallback::Package {
         side,
-        line: line_at(document.source, bytes.start),
+        line: lines.line(bytes.start) + 1,
     };
     let Shape::Object(members) = &document.root.shape else {
         return Ok(Vec::new());
@@ -317,18 +421,12 @@ fn records<'d>(document: &'d Document<'d>, side: Side) -> Result<Vec<Record<'d>>
     let Shape::Array(elements) = &list.value.shape else {
         return Err(unreadable(&list.key_bytes));
     };
-    let mut seen: HashSet<Identity<'_>> = HashSet::new();
     let mut records = Vec::with_capacity(elements.len());
     for element in elements {
         let Shape::Object(fields) = &element.shape else {
             return Err(unreadable(&element.bytes));
         };
-        let text = |key: &str| {
-            fields
-                .iter()
-                .find(|field| field.key == key)
-                .map(|field| string(document, &field.value))
-        };
+        let text = |key: &str| find(fields, key).map(|value| string(document, value));
         let (Some(Some(name)), Some(Some(version))) = (text("name"), text("version")) else {
             return Err(unreadable(&element.bytes));
         };
@@ -338,20 +436,19 @@ fn records<'d>(document: &'d Document<'d>, side: Side) -> Result<Vec<Record<'d>>
             Some(None) => return Err(unreadable(&element.bytes)),
         };
         records.push(Record {
-            package: Package {
-                name,
-                version,
-                source,
-                lines: lines(document.source, &element.bytes),
-            },
+            name,
+            version,
+            source,
             value: element,
+            members: fields,
         });
     }
+    let mut seen: HashSet<Identity<'_>> = HashSet::new();
     for record in &records {
         if !seen.insert(record.identity()) {
             return Err(Fallback::RepeatedPackage {
                 side,
-                line: record.package.lines.start + 1,
+                line: lines.line(record.value.bytes.start) + 1,
             });
         }
     }
@@ -368,44 +465,54 @@ fn string(document: &Document<'_>, value: &Value) -> Option<String> {
     parsed.as_str().map(str::to_owned)
 }
 
-/// The members of `old` and `new`, two records of one package, whose values differ or that
-/// only one has: the new record's in its order, then the old one's.
+/// The members of `before` in `old` and `after` in `new`, two records of one package, whose
+/// values differ or that only one has: the new record's in its order, then the old one's.
 fn changed_keys(
-    old_document: &Document<'_>,
-    old: &Value,
-    new_document: &Document<'_>,
-    new: &Value,
+    old: &Version<'_>,
+    before: &Record<'_>,
+    new: &Version<'_>,
+    after: &Record<'_>,
     budget: &Budget,
 ) -> Vec<String> {
-    let (Shape::Object(old_members), Shape::Object(new_members)) = (&old.shape, &new.shape) else {
-        return Vec::new();
-    };
-    let same = |old: &Value, new: &Value| {
+    let same = |was: &Value, is: &Value| {
         Element {
-            document: old_document,
-            value: old,
+            document: old.document,
+            value: was,
             budget,
         } == Element {
-            document: new_document,
-            value: new,
+            document: new.document,
+            value: is,
             budget,
         }
     };
-    let changed = new_members.iter().filter(|member| {
-        find(old_members, &member.key).is_none_or(|before| !same(before, &member.value))
+    let changed = after.members.iter().filter(|member| {
+        find(before.members, &member.key).is_none_or(|was| !same(was, &member.value))
     });
-    let removed = old_members
+    let removed = before
+        .members
         .iter()
-        .filter(|member| find(new_members, &member.key).is_none());
+        .filter(|member| find(after.members, &member.key).is_none());
     changed
         .chain(removed)
         .map(|member| member.key.clone())
         .collect()
 }
 
-/// The text of the comment at `bytes` in `source`, without the whitespace around it.
-fn comment<'s>(source: &'s str, bytes: &Range<usize>) -> Option<&'s str> {
-    source.get(bytes.clone()).map(str::trim)
+/// The names whose records in `old` and `new`, a lockfile's two versions, come from more than
+/// one source.
+fn shared_names(old: &[Record<'_>], new: &[Record<'_>]) -> HashSet<String> {
+    let mut sources: HashMap<&str, HashSet<Option<&str>>> = HashMap::new();
+    for record in old.iter().chain(new) {
+        sources
+            .entry(&record.name)
+            .or_default()
+            .insert(record.source.as_deref());
+    }
+    sources
+        .into_iter()
+        .filter(|(_, sources)| sources.len() > 1)
+        .map(|(name, _)| name.to_owned())
+        .collect()
 }
 
 /// The value of `members`' member `key`, if it has one.
@@ -476,8 +583,8 @@ mod tests {
             .collect())
     }
 
-    /// One version moved reads as one move, whatever its checksum did, and its lines are its
-    /// record's in each version.
+    /// One version moved reads as one move, whatever its checksum did, and what changed of it
+    /// is its version's and its checksum's lines in each version.
     #[test]
     fn one_version_moved() -> eyre::Result<()> {
         let old = [
@@ -490,13 +597,98 @@ mod tests {
         ];
         assert_eq!(described(&old, &new)?, ["tallow 1.0.216 -> 1.0.217"]);
 
-        let changes = diff_cargo_lock(&lockfile(&old), &lockfile(&new))?.packages;
-        let [Some(before), Some(after)] = changes[0].records() else {
-            eyre::bail!("a move has both records: {changes:?}");
+        let diff = diff_cargo_lock(&lockfile(&old), &lockfile(&new))?;
+        let [Some(before), Some(after)] = diff.packages[0].records() else {
+            eyre::bail!("a move has both records: {:?}", diff.packages);
         };
         // The header comments, `version = 4`, a blank line and `quill`'s record come first.
-        assert_eq!(before.lines, 10..15);
-        assert_eq!(after.lines, 10..15);
+        assert_eq!(before.changed, [12..13, 14..15]);
+        assert_eq!(after.changed, [12..13, 14..15]);
+        // `tallow`'s record with the blank line before it, which parts it from `quill`'s.
+        assert_eq!(diff.old_listed, std::slice::from_ref(&(9..15)));
+        assert_eq!(diff.new_listed, std::slice::from_ref(&(9..15)));
+        Ok(())
+    }
+
+    /// A package without a source never moves: Cargo records no path, so two versions of one
+    /// name may be different packages.
+    #[test]
+    fn a_package_without_a_source() -> eyre::Result<()> {
+        let local = |version: &str| {
+            formatdoc! {r#"
+                [[package]]
+                name = "loom"
+                version = "{version}"
+            "#}
+        };
+        assert_eq!(
+            described(&[local("0.1.0")], &[local("0.2.0")])?,
+            ["+ loom 0.2.0", "- loom 0.1.0"]
+        );
+        Ok(())
+    }
+
+    /// A name from two sources is told apart by its sources wherever either version has both,
+    /// though only one of them changed.
+    #[test]
+    fn a_name_from_two_sources() -> eyre::Result<()> {
+        let private = |version: &str| {
+            formatdoc! {r#"
+                [[package]]
+                name = "quill"
+                version = "{version}"
+                source = "registry+https://registry.example.com/index"
+            "#}
+        };
+        let old = lockfile(&[registry("quill", "0.4.1", "aa"), private("0.4.1")]);
+        let new = lockfile(&[registry("quill", "0.4.1", "aa"), private("0.5.0")]);
+        let diff = diff_cargo_lock(&old, &new)?;
+        assert_eq!(diff.packages.len(), 1);
+        assert!(
+            diff.shared_names.contains("quill"),
+            "{:?}",
+            diff.shared_names
+        );
+        Ok(())
+    }
+
+    /// A record split around another table shows what changed of it in its own declarations
+    /// only, never in the table between them.
+    #[test]
+    fn a_record_split_around_another_table() -> eyre::Result<()> {
+        let split = |note: &str, flag: bool| {
+            formatdoc! {r#"
+                [[package]]
+                name = "quill"
+                version = "0.4.1"
+
+                [metadata]
+                note = "{note}"
+
+                [package.extra]
+                flag = {flag}
+            "#}
+        };
+        let diff = diff_cargo_lock(&split("one", false), &split("two", true))?;
+        let [PackageChange::Changed { old, new, keys }] = diff.packages.as_slice() else {
+            eyre::bail!("one package changed: {:?}", diff.packages);
+        };
+        assert_eq!(keys, &["extra"]);
+        assert_eq!(old.changed, std::slice::from_ref(&(7..9)));
+        assert_eq!(new.changed, std::slice::from_ref(&(7..9)));
+        // The record's declarations, with the blank lines next to them, around `[metadata]`.
+        assert_eq!(diff.new_listed, [0..4, 6..9]);
+        Ok(())
+    }
+
+    /// A version the file does not have reads as empty, so an added lockfile lists its
+    /// packages as added.
+    #[test]
+    fn an_added_lockfile() -> eyre::Result<()> {
+        let new = [registry("quill", "0.4.1", "aa")];
+        let diff = diff_cargo_lock("", &lockfile(&new))?;
+        assert_eq!(diff.packages.len(), 1);
+        assert!(matches!(diff.packages[0], PackageChange::Added { .. }));
         Ok(())
     }
 
@@ -617,24 +809,22 @@ mod tests {
         Ok(())
     }
 
-    /// The lockfile's own version and a comment that changed are found outside the packages,
-    /// by their lines; a comment that only moved is no change.
+    /// Only the lockfile formats Cargo writes are read: those it marks with `version = 3` or
+    /// `4`, and the unmarked ones before them.
     #[test]
-    fn changes_outside_the_packages() -> eyre::Result<()> {
+    fn only_the_formats_cargo_writes() -> eyre::Result<()> {
         let packages = [registry("quill", "0.4.1", "aa")];
-        let old = lockfile(&packages);
-        let new = old.replacen("version = 4", "version = 5", 1).replacen(
-            "# It is not intended",
-            "# It is never intended",
-            1,
+        let marked = lockfile(&packages);
+        let unmarked = marked.replacen("version = 4\n", "", 1);
+        let next = marked.replacen("version = 4", "version = 5", 1);
+        assert_eq!(diff_cargo_lock(&unmarked, &marked)?.packages, []);
+        assert_eq!(
+            diff_cargo_lock(&marked, &next),
+            Err(Fallback::LockfileFormat {
+                side: Side::Head,
+                found: "5".to_owned()
+            })
         );
-        let diff = diff_cargo_lock(&old, &new)?;
-        assert_eq!(diff.packages, []);
-        assert_eq!(diff.old_outside, [2..3, 1..2]);
-        assert_eq!(diff.new_outside, [2..3, 1..2]);
-
-        let unchanged = diff_cargo_lock(&old, &old)?;
-        assert_eq!(unchanged, super::LockfileDiff::default());
         Ok(())
     }
 

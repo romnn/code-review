@@ -201,7 +201,7 @@ impl Host {
         }
     }
 
-    pub(super) fn dispatch(&mut self, action: Action) {
+    fn dispatch(&mut self, action: Action) {
         self.try_update(|model| model.dispatch(action));
     }
 
@@ -305,7 +305,7 @@ impl Host {
         self.try_update(present_at_scroll_offset);
     }
 
-    pub(super) fn present_current(&mut self) {
+    fn present_current(&mut self) {
         self.try_update(present_at_scroll_offset);
     }
 
@@ -4730,7 +4730,7 @@ fn text_press(row: usize, col: usize) -> TextPress {
 }
 
 /// Runs a frame's layout phase in the fixed window, as a front end does before it draws.
-pub(super) fn lay_out(host: &mut Host) {
+fn lay_out(host: &mut Host) {
     host.update(|model| layout_frame(model, fixed_window(), Instant::now()));
 }
 
@@ -20861,17 +20861,31 @@ fn lockfile_review(dir: &Path) -> Review {
     )
 }
 
-/// The window over `review` in the hunks view, with `path`'s diff open and focused, settled.
-fn hunks_shown(review: Review, path: &str) -> Host {
+/// The window over `review` in `view`, with its `Cargo.lock`'s diff open and focused, settled.
+fn lockfile_shown(review: Review, view: crate::config::DiffView) -> Host {
     let mut settings = settings();
-    settings.appearance.applied.view = crate::config::DiffView::Hunks;
+    settings.appearance.applied.view = view;
     let mut host = Host::open_with(review, settings);
-    host.update(|model| model.show_file(path));
+    host.update(|model| model.show_file("Cargo.lock"));
     host.settle();
     host.present_current();
     host.dispatch(Action::FocusDiff);
     lay_out(&mut host);
     host
+}
+
+/// Both views.
+const VIEWS: [crate::config::DiffView; 2] = [
+    crate::config::DiffView::Hunks,
+    crate::config::DiffView::File,
+];
+
+/// Dispatches `action` on the frame shown now, and lays out what follows once it settles.
+fn act(host: &mut Host, action: Action) {
+    host.present_current();
+    host.dispatch(action);
+    host.settle();
+    lay_out(host);
 }
 
 /// What the rows of a lockfile's packages say, in order.
@@ -20886,6 +20900,14 @@ fn package_rows(model: &Model) -> Vec<String> {
         .collect()
 }
 
+/// The code the selected hunk's own rows show, a line each.
+fn selected_code(model: &Model) -> Vec<String> {
+    let rows = model
+        .rows
+        .rows_on_screen(model.hunk_rows[model.hunk().unwrap()].clone());
+    cells_in(model, rows).map(|cell| cell.own_code()).collect()
+}
+
 /// Whether no unit of `path` is marked or has a mark saving.
 fn marks_nothing(model: &Model, path: &str) -> bool {
     model.pending.is_empty()
@@ -20896,32 +20918,66 @@ fn marks_nothing(model: &Model, path: &str) -> bool {
         })
 }
 
-/// In the hunks view a lockfile lists its packages' changes in place of its rules, then how
-/// many hunks change it outside them, none of them a hunk, so no bar shows.
+/// Either view lists a lockfile's packages' changes in place of its text, then how many hunks
+/// change it outside them, none of them a hunk, so no bar shows.
 #[test]
-fn a_lockfile_lists_its_packages_in_the_hunks_view() {
-    let dir = tempfile::tempdir().unwrap();
-    let host = hunks_shown(lockfile_review(dir.path()), "Cargo.lock");
-    let model = host.model();
-    assert!(model.shows_data());
-    assert_eq!(
-        package_rows(model),
-        [
-            "tallow 1.0.0 → 1.1.0",
-            "1 hunk changes the lockfile outside its packages"
-        ]
-    );
-    assert!(model.rows.all_rows().iter().all(|row| row.hunk.is_none()));
-    assert_eq!(
-        model.data_state(),
-        Some(DataState::Shown {
-            entries: 1,
-            moves: 0,
-            entry: 0,
-            pointer: None,
-            text_only: 1,
-        })
-    );
+fn a_lockfile_lists_its_packages_in_either_view() {
+    for view in VIEWS {
+        let dir = tempfile::tempdir().unwrap();
+        let host = lockfile_shown(lockfile_review(dir.path()), view);
+        let model = host.model();
+        assert!(model.shows_data(), "{view:?}");
+        assert_eq!(
+            package_rows(model),
+            [
+                "tallow 1.0.0 → 1.1.0",
+                "1 hunk changes the lockfile outside these packages"
+            ],
+            "{view:?}"
+        );
+        assert!(
+            model.rows.all_rows().iter().all(|row| row.hunk.is_none()),
+            "{view:?}: no hunk shows"
+        );
+        assert_eq!(model.rows.wrapped, None, "{view:?}: nothing wraps");
+        assert_eq!(
+            model.data_state(),
+            Some(DataState::Shown {
+                entries: 1,
+                moves: 0,
+                entry: 0,
+                pointer: None,
+                text_only: 1,
+            }),
+            "{view:?}"
+        );
+    }
+}
+
+/// Enter on a package shows the text at its hunk in either view, the hunk's own rows showing
+/// its version, and `d` shows the packages again.
+#[test]
+fn enter_on_a_package_shows_its_hunk() {
+    for view in VIEWS {
+        let dir = tempfile::tempdir().unwrap();
+        let mut host = lockfile_shown(lockfile_review(dir.path()), view);
+        act(&mut host, Action::Activate);
+        let model = host.model();
+        assert!(!model.shows_data(), "{view:?}: the text shows");
+        assert!(
+            selected_code(model).contains(&r#"version = "1.1.0""#.to_owned()),
+            "{view:?}: {:?}",
+            selected_code(model)
+        );
+        assert_eq!(
+            status_text(model),
+            "Showing the text of tallow · d shows the packages again"
+        );
+        assert!(marks_nothing(model, "Cargo.lock"));
+
+        act(&mut host, Action::ToggleData);
+        assert_eq!(package_rows(host.model()).len(), 2, "{view:?}");
+    }
 }
 
 /// Enter on the count of the hunks that change the lockfile outside its packages shows the
@@ -20929,20 +20985,15 @@ fn a_lockfile_lists_its_packages_in_the_hunks_view() {
 #[test]
 fn enter_on_the_hunks_outside_the_packages_shows_them() {
     let dir = tempfile::tempdir().unwrap();
-    let mut host = hunks_shown(lockfile_review(dir.path()), "Cargo.lock");
+    let mut host = lockfile_shown(lockfile_review(dir.path()), crate::config::DiffView::Hunks);
     host.dispatch(Action::NextHunk);
-    host.present_current();
-    host.dispatch(Action::Activate);
-    host.settle();
-    lay_out(&mut host);
+    act(&mut host, Action::Activate);
     let model = host.model();
     assert!(!model.shows_data());
-    let rows = model
-        .rows
-        .rows_on_screen(model.hunk_rows[model.hunk().unwrap()].clone());
     assert!(
-        cells_in(model, rows).any(|cell| cell.own_code().contains("version = 4")),
-        "the hunk shows the lockfile's version"
+        selected_code(model).contains(&"version = 4".to_owned()),
+        "{:?}",
+        selected_code(model)
     );
     assert_eq!(
         status_text(model),
@@ -20955,191 +21006,316 @@ fn enter_on_the_hunks_outside_the_packages_shows_them() {
 /// package's text instead, its first hunk selected with its code shown, where the keys mark.
 #[test]
 fn a_review_key_on_a_package_shows_its_text() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut host = hunks_shown(lockfile_review(dir.path()), "Cargo.lock");
-    host.present_current();
-    host.dispatch(Action::ToggleApprove);
-    host.settle();
-    lay_out(&mut host);
-    let model = host.model();
-    assert!(!model.shows_data(), "the text shows");
-    assert!(marks_nothing(model, "Cargo.lock"));
-    let rows = model
-        .rows
-        .rows_on_screen(model.hunk_rows[model.hunk().unwrap()].clone());
-    assert!(
-        cells_in(model, rows).any(|cell| cell.own_code().contains(r#"version = "1.1.0""#)),
-        "the package's version shows"
-    );
-    assert_eq!(
-        status_text(model),
-        "Not marked: packages mark nothing; their text shows, where the keys mark."
-    );
+    for view in VIEWS {
+        let dir = tempfile::tempdir().unwrap();
+        let mut host = lockfile_shown(lockfile_review(dir.path()), view);
+        act(&mut host, Action::ToggleApprove);
+        let model = host.model();
+        assert!(!model.shows_data(), "{view:?}: the text shows");
+        assert!(marks_nothing(model, "Cargo.lock"));
+        assert!(
+            selected_code(model).contains(&r#"version = "1.1.0""#.to_owned()),
+            "{view:?}: {:?}",
+            selected_code(model)
+        );
+        assert_eq!(
+            status_text(model),
+            "Not marked: packages mark nothing; their text shows, where the keys mark."
+        );
 
-    // Its hunk now marks as any other.
-    host.present_current();
-    host.dispatch(Action::ToggleApprove);
-    assert_eq!(host.model().pending.len(), 1);
+        // Its hunk now marks as any other.
+        host.present_current();
+        host.dispatch(Action::ToggleApprove);
+        assert_eq!(host.model().pending.len(), 1, "{view:?}");
+    }
 }
 
-/// Space on a lockfile in the files, while its packages show, marks nothing: it shows the
-/// text, where Space marks the whole file.
+/// Space on a lockfile in the files, while its packages show, marks nothing in either view:
+/// it shows the text, where Space marks the whole file.
 #[test]
 fn space_on_a_lockfile_in_the_files_shows_its_text() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut host = hunks_shown(lockfile_review(dir.path()), "Cargo.lock");
-    host.present_current();
-    host.dispatch(Action::FocusTree);
-    host.review_frame();
-    host.dispatch(Action::ToggleApprove);
-    host.settle();
-    lay_out(&mut host);
-    let model = host.model();
-    assert!(!model.shows_data(), "the text shows");
-    assert!(marks_nothing(model, "Cargo.lock"));
-
-    host.present_current();
-    host.review_frame();
-    host.dispatch(Action::ToggleApprove);
-    let units = host.model().view().unwrap().units_of_file("Cargo.lock");
-    assert_eq!(
-        host.model().pending.len(),
-        units.len(),
-        "the whole file marks"
-    );
-}
-
-/// The file's first hunk's unit, and the unit of the hunk the keys act on, by what it adds.
-fn added_by_hunk(model: &Model) -> String {
-    let unit = model.rows.hunks[model.hunk().unwrap()].unit;
-    model
-        .view()
-        .unwrap()
-        .unit(unit)
-        .unwrap()
-        .chunk()
-        .unwrap()
-        .added
-        .clone()
-}
-
-/// The file view shows a lockfile's packages above its text, which keeps its rules in file
-/// order: the keys start on the first package, step from the packages into the hunks and back,
-/// and Enter or a review key on a package selects its hunk below, marking nothing.
-#[test]
-fn the_file_view_shows_a_lockfiles_packages_above_its_text() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut host = Host::open_with(lockfile_review(dir.path()), whole_file());
-    host.update(|model| model.show_file("Cargo.lock"));
-    host.settle();
-    host.present_current();
-    host.dispatch(Action::FocusDiff);
-    lay_out(&mut host);
-    let model = host.model();
-    assert_eq!(
-        package_rows(model),
-        [
-            "tallow 1.0.0 → 1.1.0",
-            "1 hunk changes the lockfile outside its packages"
-        ]
-    );
-    assert!(model.shows_data(), "the first package has the keys");
-    assert_eq!(model.hunk(), None);
-    assert_eq!(
-        model.rows.hunks.len(),
-        3,
-        "the text's hunks follow the packages"
-    );
-    let first_hunk = model
-        .rows
-        .all_rows()
-        .iter()
-        .position(|row| row.hunk.is_some())
-        .unwrap();
-    let last_package = model
-        .rows
-        .all_rows()
-        .iter()
-        .rposition(|row| row.kind() == rows::RowKind::Package)
-        .unwrap();
-    assert!(last_package < first_hunk, "the packages come first");
-
-    // Past the last package, its hunks; before the first hunk, the packages.
-    for step in [Action::NextHunk, Action::NextHunk] {
+    for view in VIEWS {
+        let dir = tempfile::tempdir().unwrap();
+        let mut host = lockfile_shown(lockfile_review(dir.path()), view);
         host.present_current();
-        host.dispatch(step);
-    }
-    assert!(!host.model().shows_data());
-    assert_eq!(host.model().hunk(), Some(0));
-    host.present_current();
-    host.dispatch(Action::PreviousHunk);
-    assert!(host.model().shows_data());
-    assert_eq!(
-        host.model().data_state().unwrap(),
-        DataState::Shown {
-            entries: 1,
-            moves: 0,
-            entry: 1,
-            pointer: None,
-            text_only: 1,
-        }
-    );
-
-    // Enter on a package selects its hunk where the text shows.
-    host.present_current();
-    host.dispatch(Action::FirstHunk);
-    host.present_current();
-    host.dispatch(Action::Activate);
-    host.settle();
-    lay_out(&mut host);
-    let model = host.model();
-    assert_eq!(package_rows(model).len(), 2, "the packages stay");
-    assert!(added_by_hunk(model).contains(r#"version = "1.1.0""#));
-    assert_eq!(status_text(model), "Showing the text of tallow.");
-
-    // A review key on a package marks nothing and selects its hunk too.
-    host.present_current();
-    host.dispatch(Action::FirstHunk);
-    host.present_current();
-    host.dispatch(Action::ToggleApprove);
-    host.settle();
-    lay_out(&mut host);
-    let model = host.model();
-    assert!(marks_nothing(model, "Cargo.lock"));
-    assert!(added_by_hunk(model).contains(r#"version = "1.1.0""#));
-
-    // `d` hides the packages.
-    host.present_current();
-    host.dispatch(Action::ToggleData);
-    host.settle();
-    lay_out(&mut host);
-    assert_eq!(package_rows(host.model()), Vec::<String>::new());
-}
-
-/// `f` from a lockfile's packages in the hunks view keeps the selected package selected above
-/// the text in the file view, and back.
-#[test]
-fn the_view_switch_keeps_the_selected_package() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut host = hunks_shown(lockfile_review(dir.path()), "Cargo.lock");
-    host.present_current();
-    host.dispatch(Action::NextHunk);
-    for view in ["file", "hunks"] {
-        host.present_current();
-        host.dispatch(Action::ToggleView);
+        host.dispatch(Action::FocusTree);
+        host.review_frame();
+        host.dispatch(Action::ToggleApprove);
         host.settle();
         lay_out(&mut host);
         let model = host.model();
-        assert!(model.shows_data(), "{view}: a package has the keys");
+        assert!(!model.shows_data(), "{view:?}: the text shows");
+        assert!(marks_nothing(model, "Cargo.lock"), "{view:?}");
+
+        host.present_current();
+        host.review_frame();
+        host.dispatch(Action::ToggleApprove);
+        let units = host.model().view().unwrap().units_of_file("Cargo.lock");
+        assert_eq!(
+            host.model().pending.len(),
+            units.len(),
+            "{view:?}: the whole file marks"
+        );
+    }
+}
+
+/// `f` keeps the selected package selected, and the packages in place of the text.
+#[test]
+fn the_view_switch_keeps_the_selected_package() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = lockfile_shown(lockfile_review(dir.path()), crate::config::DiffView::Hunks);
+    host.present_current();
+    host.dispatch(Action::NextHunk);
+    // To the file view and back.
+    for view in VIEWS.into_iter().rev() {
+        act(&mut host, Action::ToggleView);
+        let model = host.model();
+        assert_eq!(model.rows.presentation.view, view);
+        assert!(model.shows_data(), "{view:?}");
         assert_eq!(
             model.data_state().map(|state| match state {
                 DataState::Shown { entry, .. } => entry,
                 _ => usize::MAX,
             }),
             Some(1),
-            "{view}: the same package"
+            "{view:?}: the same package"
         );
     }
+}
+
+/// Enter on a package whose record another table splits shows the hunk of what changed of it,
+/// never one of the table between, which changes the lockfile outside the package.
+#[test]
+fn enter_on_a_split_package_skips_the_table_between() {
+    let dir = tempfile::tempdir().unwrap();
+    let lockfile = |note: &str, flag: bool| {
+        formatdoc! {r#"
+            version = 4
+
+            [[package]]
+            name = "quill"
+            version = "0.4.1"
+
+            [metadata]
+            note = "{note}"
+            first = 1
+            second = 2
+            third = 3
+            fourth = 4
+            fifth = 5
+            sixth = 6
+            seventh = 7
+
+            [package.extra]
+            flag = {flag}
+        "#}
+    };
+    let review = review_of(
+        dir.path(),
+        &[("Cargo.lock", lockfile("one", false))],
+        &[("Cargo.lock", lockfile("two", true))],
+    );
+    let mut host = lockfile_shown(review, crate::config::DiffView::Hunks);
+    assert_eq!(
+        package_rows(host.model()),
+        [
+            "quill 0.4.1 · extra changed",
+            "1 hunk changes the lockfile outside these packages"
+        ]
+    );
+    act(&mut host, Action::Activate);
+    let code = selected_code(host.model());
+    assert!(code.contains(&"flag = true".to_owned()), "{code:?}");
+    assert!(!code.iter().any(|line| line.contains("note")), "{code:?}");
+}
+
+/// The hunks outside the packages are found by their lines: a comment deleted of two alike
+/// counts, and a comment edited in a changed package's record does not.
+#[test]
+fn the_hunks_outside_the_packages_are_found_by_their_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = indoc! {r#"
+        # A note.
+        # A note.
+        version = 4
+
+        [[package]]
+        name = "quill"
+        version = "0.4.1"
+        dependencies = [
+         # pinned
+         "tallow",
+        ]
+    "#};
+    let new = indoc! {r#"
+        # A note.
+        version = 4
+
+        [[package]]
+        name = "quill"
+        version = "0.4.1"
+        dependencies = [
+         # pinned for now
+         "tallow",
+         "wick",
+        ]
+    "#};
+    let review = review_of(dir.path(), &[("Cargo.lock", old)], &[("Cargo.lock", new)]);
+    let mut host = lockfile_shown(review, crate::config::DiffView::Hunks);
+    assert_eq!(
+        package_rows(host.model()),
+        [
+            "quill 0.4.1 · dependencies changed",
+            "1 hunk changes the lockfile outside these packages"
+        ]
+    );
+    host.dispatch(Action::NextHunk);
+    act(&mut host, Action::Activate);
+    let code = selected_code(host.model());
+    assert!(code.contains(&"# A note.".to_owned()), "{code:?}");
+    assert!(!code.iter().any(|line| line.contains("pinned")), "{code:?}");
+}
+
+/// A lockfile whose packages are the same, as when only a blank line was added, shows its
+/// text under a line that says so.
+#[test]
+fn a_lockfile_without_a_package_change_shows_its_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = indoc! {r#"
+        version = 4
+
+        [[package]]
+        name = "quill"
+        version = "0.4.1"
+    "#};
+    let new = formatdoc! {"
+        {old}
+    "};
+    let review = review_of(
+        dir.path(),
+        &[("Cargo.lock", old.to_owned())],
+        &[("Cargo.lock", new)],
+    );
+    let host = lockfile_shown(review, crate::config::DiffView::Hunks);
+    let model = host.model();
+    assert!(!model.shows_data());
+    assert_eq!(model.rows.hunks.len(), 1, "its hunk shows");
+    assert!(
+        model
+            .rows
+            .all_rows()
+            .iter()
+            .filter_map(rows::Row::note)
+            .any(|note| note.text == "No package changed · d hides this"),
+        "the line says why"
+    );
+}
+
+/// Find lands on a package's row and selects it, as a click does.
+#[test]
+fn find_lands_on_a_package() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = lockfile_shown(lockfile_review(dir.path()), crate::config::DiffView::Hunks);
+    host.dispatch(Action::OpenFind);
+    host.update(|model| model.edit_field(Field::Find, "outside"));
+    host.update(|model| model.submit_field(Field::Find));
+    let model = host.model();
+    let found = model.current_match().expect("the count's row matches");
+    assert_eq!(model.rows.entry_at(found.row), Some(1));
+    assert_eq!(
+        model.data_state(),
+        Some(DataState::Shown {
+            entries: 1,
+            moves: 0,
+            entry: 1,
+            pointer: None,
+            text_only: 1,
+        })
+    );
+}
+
+/// Enter on a package shows its hunk's code where it folds as approved.
+#[test]
+fn enter_on_a_package_unfolds_its_approved_hunk() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = lockfile_shown(lockfile_review(dir.path()), crate::config::DiffView::Hunks);
+    let view = host.model().view().unwrap();
+    let unit = view
+        .units_of_file("Cargo.lock")
+        .into_iter()
+        .find(|&unit| {
+            let chunk = view.unit(unit).unwrap().chunk().unwrap();
+            chunk.added.contains(r#"version = "1.1.0""#)
+        })
+        .unwrap();
+    act(&mut host, Action::ToggleData);
+    act(&mut host, Action::FirstHunk);
+    for _ in 0..host.model().rows.hunks.len() {
+        if host.model().hunk_units() == [unit] {
+            break;
+        }
+        act(&mut host, Action::NextHunk);
+    }
+    assert_eq!(host.model().hunk_units(), [unit]);
+    act(&mut host, Action::ToggleApprove);
+    assert!(host.model().rows.is_folded(unit), "folded as approved");
+    act(&mut host, Action::ToggleData);
+    act(&mut host, Action::Activate);
+    let model = host.model();
+    assert!(!model.rows.is_folded(unit));
+    assert!(
+        selected_code(model).contains(&r#"version = "1.1.0""#.to_owned()),
+        "{:?}",
+        selected_code(model)
+    );
+}
+
+/// Enter on a package shows its hunk's code where it was folded by hand.
+#[test]
+fn enter_on_a_package_unfolds_its_hunk() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = lockfile_shown(lockfile_review(dir.path()), crate::config::DiffView::Hunks);
+    act(&mut host, Action::Activate);
+    let unit = host.model().hunk_units()[0];
+    act(&mut host, Action::ToggleFold);
+    assert!(host.model().rows.is_folded(unit), "folded by hand");
+    act(&mut host, Action::ToggleData);
+    assert!(host.model().shows_data());
+    act(&mut host, Action::Activate);
+    let model = host.model();
+    assert!(!model.rows.is_folded(unit));
+    assert!(
+        selected_code(model).contains(&r#"version = "1.1.0""#.to_owned()),
+        "{:?}",
+        selected_code(model)
+    );
+}
+
+/// An added lockfile lists every package as added.
+#[test]
+fn an_added_lockfile_lists_its_packages_as_added() {
+    let dir = tempfile::tempdir().unwrap();
+    let lockfile = indoc! {r#"
+        version = 4
+
+        [[package]]
+        name = "quill"
+        version = "0.4.1"
+        source = "registry+https://example.com/index"
+    "#};
+    let review = review_of(
+        dir.path(),
+        &[("README.md", "Notes.\n")],
+        &[("README.md", "Notes.\n"), ("Cargo.lock", lockfile)],
+    );
+    let host = lockfile_shown(review, crate::config::DiffView::Hunks);
+    assert_eq!(
+        package_rows(host.model()),
+        [
+            "+ quill 0.4.1",
+            "1 hunk changes the lockfile outside these packages"
+        ]
+    );
 }
 
 /// `d` back from a data view shows the text at the place it was left.

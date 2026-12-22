@@ -1,7 +1,7 @@
 //! A read-only view of one revision: its units with their states, interdiffs, notes, moves and
 //! progress counts.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use serde::Serialize;
@@ -1585,6 +1585,51 @@ impl Changes<'_> {
                 .changes_within(lines.clone())
                 .then(|| (unit, lines.clone()))
         })
+    }
+
+    /// Returns the units of the file shown at `path` that change a line outside `old` and `new`,
+    /// sorted stretches of lines apart of each version, and those without lines, such as a
+    /// mode change, in the file's order.
+    ///
+    /// The file's chunks of each version are sorted once and walked with its stretches, each
+    /// once.
+    #[must_use]
+    pub fn units_changing_outside(
+        &self,
+        path: &str,
+        old: &[Range<usize>],
+        new: &[Range<usize>],
+    ) -> Vec<UnitId> {
+        let mut outside = HashSet::new();
+        for (side, within) in [(Side::Base, old), (Side::Head, new)] {
+            let mut stretches = within.iter().peekable();
+            for (lines, _, unit) in self.chunks_by_line(path, side) {
+                if lines.len == 0 {
+                    continue;
+                }
+                while stretches
+                    .next_if(|stretch| stretch.end <= lines.start)
+                    .is_some()
+                {}
+                let inside = stretches.peek().is_some_and(|stretch| {
+                    stretch.start <= lines.start && lines.end() <= stretch.end
+                });
+                if !inside {
+                    outside.insert(unit);
+                }
+            }
+        }
+        self.diff
+            .files
+            .iter()
+            .filter(|file| file.display_path() == path)
+            .flat_map(|file| &file.units)
+            .filter(|&&index| {
+                outside.contains(&self.id(index))
+                    || self.diff.unit(index).and_then(Unit::chunk).is_none()
+            })
+            .map(|&index| self.id(index))
+            .collect()
     }
 
     /// Returns the unit of the file shown at `path` that shows the first of `head` and then of

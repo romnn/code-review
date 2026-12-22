@@ -7,7 +7,7 @@ use std::path::Path;
 
 use indoc::formatdoc;
 use review_core::demo::{DemoPaths, DemoRequest, prepare};
-use review_core::{Review, RevisionNumber, Standing};
+use review_core::{Review, RevisionNumber};
 
 use super::tests::{Host, fixed_window, lay_out, layout_frame, settings};
 use super::{Action, Model};
@@ -292,19 +292,13 @@ const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "generated-lockfile-with-its-manifest",
-        // The manifest's change shows; the lockfile reads as its packages' version moves, and
-        // a package's row shows its text, which nothing marked.
+        // The manifest's change shows; the lockfile reads as its packages' version moves.
         revisions: &[|shown| {
             shown.shows("Cargo.toml", &[r#"~ serde_json = "1.0.{133}[135]""#]);
             shown.lists(
                 "Cargo.lock",
                 RowKind::Package,
                 &["serde 1.0.216 → 1.0.217", "serde_json 1.0.133 → 1.0.135"],
-            );
-            shown.reveals(
-                "Cargo.lock",
-                "serde 1.0.216 → 1.0.217",
-                &[r#"~ version = "1.0.{216}[217]""#],
             );
         }],
     },
@@ -844,8 +838,6 @@ struct Shown {
     place: String,
     files: BTreeMap<String, Vec<ShownRow>>,
     failures: Vec<String>,
-    /// The window the rows were taken in, which the checks that act on it drive further.
-    host: Host,
 }
 
 /// Opens `review`, the revision `place` names, as the apps do, in the hunks view, unified, and
@@ -861,16 +853,26 @@ fn opened(review: Review, place: String) -> Shown {
         .view()
         .map(|view| view.files().into_iter().map(|file| file.path).collect())
         .unwrap_or_default();
-    let mut failures = Vec::new();
-    let mut files = BTreeMap::new();
+    let mut shown = Shown {
+        place,
+        files: BTreeMap::new(),
+        failures: Vec::new(),
+    };
     if paths.is_empty() {
-        failures.push(format!("{place}: changes no file"));
+        shown.fail("changes no file");
     }
     for path in paths {
         host.update(|model| model.show_file(&path));
         host.settle();
         let layout = &host.model().rows;
-        let rows = shown_rows(layout);
+        let rows: Vec<ShownRow> = layout
+            .all_rows()
+            .iter()
+            .map(|row| ShownRow {
+                kind: row.kind(),
+                text: spelled_row(row),
+            })
+            .collect();
         let showing = layout.files.first().map(|section| section.path.as_str());
         // A data view's rows belong to no hunk; its entries are where the keys stop.
         let stops = layout
@@ -880,36 +882,19 @@ fn opened(review: Review, place: String) -> Shown {
         if showing != Some(path.as_str())
             || !(stops || layout.all_rows().iter().any(|row| row.hunk.is_some()))
         {
-            failures.push(format!("{place}: {path} shows no hunk of its own"));
+            shown.fail(&format!("{path} shows no hunk of its own"));
         }
         let broken = broken_laws(layout);
         if !broken.is_empty() {
             let (broken, rows) = (broken.join("\n"), numbered(&rows));
-            failures.push(formatdoc! {"
-                {place}: {path} breaks the layout laws:
+            shown.fail(&formatdoc! {"
+                {path} breaks the layout laws:
                 {broken}
                 {rows}"});
         }
-        files.insert(path, rows);
+        shown.files.insert(path, rows);
     }
-    Shown {
-        place,
-        files,
-        failures,
-        host,
-    }
-}
-
-/// Every row `layout` shows, spelled out.
-fn shown_rows(layout: &crate::rows::Layout) -> Vec<ShownRow> {
-    layout
-        .all_rows()
-        .iter()
-        .map(|row| ShownRow {
-            kind: row.kind(),
-            text: spelled_row(row),
-        })
-        .collect()
+    shown
 }
 
 impl Shown {
@@ -992,63 +977,6 @@ impl Shown {
                 {path} shows more than a row of {kind:?} each saying {labels:?}:
                 {}", numbered(rows)},
             None => format!("{path} is not among the changed files"),
-        };
-        self.fail(&failure);
-    }
-
-    /// Expects Enter on the row of `path`'s data view holding `row` to show `path`'s text, a
-    /// hunk selected among rows holding each of `wanted`, and to mark nothing.
-    fn reveals(&mut self, path: &str, row: &str, wanted: &[&str]) {
-        let host = &mut self.host;
-        host.update(|model| model.show_file(path));
-        host.settle();
-        host.present_current();
-        host.dispatch(Action::FocusDiff);
-        lay_out(host);
-        let entry = {
-            let layout = &host.model().rows;
-            let rows = layout.all_rows();
-            layout.data.as_ref().and_then(|data| {
-                data.stops
-                    .iter()
-                    .find(|stop| {
-                        rows.get(stop.row)
-                            .is_some_and(|shown| spelled_row(shown).contains(row))
-                    })
-                    .map(|stop| stop.entry)
-            })
-        };
-        let Some(entry) = entry else {
-            let rows = numbered(&shown_rows(&host.model().rows));
-            self.fail(&formatdoc! {"
-                {path} has no data view row holding {row:?}:
-                {rows}"});
-            return;
-        };
-        host.update(|model| model.select_entry(entry));
-        host.present_current();
-        host.dispatch(Action::Activate);
-        host.settle();
-        lay_out(host);
-        let model = host.model();
-        let rows = shown_rows(&model.rows);
-        let marked = model.view().is_some_and(|view| {
-            view.units_of_file(path)
-                .iter()
-                .any(|&unit| view.standing(unit).ok() != Some(Standing::Open))
-        });
-        let missing: Vec<&&str> = wanted
-            .iter()
-            .filter(|text| !rows.iter().any(|shown| shown.text.contains(**text)))
-            .collect();
-        let failure = if model.shows_data() || model.hunk().is_none() || !missing.is_empty() {
-            formatdoc! {"
-                Enter on {row:?} in {path} shows no hunk among rows holding {missing:?}:
-                {}", numbered(&rows)}
-        } else if marked || !model.pending.is_empty() {
-            format!("Enter on {row:?} in {path} marked a hunk")
-        } else {
-            return;
         };
         self.fail(&failure);
     }

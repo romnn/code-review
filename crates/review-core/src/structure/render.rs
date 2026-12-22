@@ -50,6 +50,15 @@ impl LineStarts {
     pub fn start_of(&self, byte: usize) -> usize {
         self.start(self.line(byte)).unwrap_or(0)
     }
+
+    /// The zero-based lines that hold a byte of `bytes`, the line of its start when it is
+    /// empty.
+    #[must_use]
+    pub fn spanned(&self, bytes: &Range<usize>) -> Range<usize> {
+        let first = self.line(bytes.start);
+        let last = self.line(bytes.end.saturating_sub(1).max(bytes.start));
+        first..last + 1
+    }
 }
 
 /// The stretches a data view's row renders for a TOML or YAML value that is `before` in `old`

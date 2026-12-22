@@ -1850,7 +1850,6 @@ fn carry_cursor(
     let place = |file: &review_core::analysis::FileChange| On::File(file.display_path().to_owned());
     match on {
         On::Nothing => On::Nothing,
-        On::Entry => On::Entry,
         On::Hunk(hunk) => {
             if let Some(unit) = moved
                 .unchanged(hunk.unit.index())

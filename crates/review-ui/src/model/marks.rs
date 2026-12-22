@@ -149,7 +149,7 @@ impl Model {
                 && folder.path == node.path
                 && folder.files.iter().eq(files.iter())
             {
-                if self.data_replaces_text() {
+                if self.shows_data() {
                     return self.data_marks();
                 }
                 return Ok((view.units.clone(), node.path.clone()));
@@ -173,7 +173,7 @@ impl Model {
             && let InstalledTarget::File(path) = &view.target
             && path == &node.path
         {
-            if self.data_replaces_text() {
+            if self.shows_data() {
                 return self.data_marks();
             }
             return Ok((view.units.clone(), node.path.clone()));
@@ -347,8 +347,7 @@ impl Model {
     /// own: unfolds it and selects its first change, so Space never approves changes it hides.
     fn unfold_changes(&mut self, unit: UnitId) {
         self.revealed();
-        self.folds.units.remove(&unit);
-        self.folds.opened.insert(unit);
+        self.open_unit(unit);
         self.pending_nav
             .set_destination(Some(super::selected::Destination::Unit {
                 unit,

@@ -1,71 +1,38 @@
-//! A `Cargo.lock`'s changes as its packages', laid out while its data view shows them, which it
-//! does unless the reviewer turns it off (ADR 17): in place of its text in the hunks view, and
-//! above its text in the file view, which keeps its lines in file order.
+//! A `Cargo.lock`'s changes as its packages', laid out in place of its text while its data view
+//! shows them, which it does unless the reviewer turns it off (ADR 17).
 //!
 //! Each changed package is one quiet row, `serde 1.0.216 → 1.0.217`, `+ foo 0.3.1`,
 //! `− bar 2.0.0` or `serde 1.0.217 · checksum changed`, and a last row counts the hunks that
-//! change the lockfile outside its packages, such as its own version or a comment.
-//! A package's source shows only where the rows of its name name more than one, such as a Git
-//! package whose pinned commit changed.
+//! change the lockfile outside these packages, such as its own version or a comment.
+//! A package's source shows only where its name comes from more than one source in either
+//! version, such as a Git package whose pinned commit changed.
 //!
 //! The rows belong to no hunk, so they show no bars: Enter shows the text at a row's first
-//! hunk, where the review keys mark it, below them in the file view.
-
-use std::collections::{HashMap, HashSet};
+//! hunk, where the review keys mark it.
 
 use review_core::UnitId;
-use review_core::structure::{Package, PackageChange};
+use review_core::structure::{LockfileDiff, Package, PackageChange};
 
-use super::{DataRows, DataStop, Layout, Note, RowKind, note_row, push_plain};
+use super::{DataRows, DataStop, Layout, Note, RowKind, note_row};
 
-/// What stands for a lockfile whose packages are the same.
-const NO_PACKAGE: &str = "No package changed. See the text diff for the lockfile's changes.";
-
-/// What a lockfile's section shows of its packages, for [`lay_out`].
-#[derive(Clone, Copy)]
-pub(super) struct Preface<'p> {
-    /// The file's section.
-    pub file: usize,
-    /// The file's first unit, which every row belongs to, as its file header does.
-    pub unit: UnitId,
-    /// The package changes.
-    pub changes: &'p [PackageChange],
-    /// The units that change the lockfile outside its packages.
-    pub outside: &'p [UnitId],
-    /// Whether the file's text follows the rows, as in the file view.
-    pub text_follows: bool,
-}
-
-/// Lays out `preface.changes`, a lockfile's package changes, as its section's rows, each a
-/// stop, and then, as one more stop, how many of `preface.outside`, the hunks that change the
-/// lockfile outside its packages, there are; a blank row parts them from the text that follows.
-pub(super) fn lay_out(layout: &mut Layout, preface: Preface<'_>) {
-    let Preface {
-        file,
-        unit,
-        changes,
-        outside,
-        text_follows,
-    } = preface;
-    let mut sources: HashMap<&str, HashSet<Option<&str>>> = HashMap::new();
-    for package in changes.iter().flat_map(PackageChange::records).flatten() {
-        sources
-            .entry(&package.name)
-            .or_default()
-            .insert(package.source.as_deref());
-    }
+/// Lays out `lockfile`'s package changes as section `file`'s rows of `unit`, its first, each a
+/// stop, and then, as one more stop, how many of `outside`, the units that change the lockfile
+/// outside these packages, there are.
+pub(super) fn lay_out(
+    layout: &mut Layout,
+    file: usize,
+    unit: UnitId,
+    lockfile: &LockfileDiff,
+    outside: &[UnitId],
+) {
+    let changes = &lockfile.packages;
     let mut stops = Vec::with_capacity(changes.len() + 1);
-    if changes.is_empty() {
-        push_plain(layout, file, unit, RowKind::Info, NO_PACKAGE.to_owned());
-    }
     for (index, change) in changes.iter().enumerate() {
-        let qualified = sources
-            .get(change.name())
-            .is_some_and(|sources| sources.len() > 1);
         stops.push(DataStop {
             entry: index,
             row: layout.rows.len(),
         });
+        let qualified = lockfile.shared_names.contains(change.name());
         let row = Note::plain(RowKind::Package, label(change, qualified));
         layout.rows.push(note_row(file, unit, None, row));
     }
@@ -80,20 +47,15 @@ pub(super) fn lay_out(layout: &mut Layout, preface: Preface<'_>) {
         };
         let row = Note::plain(
             RowKind::Package,
-            format!("{count} the lockfile outside its packages"),
+            format!("{count} the lockfile outside these packages"),
         );
         layout.rows.push(note_row(file, unit, None, row));
     }
-    let end = text_follows.then(|| {
-        push_plain(layout, file, unit, RowKind::Spacer, String::new());
-        layout.rows.len()
-    });
     layout.data = Some(DataRows {
         stops,
         whole: Vec::new(),
         text_only: outside.to_vec(),
         folded: 0,
-        end,
     });
 }
 
@@ -146,7 +108,7 @@ mod tests {
             name: name.to_owned(),
             version: version.to_owned(),
             source: source.map(str::to_owned),
-            lines: 0..1,
+            changed: Vec::new(),
         }
     }
 

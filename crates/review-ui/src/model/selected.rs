@@ -772,8 +772,8 @@ impl Model {
         let data = self.data_view(view, path);
         let data_entries = data.as_ref().and_then(|data| match &data.shows {
             DataShows::Entries { entries, .. } => Some(entries.len()),
-            DataShows::Packages { lockfile, .. } => Some(lockfile.packages.len()),
-            DataShows::Fallback(_) => None,
+            // A package is one row, which pans rather than wraps.
+            DataShows::Packages { .. } | DataShows::Fallback(_) => None,
         });
         let wrap_room = self.wrap_room_for(data_entries.is_some());
         let offload = est_lines >= ASYNC_LAYOUT_LINES
@@ -1112,10 +1112,6 @@ impl Model {
             } => self.apply_transition_landing(&before, diff, remapped),
             ViewLanding::FollowWrap { place } => self.land_wrap(place),
             ViewLanding::DataTop { reveal } => {
-                // Entries that preface the text take the keys as they come.
-                if self.rows.data.is_some() {
-                    self.take_entry_cursor();
-                }
                 if self.shows_data() {
                     self.diff_scroll.stop();
                     self.diff_scroll.jump(0.0);
@@ -1253,8 +1249,7 @@ impl Model {
     /// Lands a text view laid out anew at `place`, where the reviewer left it. With
     /// `review_first`, as when they come to the file, its first hunk that needs them comes
     /// first unless they left it in a hunk that still does, as when they glanced at another
-    /// file mid-review, or nothing in it does; entries that preface the text, as a lockfile's
-    /// packages, come before any hunk.
+    /// file mid-review, or nothing in it does.
     fn open_text(&mut self, place: Option<super::Place>, review_first: bool) {
         use super::Left;
         use super::cursor::On;
@@ -1296,11 +1291,6 @@ impl Model {
                 other => other,
             };
             self.go_to(on);
-        } else if self.rows.data.is_some() {
-            // Entries that preface the text come first.
-            self.select_entry(0);
-            self.diff_scroll.stop();
-            self.diff_scroll.jump(0.0);
         } else {
             if let Some(hunk) = self
                 .first_review_hunk()

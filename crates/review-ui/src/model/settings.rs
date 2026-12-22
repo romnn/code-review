@@ -975,12 +975,6 @@ impl Model {
         // A cursor on a hunk the installed rows resolve: while a file's rows are laid out, the
         // cursor still names a hunk of the file before, and the opening file's own destination
         // stands. A line cursor, such as a search match's, follows its line instead.
-        // A data view's selected entry stays selected and in view, also where the other view's
-        // entries preface the text, as a lockfile's packages do in the file view.
-        let entry = in_diff && self.shows_data();
-        if entry {
-            self.cursor.on = super::cursor::On::Entry;
-        }
         if in_diff
             && self.diff_file().is_some()
             && matches!(self.cursor.on, super::cursor::On::Hunk(_))
@@ -993,15 +987,6 @@ impl Model {
                 }));
         }
         self.apply_view(view);
-        if entry {
-            if self.selected_layout.has_active() {
-                self.pending_nav
-                    .set_landing(super::selected::ViewLanding::DataTop { reveal: true });
-            } else {
-                self.reveal_entry();
-            }
-            return;
-        }
         let viewport = self.grid().viewports.diff;
         // The first of those lines the other view shows too keeps its row.
         let kept = hunk_line.iter().chain(&lines).find_map(|line| {

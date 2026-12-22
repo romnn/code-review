@@ -6,7 +6,7 @@
 //! YAML only once it is rendered.
 //! A `Cargo.lock`'s data view lists its packages' changes rather than its paths, whose array
 //! indices are positions, and it is on until the reviewer turns it off, since a lockfile's text
-//! is noise: in the hunks view in place of the text, and in the file view above it.
+//! is noise; a lockfile added or deleted lists every package as added or removed.
 //! While it is on, a job reads both versions in the background and compares them by path, or by
 //! package, keyed by their blobs and what the file's name says to compare them as, as a PDF's
 //! read is keyed by its blobs (see the `pages` module): one job reads at a time, and one result
@@ -22,8 +22,8 @@
 //! others follow the entries, where Enter shows a unit's hunk in the text, as it shows the
 //! selected entry's.
 //! A lockfile's packages show no unit whole, since a package's checksum and dependencies stay
-//! folded, so there the review keys show the text instead, where they mark; the cursor moves
-//! from the packages into the text below them in the file view, and back.
+//! folded, so there the review keys show the text instead, where they mark, and without a
+//! package row the text shows at once.
 //! `K` hides the key reorders, for that file, for the session, and the units that make them
 //! then need the text.
 //! The moves between the same two containers show as one summary, folded until Enter on it
@@ -35,7 +35,6 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
-use review_core::analysis::Unit;
 use review_core::structure::{
     DataFormat, LockfileDiff, PackageChange, StructuralDiff, diff_cargo_lock, diff_json, diff_toml,
     diff_yaml,
@@ -44,7 +43,6 @@ use review_core::syntax::Language;
 use review_core::{Changes, Collapse, LineBytes, Review, Side, Standing, UnitId, UnitsShown};
 
 use super::compare::{Pair, Running, read};
-use super::cursor::On;
 use super::effects::{Because, Outcome, Subject};
 use super::pool::Lane;
 use super::presented::Refusal;
@@ -174,8 +172,8 @@ pub(super) struct DataLayoutKey {
 }
 
 impl DataLayoutKey {
-    /// Whether this data view replaces the file's text with structured entries (which always
-    /// wrap).
+    /// Whether this data view shows entries by path in place of the file's text, whose values
+    /// always wrap.
     pub(super) fn is_entries(&self) -> bool {
         self.entries
     }
@@ -187,12 +185,10 @@ impl Data {
         self.reading.is_some()
     }
 
-    /// Whether the ready data view replaces the file's text with structured entries (O(1)).
+    /// Whether the ready data view shows entries by path, whose values always wrap (O(1)); a
+    /// lockfile's packages are rows that pan.
     pub(super) fn shows_entries(&self) -> bool {
-        matches!(
-            self.shown(),
-            Some(Structured::Entries(_) | Structured::Packages(_))
-        )
+        matches!(self.shown(), Some(Structured::Entries(_)))
     }
 
     /// The data-view state affecting `path`'s rows, or `None` when no data view is ready for it.
@@ -200,7 +196,7 @@ impl Data {
         let shown = self.shown()?;
         Some(DataLayoutKey {
             wanted: self.wanted.clone(),
-            entries: !matches!(shown, Structured::Fallback(_)),
+            entries: matches!(shown, Structured::Entries(_)),
             orders_hidden: self.orders_hidden.contains(path),
             expanded: self.expanded(path),
         })
@@ -248,36 +244,15 @@ impl Data {
 }
 
 impl Model {
-    /// Whether the diff's keys act on a data view's entry: always while its entries take the
-    /// place of the file's text, and while the cursor is on them where they preface it, as a
-    /// lockfile's packages do in the file view.
+    /// Whether the diff shows a data file's changes by path, or a lockfile's packages.
     #[must_use]
     pub fn shows_data(&self) -> bool {
-        self.rows
-            .data
-            .as_ref()
-            .is_some_and(|data| data.replace_text() || matches!(self.cursor.on, On::Entry))
+        self.rows.data.is_some()
     }
 
-    /// Whether a data view's entries take the place of the file's text, so no hunk shows.
-    #[must_use]
-    pub fn data_replaces_text(&self) -> bool {
-        self.rows
-            .data
-            .as_ref()
-            .is_some_and(rows::DataRows::replace_text)
-    }
-
-    /// Whether some of the entries that preface the file's text show on screen.
-    pub(super) fn preface_shows(&self) -> bool {
-        let Some(data) = self.rows.data.as_ref() else {
-            return false;
-        };
-        let (Some(first), Some(end)) = (data.stops.first(), data.end) else {
-            return false;
-        };
-        let rows = self.rows.first_on_screen(first.row)..self.rows.first_on_screen(end);
-        crate::scroll::shows(&rows, self.diff_scroll.offset(), self.grid().viewports.diff)
+    /// Whether the diff shows a lockfile's packages, which mark nothing.
+    pub(super) fn shows_packages(&self) -> bool {
+        self.shows_data() && matches!(self.data.shown(), Some(Structured::Packages(_)))
     }
 
     /// What the selected file's data view does, while it is on.
@@ -504,9 +479,17 @@ impl Model {
                     text_only,
                 }
             }
+            // Without a package row, the text shows, as it does where the data cannot.
+            Structured::Packages(lockfile) if lockfile.packages.is_empty() => DataShows::Fallback(
+                format!("No package changed · {} hides this", self.data_key()),
+            ),
             Structured::Packages(lockfile) => DataShows::Packages {
                 lockfile: Arc::clone(lockfile),
-                outside: units_outside(view, path, lockfile),
+                outside: view.units_changing_outside(
+                    path,
+                    &lockfile.old_listed,
+                    &lockfile.new_listed,
+                ),
             },
             Structured::Fallback(why) => DataShows::Fallback(format!(
                 "No data view: {why} · {} hides this",
@@ -646,8 +629,6 @@ impl Model {
         let (next, none) = (next.map(|stop| stop.entry), stops.is_empty());
         match next {
             Some(next) => self.select_entry(next),
-            // Past the entries that preface the text, its hunks follow.
-            None if forward && !self.data_replaces_text() => self.step_hunk(true),
             None if none => {
                 self.set_status("The data is the same: there is no entry.");
             }
@@ -684,7 +665,6 @@ impl Model {
             return;
         };
         self.data.entry = shown;
-        self.take_entry_cursor();
         self.drop_list_selection();
         if let Some(target) = self
             .entry_screen_rows()
@@ -704,16 +684,6 @@ impl Model {
     /// Selects entry `entry` of the data view where it is, as a click does.
     pub(super) fn select_entry_at(&mut self, entry: usize) {
         self.data.entry = entry;
-        self.take_entry_cursor();
-    }
-
-    /// Puts the cursor on the selected entry where the entries preface the text, whose hunks
-    /// it otherwise names; while the entries take the text's place, the cursor keeps the place
-    /// in the text that `d` comes back to.
-    pub(super) fn take_entry_cursor(&mut self) {
-        if !self.data_replaces_text() {
-            self.set_cursor(On::Entry);
-        }
     }
 
     /// Selects the entry on screen nearest the reading line when the selected one is not on
@@ -864,11 +834,10 @@ impl Model {
         self.show_text_at(&path, unit, line, &entry.title());
     }
 
-    /// Shows the text of the lockfile at `path` at the first hunk that changes a line of the
-    /// selected package's record, in the new version and then in the old one, which alone has
-    /// a removed package; past the packages, at the first hunk that changes the lockfile outside
-    /// them.
-    /// Where the text follows the packages, its hunk is selected there.
+    /// Shows the text of the lockfile at `path` at the first hunk that changes a line of what
+    /// changed of the selected package, its members that differ or the record only one version
+    /// has, in the new version and then in the old one, which alone has a removed package; past
+    /// the packages, at the first hunk that changes the lockfile outside them.
     fn show_package_text(&mut self, path: &str, selected: usize, changes: &[PackageChange]) {
         let Some(change) = changes.get(selected) else {
             let outside = self
@@ -887,8 +856,7 @@ impl Model {
             [(Side::Head, new), (Side::Base, old)]
                 .into_iter()
                 .find_map(|(side, record)| {
-                    let lines = std::slice::from_ref(&record?.lines);
-                    let (unit, lines) = view.first_unit_touching(path, side, lines)?;
+                    let (unit, lines) = view.first_unit_touching(path, side, &record?.changed)?;
                     // A hunk starts at a line of the new version.
                     Some((unit, (side == Side::Head).then_some(lines.start)))
                 })
@@ -903,16 +871,16 @@ impl Model {
     /// Shows the text of the data file at `path` at the hunk of `unit` that starts at `line` of
     /// the new version, or its first, and says it shows `what`.
     ///
-    /// A noise file's change shows its code, which its rule would hide.
+    /// The hunk shows its code: unfolded where the reviewer folded it or it folds as approved,
+    /// and a noise file's change expanded from its rule.
     fn show_text_at(&mut self, path: &str, unit: UnitId, line: Option<usize>, what: &str) {
-        let view = match self.data.shown() {
-            Some(Structured::Packages(_)) => "packages",
-            _ => "data",
+        let view = if self.shows_packages() {
+            "packages"
+        } else {
+            "data"
         };
-        let in_place = !self.data_replaces_text();
-        if !in_place {
-            self.data.chosen.insert(path.to_owned(), false);
-        }
+        self.data.chosen.insert(path.to_owned(), false);
+        self.open_unit(unit);
         let noise = self
             .view()
             .is_some_and(|changes| matches!(changes.collapse(unit), Ok(Some(Collapse::Noise(_)))));
@@ -923,27 +891,17 @@ impl Model {
             .set_destination(Some(super::selected::Destination::Unit { unit, line }));
         self.request_layout();
         self.revealed();
-        if in_place {
-            self.set_status(format!("Showing the text of {what}."));
-        } else {
-            self.set_status(format!(
-                "Showing the text of {what} · {} shows the {view} again",
-                self.data_key()
-            ));
-        }
+        self.set_status(format!(
+            "Showing the text of {what} · {} shows the {view} again",
+            self.data_key()
+        ));
     }
 
     /// Why the review keys mark nothing on a lockfile's packages, which leave every package's
-    /// checksum and dependencies folded: in the diff while one is selected, and from the files
-    /// while they take the place of the text; the refusal shows the text instead, where the keys
+    /// checksum and dependencies folded: the refusal shows the text instead, where the keys
     /// mark.
     pub(super) fn packages_refusal(&self) -> Option<Refusal> {
-        let packages = matches!(self.data.shown(), Some(Structured::Packages(_)));
-        let on_them = match self.mode {
-            Mode::Diff => self.shows_data(),
-            Mode::Tree | Mode::Buffer => self.data_replaces_text(),
-        };
-        (packages && on_them).then(|| Refusal {
+        self.shows_packages().then(|| Refusal {
             message: "Not marked: packages mark nothing; their text shows, where the keys mark."
                 .to_owned(),
             reveal: None,
@@ -1017,7 +975,8 @@ fn compares(path: &str) -> Result<Compares, &'static str> {
 }
 
 /// The pair `path`'s data view reads in `view`, or why it has none: it must be a JSON, TOML or
-/// YAML file, by its name, that is no template, changed between two regular files.
+/// YAML file, by its name, that is no template, changed between two regular files, or a
+/// lockfile added or deleted as one, whose packages are all added or removed.
 fn data_pair(view: &rows::Source<'_>, path: &str) -> Result<DataPair, &'static str> {
     let compares = compares(path)?;
     let units = view.units_of_file(path);
@@ -1025,19 +984,23 @@ fn data_pair(view: &rows::Source<'_>, path: &str) -> Result<DataPair, &'static s
         .first()
         .and_then(|&unit| view.file(unit).ok())
         .ok_or(NOT_DATA)?;
-    match (&file.old, &file.new) {
-        (Some(old), Some(new)) if super::is_regular(old) && super::is_regular(new) => {
-            Ok(DataPair {
-                blobs: Pair {
-                    base: Some(old.oid.clone()),
-                    head: Some(new.oid.clone()),
-                    page: None,
-                },
-                compares,
-            })
-        }
-        _ => Err("Only a JSON, TOML or YAML file changed on both sides has a data view."),
+    let both = "Only a JSON, TOML or YAML file changed on both sides has a data view.";
+    let (old, new) = match (&file.old, &file.new) {
+        (Some(old), Some(new)) => (Some(old), Some(new)),
+        (old, new) if compares == Compares::Packages => (old.as_ref(), new.as_ref()),
+        _ => return Err(both),
+    };
+    if ![old, new].into_iter().flatten().all(super::is_regular) {
+        return Err(both);
     }
+    Ok(DataPair {
+        blobs: Pair {
+            base: old.map(|old| old.oid.clone()),
+            head: new.map(|new| new.oid.clone()),
+            page: None,
+        },
+        compares,
+    })
 }
 
 /// Reads `pair`'s versions as text within the text blob ceiling and compares them by path in
@@ -1060,9 +1023,9 @@ fn read_data(review: &Review, pair: &DataPair, wanted: &dyn Fn() -> bool) -> Opt
             "the {name} version is too large to compare ({} MiB)",
             size.div_ceil(1 << 20)
         )),
-        Encoded::Absent | Encoded::Unreadable => {
-            Err(format!("the {name} version could not be read"))
-        }
+        // Only a lockfile added or deleted is read without a version, which has no package.
+        Encoded::Absent => Ok(String::new()),
+        Encoded::Unreadable => Err(format!("the {name} version could not be read")),
     };
     let (old, new) = match (text(base, "old"), text(head, "new")) {
         (Ok(old), Ok(new)) => (old, new),
@@ -1088,23 +1051,4 @@ fn read_data(review: &Review, pair: &DataPair, wanted: &dyn Fn() -> bool) -> Opt
         })),
         Err(fallback) => Structured::Fallback(fallback.to_string()),
     })
-}
-
-/// The units of the lockfile at `path` in `view` that change it outside its packages, as
-/// `lockfile` finds by their data: each that changes a line holding such a change in either
-/// version, and each without lines, such as a mode change.
-fn units_outside(view: &Changes<'_>, path: &str, lockfile: &LockfileDiff) -> Vec<UnitId> {
-    view.units_of_file(path)
-        .into_iter()
-        .filter(|&unit| {
-            let Some(chunk) = view.unit(unit).ok().and_then(Unit::chunk) else {
-                return true;
-            };
-            let touches = |lines: &[std::ops::Range<usize>],
-                           side: review_core::analysis::LineRange| {
-                lines.iter().any(|lines| side.changes_within(lines.clone()))
-            };
-            touches(&lockfile.old_outside, chunk.old) || touches(&lockfile.new_outside, chunk.new)
-        })
-        .collect()
 }

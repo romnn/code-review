@@ -874,9 +874,8 @@ carry `@generated` or `DO NOT EDIT`. In the apps each change of one is a rule na
 hides, such as `L14 · snapshot · 1 added line hidden`, which Enter expands in place. A
 `Cargo.lock` alone reads as its packages' changes, one quiet row each,
 `serde 1.0.216 → 1.0.217`, `+ foo 0.3.1`, `− bar 2.0.0` or `serde 1.0.217 · checksum changed`,
-paired by name and source, then how many hunks change it outside its packages: in the hunks
-view in place of its rules, and in the file view above its text, in file order with its rules.
-Enter on a row shows its text, and the rows mark nothing
+paired by name and source, then how many hunks change it outside these packages, in place of its
+text in either view. Enter on a row shows its text, and the rows mark nothing
 ([ADR 17](adr/0017-a-data-files-changes-show-by-path.md)). Collapsed units still need a mark; the
 UI offers one action to mark a whole category, and every category stays visible as a count.
 

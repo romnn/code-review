@@ -131,11 +131,7 @@ impl Model {
             }
         }
         if self.list_shown(List::Diff) {
-            // Entries that preface the text keep the keys while some of them show.
-            if self.mode == Mode::Diff
-                && self.shows_data()
-                && (self.data_replaces_text() || self.preface_shows())
-            {
+            if self.mode == Mode::Diff && self.shows_data() {
                 self.follow_entries();
             } else if manual && (self.diff_scroll.offset() - before).abs() > f64::EPSILON {
                 self.follow_view();
@@ -372,7 +368,7 @@ impl Model {
         if self.installed_view().is_none() {
             return;
         }
-        let room = self.wrap_room_for(requested_data || self.shows_data());
+        let room = self.wrap_room_for(requested_data);
         if room == self.rows.wrapped {
             return;
         }

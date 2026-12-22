@@ -193,11 +193,6 @@ impl Model {
             self.select_hunk(hunk);
             return;
         }
-        // Before the first hunk, the entries that preface the text.
-        if !forward && self.rows.data.is_some() {
-            self.select_entry(usize::MAX);
-            return;
-        }
         // A folder's diff keeps to the folder, which the tree cursor stays on.
         if !self.look().cross_files || self.diff_file().is_none() {
             let end = if forward { "last" } else { "first" };
@@ -358,14 +353,20 @@ impl Model {
         };
         let unit = hunk.unit;
         if self.rows.is_folded(unit) {
-            self.folds.units.remove(&unit);
-            self.folds.opened.insert(unit);
+            self.open_unit(unit);
         } else {
             self.folds.opened.remove(&unit);
             self.folds.units.insert(unit);
         }
         self.pending_nav.set_destination(Some(destination));
         self.request_layout();
+    }
+
+    /// Shows `unit`'s code where the reviewer folded it or it folds as approved, until it is
+    /// folded again.
+    pub(super) fn open_unit(&mut self, unit: review_core::UnitId) {
+        self.folds.units.remove(&unit);
+        self.folds.opened.insert(unit);
     }
 
     /// Enter on a noise file's change, or a click on its rule: shows the code the rule hides,
@@ -556,9 +557,6 @@ impl Model {
             && let Some(hunk) = self.hunk()
         {
             if forward { hunk + 1 } else { hunk }
-        } else if matches!(self.cursor.on, On::Entry) {
-            // The entries preface every hunk.
-            0
         } else {
             let start = self.cursor_start();
             let end = self.target().rows().map_or(start, |rows| rows.end);

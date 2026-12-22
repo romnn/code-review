@@ -81,7 +81,6 @@ pub fn present(mut layout: Layout, presentation: Presentation) -> Layout {
         for stop in &mut data.stops {
             stop.row = at(stop.row);
         }
-        data.end = data.end.map(at);
     }
     layout.projected = projected;
     layout.presentation = presentation;
