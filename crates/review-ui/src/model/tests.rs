@@ -201,7 +201,7 @@ impl Host {
         }
     }
 
-    fn dispatch(&mut self, action: Action) {
+    pub(super) fn dispatch(&mut self, action: Action) {
         self.try_update(|model| model.dispatch(action));
     }
 
@@ -4730,7 +4730,7 @@ fn text_press(row: usize, col: usize) -> TextPress {
 }
 
 /// Runs a frame's layout phase in the fixed window, as a front end does before it draws.
-fn lay_out(host: &mut Host) {
+pub(super) fn lay_out(host: &mut Host) {
     host.update(|model| layout_frame(model, fixed_window(), Instant::now()));
 }
 

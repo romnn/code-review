@@ -15,7 +15,6 @@ use crate::config::{Approved, DiffLayout, DiffView};
 use crate::frame::{Geometry, Heights, List};
 use crate::paint::code::{At, Cap, Frame, code_cell, frame, hunk_tone};
 use crate::paint::{HunkTone, Palette};
-use crate::rows::RowKind;
 use crate::rows::readability::laws::broken_laws;
 use crate::rows::readability::spelled_row;
 use crate::rows::{Badge, Body, RowKind};

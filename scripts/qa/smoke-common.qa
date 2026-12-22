@@ -62,7 +62,7 @@ expect "kind":"Package","hunk":null,"y":[0-9.]+,"text":"\+ thiserror 2\.0\.3"
 action ToggleApprove
 state
 expect "data":null
-expect "status":"Not marked: packages mark nothing; their text shows, where the keys mark\.( [0-9]+ auto-approved)?"
+expect "status":"Not marked: packages mark nothing; their text shows, where the keys mark\.( [0-9]+ auto-approved \(A\))?"
 expect "pending":0
 file config/settings.json
 action ToggleData
