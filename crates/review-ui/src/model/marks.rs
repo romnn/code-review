@@ -149,7 +149,7 @@ impl Model {
                 && folder.path == node.path
                 && folder.files.iter().eq(files.iter())
             {
-                if self.shows_data() {
+                if self.data_replaces_text() {
                     return self.data_marks();
                 }
                 return Ok((view.units.clone(), node.path.clone()));
@@ -173,7 +173,7 @@ impl Model {
             && let InstalledTarget::File(path) = &view.target
             && path == &node.path
         {
-            if self.shows_data() {
+            if self.data_replaces_text() {
                 return self.data_marks();
             }
             return Ok((view.units.clone(), node.path.clone()));
@@ -264,6 +264,9 @@ impl Model {
                 {
                     self.go_to(super::cursor::On::Hunk(hunk.clone()));
                     self.reveal_hunk();
+                }
+                if refusal.text {
+                    self.refused_to_text(&frame);
                 }
                 self.set_status(&refusal.message);
                 return;

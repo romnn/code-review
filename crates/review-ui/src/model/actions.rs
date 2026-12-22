@@ -366,9 +366,9 @@ impl Model {
                 }
             }
             Action::NextOpenHunk | Action::PreviousOpenHunk if let Some(frame) = diff => {
-                if frame.data_entry.is_some() {
+                if frame.data_entry.is_some() && self.data_replaces_text() {
                     self.set_status("The data view has no hunks to step through: Space approves what it shows whole, and Enter shows an entry's hunk in the text.");
-                } else if !self.shows_data() {
+                } else if frame.data_entry.is_some() == self.shows_data() {
                     self.step_open_hunk(action == Action::NextOpenHunk);
                 }
             }
@@ -378,10 +378,14 @@ impl Model {
                 } else {
                     usize::MAX
                 };
-                if frame.data_entry.is_some() && self.shows_data() {
-                    self.select_entry(index);
-                } else if frame.data_entry.is_none() && !self.shows_data() {
-                    self.select_hunk(index);
+                // Entries that preface the text come first, and its hunks last.
+                let entry = action == Action::FirstHunk || self.data_replaces_text();
+                if frame.data_entry.is_some() == self.shows_data() {
+                    if self.rows.data.is_some() && entry {
+                        self.select_entry(index);
+                    } else {
+                        self.select_hunk(index);
+                    }
                 }
             }
             Action::HalfPageDown | Action::HalfPageUp if let Some(frame) = capture => {

@@ -662,7 +662,7 @@ fn file_details(
         let why = "too narrow for side by side".to_owned();
         details.push(part(why, palette.faint, Rank::View));
     }
-    if model.shows_data() {
+    if model.rows.data.is_some() {
         details.push(part("data view".to_owned(), palette.faint, Rank::Detail));
     } else if let Some(why) = model.data_fallback() {
         details.push(part(

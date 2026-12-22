@@ -29,6 +29,7 @@ mod context;
 mod data;
 mod moves;
 mod once;
+mod packages;
 mod pairs;
 mod present;
 #[cfg(test)]
@@ -155,6 +156,9 @@ pub enum RowKind {
     /// A removed or added container in a data file's data view that moves split, quietly: its
     /// other values follow as entries of their own.
     DataContainer,
+    /// A package's change in a lockfile's data view, such as `serde 1.0.216 → 1.0.217`, or
+    /// how many hunks change the lockfile outside its packages, quietly: Enter shows the text.
+    Package,
 }
 
 impl RowKind {
@@ -163,7 +167,11 @@ impl RowKind {
     pub fn is_data_header(self) -> bool {
         matches!(
             self,
-            Self::DataPath | Self::DataMoved | Self::DataGroup | Self::DataContainer
+            Self::DataPath
+                | Self::DataMoved
+                | Self::DataGroup
+                | Self::DataContainer
+                | Self::Package
         )
     }
 }
@@ -323,6 +331,7 @@ impl Note {
             {
                 Some("⏎ text")
             }
+            RowKind::Package => Some("⏎ text"),
             RowKind::DataGroup if self.folded => Some("⏎ expands"),
             RowKind::DataGroup => Some("⏎ folds"),
             _ => None,
@@ -912,8 +921,9 @@ pub struct Layout {
     wraps: Vec<wrap::Wrapped>,
     /// The room long lines wrapped at, `None` while they do not wrap.
     pub wrapped: Option<WrapRoom>,
-    /// While a data file shows its changes by path, where its entries are; `None` for rows of
-    /// text, which hold the hunks.
+    /// While a data file shows its changes by path, or a lockfile its packages, where its
+    /// entries are, which take the place of its text or preface it; `None` for rows of text
+    /// alone, which hold the hunks.
     pub data: Option<DataRows>,
     /// Units that show their fold row alone; see [`Self::is_folded`].
     folded: HashSet<UnitId>,

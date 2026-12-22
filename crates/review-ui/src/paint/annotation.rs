@@ -198,6 +198,12 @@ pub fn annotation(model: &Model, palette: &Palette, row: &Row, note: &Note) -> A
                 background: palette.band,
             }
         }
+        // A lockfile's package reads quietly, as plain text with Enter's text after it.
+        RowKind::Package => Annotation::Line {
+            text: Piece::new(note.text.clone(), palette.text),
+            hint: note.hint().map(|hint| Piece::new(hint, palette.faint)),
+            background: palette.band,
+        },
         // A file's path in a folder's diff stands out from the quiet lines within its section.
         RowKind::FileHeader => Annotation::File {
             path: Piece::new(note.text.clone(), palette.text).weighted(Weight::Bold),

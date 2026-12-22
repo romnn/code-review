@@ -15,6 +15,9 @@ pub(super) enum On {
     Hunk(Hunk),
     Line(LineAt),
     File(String),
+    /// The selected entry of a data view whose entries preface the file's text, as a
+    /// lockfile's packages do in the file view; the entry itself is the data view's.
+    Entry,
     #[default]
     Nothing,
 }
@@ -176,13 +179,16 @@ fn exact_hunk(hunk: &Hunk, layout: &Layout, hunks: &[Range<usize>], row: &Row) -
 }
 
 fn resolve(on: &On, layout: &Layout, hunks: &[Range<usize>], find: Option<&mut Find>) -> Target {
-    let mut find = find.filter(|find| find.target == Mode::Diff && layout.data.is_none());
+    let mut find = find.filter(|find| {
+        find.target == Mode::Diff && layout.data.as_ref().is_none_or(|data| !data.replace_text())
+    });
     if let Some(find) = &mut find {
         find.current = None;
     }
     let file_at = |path| layout.files.iter().position(|file| file.path == path);
     match on {
-        On::Nothing => Target::default(),
+        // An entry is a data view's, whose stops say where it is.
+        On::Nothing | On::Entry => Target::default(),
         On::File(path) => Target {
             file: file_at(path.as_str()),
             ..Target::default()
@@ -293,7 +299,7 @@ impl Model {
         self.set_cursor(on);
     }
 
-    fn set_cursor(&mut self, on: On) {
+    pub(super) fn set_cursor(&mut self, on: On) {
         let had_match = self.current_match().is_some();
         self.cursor.on = on;
         self.cursor
@@ -387,7 +393,8 @@ impl Model {
         if self.mode != Mode::Diff {
             return;
         }
-        if self.shows_data() {
+        // Entries that preface the text hand the keys to its hunks once none of them shows.
+        if self.shows_data() && (self.data_replaces_text() || self.preface_shows()) {
             self.follow_entries();
             return;
         }

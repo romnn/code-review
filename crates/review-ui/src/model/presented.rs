@@ -159,6 +159,9 @@ impl ReviewTarget {
 pub(super) struct Refusal {
     pub(super) message: String,
     pub(super) reveal: Option<Hunk>,
+    /// Whether the refusal shows the text of the data view it refuses to mark from, where the
+    /// review keys mark.
+    pub(super) text: bool,
 }
 
 impl From<String> for Refusal {
@@ -166,6 +169,7 @@ impl From<String> for Refusal {
         Self {
             message,
             reveal: None,
+            text: false,
         }
     }
 }
@@ -380,6 +384,9 @@ impl Model {
         if let Some(why) = self.data_refusal() {
             return Err(why.into());
         }
+        if let Some(refusal) = self.packages_refusal() {
+            return Err(refusal);
+        }
         if self.snapshot.is_some()
             && self.mode == Mode::Diff
             && !self.shows_data()
@@ -404,6 +411,7 @@ impl Model {
                     self.rows.hunks.len(),
                 ),
                 reveal: Some(hunk.clone()),
+                text: false,
             });
         }
         if self.mode == Mode::Buffer

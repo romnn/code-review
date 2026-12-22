@@ -24,14 +24,14 @@ use std::sync::Arc;
 
 use review_core::analysis::Chunk;
 use review_core::structure::{
-    DataEdit, DataFormat, DataPath, Holder, Key, Location, PathPart, StructuralDiff,
+    DataEdit, DataFormat, DataPath, Holder, Key, Location, LockfileDiff, PathPart, StructuralDiff,
 };
 use review_core::{LineBytes, Side, UnitId, split_line_ending};
 
 use super::{
     Folds, Layout, Note, OldLines, Pusher, RowKind, StoredCell, note_row, push_plain, with_ending,
 };
-use crate::config::DiffLayout;
+use crate::config::{DiffLayout, DiffView};
 
 /// What the row of a data file whose versions hold the same data says.
 pub const SAME_DATA: &str = "The data is the same. See the text diff for source changes.";
@@ -62,6 +62,14 @@ pub enum DataShows {
         whole: Vec<UnitId>,
         /// The units with a change only the text shows, which follow the entries.
         text_only: Vec<TextOnly>,
+    },
+    /// A lockfile's changes by package, in the order of their names, and the units that change
+    /// it outside its packages, which follow them.
+    Packages {
+        /// The lockfile's changes.
+        lockfile: Arc<LockfileDiff>,
+        /// The units that change it outside its packages, in the file's order.
+        outside: Vec<UnitId>,
     },
     /// The file's text, under this line, which says why the data cannot show.
     Fallback(String),
@@ -310,6 +318,9 @@ pub struct DataRows {
     pub text_only: Vec<UnitId>,
     /// How many summaries of moves fold their moves, which keeps the review keys from marking.
     pub folded: usize,
+    /// The first row of the file's text, where the entries preface it, as a lockfile's
+    /// packages preface its text in the file view; none while the entries take its place.
+    pub end: Option<usize>,
 }
 
 impl DataRows {
@@ -318,6 +329,12 @@ impl DataRows {
     #[must_use]
     pub fn marks(&self) -> bool {
         self.folded == 0 && !self.whole.is_empty()
+    }
+
+    /// Whether the entries take the place of the file's text, rather than preface it.
+    #[must_use]
+    pub fn replace_text(&self) -> bool {
+        self.end.is_none()
     }
 }
 
@@ -350,7 +367,7 @@ impl Layout {
         let next = data
             .stops
             .get(stop + 1)
-            .map_or(self.row_count(), |next| next.row);
+            .map_or(data.end.unwrap_or(self.row_count()), |next| next.row);
         let end = (start + 1..next)
             .rev()
             .find(|&row| {
@@ -1023,8 +1040,9 @@ fn value_text(text: &str, starts: &LineStarts, bytes: &Range<usize>) -> String {
 }
 
 /// Lays out what `folds` says the data view of the file at `path` shows, as section `file`'s
-/// rows of `unit`, its first: its entries, which take the place of its text, or the line that
-/// says why its text shows instead, before that text.
+/// rows of `unit`, its first: its entries, which take the place of its text, a lockfile's
+/// packages, which preface its text in the file view, or the line that says why its text shows
+/// instead, before that text.
 ///
 /// Returns whether the entries took the text's place.
 pub(super) fn lay_out(
@@ -1060,6 +1078,24 @@ pub(super) fn lay_out(
                 },
             );
             true
+        }
+        // The file view keeps the text after the packages, in file order.
+        Some(DataView {
+            shows: DataShows::Packages { lockfile, outside },
+            ..
+        }) => {
+            let text_follows = folds.view == DiffView::File;
+            super::packages::lay_out(
+                layout,
+                super::packages::Preface {
+                    file,
+                    unit,
+                    changes: &lockfile.packages,
+                    outside,
+                    text_follows,
+                },
+            );
+            !text_follows
         }
         // The text stays reviewable, under why it shows instead of the data.
         Some(DataView {
@@ -1190,6 +1226,7 @@ pub(super) fn section(layout: &mut Layout, section: Section<'_>) {
         whole: whole.to_vec(),
         text_only: text_only.iter().map(|shown| shown.unit).collect(),
         folded,
+        end: None,
     });
 }
 
@@ -1356,6 +1393,7 @@ mod tests {
                 whole: Vec::new(),
                 text_only: Vec::new(),
                 folded: 0,
+                end: None,
             })
         );
         Ok(())

@@ -42,6 +42,42 @@ rendered, though a GitHub workflow's `${{ }}` is plain YAML text.
   highlighter's detection does not name a template, such as a Helm chart's
   `templates/deployment.yaml` or a chezmoi shared template; on anything else the status line
   says why and nothing changes. It stays on for that file, by display path, for the session.
+- **A `Cargo.lock`'s data view lists its packages, not its paths, and shows until the reviewer
+  turns it off: in the hunks view in place of the text, and in the file view above it.** A
+  lockfile's text is noise, a rule per hunk, while what
+  a reviewer checks there is which packages moved to which versions and which came or went. Its
+  versions are read as TOML, as below, and the records of its `package` array of tables pair by
+  what Cargo names a package by, never by their indices, which are positions: one package added
+  near the top moves every record after it (`structure::diff_cargo_lock`). Records with the same
+  name, source and version pair first, and one whose other members differ is a change naming
+  them, `serde 1.0.217 · checksum changed`, so a package republished at its version never reads
+  as nothing. For one name and source, the records left pair as a version move,
+  `serde 1.0.216 → 1.0.217`, only when exactly one is left on each side: `{1, 2}` becoming
+  `{2, 3}` is `1 → 3`, and `{1, 2}` becoming `{3, 4}` two removals and two additions, since
+  nothing says which became which. Every other record is an addition, `+ foo 0.3.1`, or a
+  removal, `− bar 2.0.0`: a renamed package, or a Git package whose pinned commit changed, which
+  is part of its source; a name whose rows name more than one source shows each row's source.
+  What changed outside the packages is found by its data too: a member of the lockfile other
+  than `package` that differs, such as its own `version`, and a comment the other version does
+  not have, each by its lines. The rows are quiet, one per package in the order of their names,
+  then one counting the hunks that change such a line or have none, such as a mode change; each
+  is a stop for `j` and `k`, and Enter shows the text at the package's first hunk that changes a
+  line of its record, in the new version and then in the old one, or at the first hunk the count
+  names. A change of layout alone, which holds no data, shows only in the text. In the hunks
+  view the rows take the text's place, so Enter shows the text instead, as `d` does. The file
+  view keeps the text below them, in file order with its noise rules, so there the rows open the
+  file's section: it opens with the first package selected, `j` from the last row moves to the
+  first hunk and `k` from the first hunk back to the last row, Enter selects the package's hunk
+  below, and a scroll that leaves no row on screen hands the keys to the hunks. Switching the
+  view keeps the selected package. A package's checksum, source and dependencies stay folded,
+  and one unit may hold several packages' changes, so the packages show no unit whole and mark
+  nothing: a review key on them shows the text instead, at the selected package's hunk, where
+  the keys mark as on any text; the files' keys mark the whole file where its text shows, and
+  where the rows take its place show the text first. `d` turns the packages on or off for that
+  file in either view, for the session. A lockfile without a name and a version as strings for
+  every package, or one that lists a package twice, shows its text under why.
+- **Enter shows a noise file's code where it shows the text from a data view,** as Enter on its
+  rule would, so the hunk it lands on shows what it changes.
 - **A TOML document is read by a conforming parser into a tree whose values know their
   fragments.** toml_edit settles whether a version is valid TOML 1.1, a key or table defined
   twice, a dotted key extending a table a header defined or a bad escape among what it refuses,
@@ -313,6 +349,11 @@ rendered, though a GitHub workflow's `${{ }}` is plain YAML text.
   indentation, `-`, `:` and markers are its structure, so a change there changes what holds
   what; they count only where a row shows them.
 
+- **Showing a `Cargo.lock` by path.** Its packages are elements of one array, whose indices are
+  positions, so an alignment that pairs a lone changed element in place compares unrelated
+  packages, and a package added near the top shows every record after it as changed.
+- **Approving from a lockfile's packages.** A row leaves its package's checksum, source and
+  dependencies folded, so marking its hunks from it would count unseen lines as reviewed.
 - **Approving one entry at a time.** An entry rarely matches a unit: one unit may hold several
   entries, and one entry's value may span several units, so approving an entry would approve
   lines of entries the reviewer had not yet read, or need a review state of its own beside the
@@ -342,6 +383,7 @@ rendered, though a GitHub workflow's `${{ }}` is plain YAML text.
 ## References
 
 - `crates/review-core/src/structure/mod.rs` (`diff_json`, `diff_toml`, `diff_yaml`),
+  `crates/review-core/src/structure/lockfile.rs` (`diff_cargo_lock`),
   `crates/review-core/src/structure/tree.rs` (`Document::fragments`),
   `crates/review-core/src/structure/toml.rs`, `crates/review-core/src/structure/yaml.rs`,
   `crates/review-core/src/structure/compare.rs` (`Comparison::documents`),
@@ -352,7 +394,9 @@ rendered, though a GitHub workflow's `${{ }}` is plain YAML text.
 - `crates/review-ui/src/model/data.rs` (`Model::toggle_data`, `Model::jump_to_text`,
   `Model::show_arrived_data`, `Model::toggle_key_order`), `crates/review-ui/src/model/marks.rs`
   (`Model::review_target`)
-- `crates/review-ui/src/rows/data.rs` (`data_entries`, `fragment_entry`, `section`)
+- `crates/review-ui/src/rows/data.rs` (`data_entries`, `fragment_entry`, `section`),
+  `crates/review-ui/src/rows/packages.rs`,
+  `crates/review-ui/src/model/data.rs` (`Model::show_package_text`, `Model::packages_refusal`)
 - `crates/review-ui/src/syntax/mod.rs` (`is_template`)
 - `crates/review-ui/src/paint/annotation.rs`, `crates/review-ui/src/paint/code.rs`
   (`Frame::Entry`)

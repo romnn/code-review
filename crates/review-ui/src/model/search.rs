@@ -280,7 +280,7 @@ impl Model {
         };
         let total = find.matches.len();
         match target {
-            Mode::Diff if !self.shows_data() => {
+            Mode::Diff if !self.data_replaces_text() => {
                 let nth = index - find::first_in_cell(&find.matches, found.row, found.column);
                 let on = self.place_of(found.row, found.column, Some(nth));
                 let unnumbered = matches!(on, On::Hunk(_));

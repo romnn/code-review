@@ -450,18 +450,20 @@ pub fn hint_available(model: &Model, action: &str) -> bool {
                 && match model.mode {
                     Mode::Buffer => model.buffer_hunk().is_some(),
                     Mode::Diff => match &model.rows.data {
-                        Some(data) => data.marks(),
-                        None => model.hunk().is_some(),
+                        Some(data) if model.shows_data() => data.marks(),
+                        _ => model.hunk().is_some(),
                     },
+                    // The files mark a file whose text shows whole.
                     Mode::Tree => model
                         .rows
                         .data
                         .as_ref()
-                        .is_none_or(crate::rows::DataRows::marks),
+                        .is_none_or(|data| !data.replace_text() || data.marks()),
                 }
         }
-        // A data view has nothing to review or fold.
-        "NextOpenHunk" | "ToggleFold" => !(model.mode == Mode::Diff && model.shows_data()),
+        // A data view has nothing to fold, and no hunk to review unless the text follows it.
+        "ToggleFold" => !(model.mode == Mode::Diff && model.shows_data()),
+        "NextOpenHunk" => !(model.mode == Mode::Diff && model.data_replaces_text()),
         "Dismiss" => model.mode == Mode::Buffer,
         "Copy" => model.selected_text().is_some_and(|text| !text.is_empty()),
         "ToggleDiffStyle" => model.mode != Mode::Buffer,

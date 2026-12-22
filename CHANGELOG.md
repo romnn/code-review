@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **A `Cargo.lock` reads as its packages' version moves.** In either view its change shows in
+  place of its text as one quiet row per package, `serde 1.0.216 → 1.0.217`, `+ foo 0.3.1`,
+  `− bar 2.0.0`, or `serde 1.0.217 · checksum changed` for a package changed at the same
+  version, paired by name and source rather than by place, then how many hunks change the
+  lockfile outside these packages, such as its own version; checksums and dependency lists stay
+  folded. An added or deleted lockfile lists every package as added or removed. Find searches
+  the rows, Enter on one shows the text at that package's hunk, its code shown, and `d` turns
+  the rows off or on. The packages mark nothing, so a review key on them shows the text, where
+  the hunks mark; a lockfile whose packages are the same, or that cannot be read, shows its
+  text under why.
 - **A hunk's bar shows where it ends and whether you approved it.** Each hunk's bar stops short
   at its first and last rows, a one-row hunk's at both ends, so hunks of one color that touch,
   such as the edits and re-indented lines of one rewritten statement, still read apart, and the

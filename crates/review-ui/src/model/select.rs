@@ -722,11 +722,10 @@ impl Model {
                     self.open_gap(pos.row);
                     return true;
                 }
-                if !self.shows_data() {
-                    self.go_to(self.place_of(pos.row, column, None));
-                }
                 if let Some(entry) = self.rows.entry_at(pos.row) {
                     self.select_entry_at(entry);
+                } else if !self.data_replaces_text() {
+                    self.go_to(self.place_of(pos.row, column, None));
                 }
             }
             Pane::Source => {

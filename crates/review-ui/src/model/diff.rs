@@ -193,6 +193,11 @@ impl Model {
             self.select_hunk(hunk);
             return;
         }
+        // Before the first hunk, the entries that preface the text.
+        if !forward && self.rows.data.is_some() {
+            self.select_entry(usize::MAX);
+            return;
+        }
         // A folder's diff keeps to the folder, which the tree cursor stays on.
         if !self.look().cross_files || self.diff_file().is_none() {
             let end = if forward { "last" } else { "first" };
@@ -551,6 +556,9 @@ impl Model {
             && let Some(hunk) = self.hunk()
         {
             if forward { hunk + 1 } else { hunk }
+        } else if matches!(self.cursor.on, On::Entry) {
+            // The entries preface every hunk.
+            0
         } else {
             let start = self.cursor_start();
             let end = self.target().rows().map_or(start, |rows| rows.end);

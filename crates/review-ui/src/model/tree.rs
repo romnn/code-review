@@ -363,7 +363,7 @@ impl Model {
                     .rows()
                     .and_then(|rows| self.rows.row_on_screen(rows.start))
                     .and_then(|row| row.hunk),
-                On::File(_) | On::Nothing => None,
+                On::File(_) | On::Entry | On::Nothing => None,
             };
             let on = match at
                 .filter(|&at| self.hunk_open(at))
@@ -373,7 +373,7 @@ impl Model {
                     hunk: hunk.clone(),
                     line: match &self.cursor.on {
                         On::Line(line) => Some(line.clone()),
-                        On::Hunk(_) | On::File(_) | On::Nothing => None,
+                        On::Hunk(_) | On::File(_) | On::Entry | On::Nothing => None,
                     },
                 },
                 None => Left::Elsewhere(self.cursor.on.clone()),
@@ -576,6 +576,11 @@ impl Model {
     }
 
     fn focus_file_diff(&mut self) {
+        // A data view's selected entry keeps the keys.
+        if self.shows_data() {
+            self.reveal_entry();
+            return;
+        }
         if self.target().rows().is_none()
             && let Some(hunk) = self.first_review_hunk()
         {

@@ -131,7 +131,11 @@ impl Model {
             }
         }
         if self.list_shown(List::Diff) {
-            if self.mode == Mode::Diff && self.shows_data() {
+            // Entries that preface the text keep the keys while some of them show.
+            if self.mode == Mode::Diff
+                && self.shows_data()
+                && (self.data_replaces_text() || self.preface_shows())
+            {
                 self.follow_entries();
             } else if manual && (self.diff_scroll.offset() - before).abs() > f64::EPSILON {
                 self.follow_view();

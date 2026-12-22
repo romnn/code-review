@@ -185,6 +185,7 @@ pub fn frame(model: &Model, index: usize, row: &Row) -> Frame {
     // A data view's rows belong to no hunk.
     if model.shows_data() {
         let selected = model.mode == Mode::Diff
+            && model.shows_data()
             && model
                 .entry_screen_rows()
                 .is_some_and(|rows| rows.contains(&index));
