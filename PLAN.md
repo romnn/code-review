@@ -575,7 +575,8 @@ Kept, deferred to a later pass one production at a time, each with its negative 
 - JavaScript's and TypeScript's semicolons that automatic semicolon insertion supplies,
   parentheses in any language, and rustfmt's braces around a closure's body (#297). Each has
   concrete false proofs to rule out first: tree-sitter reads `{ let\n x = 1 }`,
-  `return /* c */ new\nC()` and TSX's `let y = f<T>\nx` otherwise than the language does, and
+  `return /* c */ new\nC()` and, in JavaScript, which it parses with the TSX grammar,
+  `let y = f<T>\nx` otherwise than the language does, and
   `(a?.b).c`, `(0, eval)()`, `() => ({})`, Python's `(x,)`, a multi-line `return (3\n+ 4)`, Rust
   macros that see tokens and Rust 2024's temporary scopes at a block's tail change meaning.
 

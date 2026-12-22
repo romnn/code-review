@@ -1297,8 +1297,7 @@ impl<'h> RevisionView<'h> {
             if !matches!(
                 link.kind,
                 LinkKind::Unchanged | LinkKind::Changed | LinkKind::Reformatted
-            )
-                || self.history.successors(older, current.revision()).len() != 1
+            ) || self.history.successors(older, current.revision()).len() != 1
                 || revision < reviewed.revision()
             {
                 return false;

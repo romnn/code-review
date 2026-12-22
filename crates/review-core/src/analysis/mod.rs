@@ -75,9 +75,9 @@ impl<'a> Checkpoints<'a> {
 /// formatting.
 /// Version 24 compares a paragraph of prose a chunk rewrapped word by word in its edit script,
 /// with [`EditKind::Rewrap`] in comments.
-/// Version 25 proves a change of a plain string's quotes formatting, and makes it
-/// [`EditKind::Layout`] in edit scripts.
-pub const ANALYSIS_FORMAT: u32 = 25;
+/// Version 26 proves a change of a plain string's quotes formatting, and makes it
+/// [`EditKind::Layout`] in edit scripts; 25 was written only by development builds.
+pub const ANALYSIS_FORMAT: u32 = 26;
 
 /// How the lines of a file's two versions are aligned to cut its changes into chunks.
 ///

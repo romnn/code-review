@@ -865,6 +865,33 @@ fn is_macro_tokens(kind: &str) -> bool {
     matches!(kind, "token_tree" | "macro_invocation" | "macro_definition")
 }
 
+/// Whether `source` is Python that declares a source encoding other than UTF-8 in its first two
+/// lines, such as `# coding: unicode_escape`, so that Python reads other text than the parser
+/// did: its tokens prove nothing.
+fn reencoded(language: Language, source: &str) -> bool {
+    language == Language::Python
+        && source.lines().take(2).any(|line| {
+            let Some(comment) = line.trim_start().strip_prefix('#') else {
+                return false;
+            };
+            let Some(at) = comment.find("coding") else {
+                return false;
+            };
+            let Some(rest) = comment[at + "coding".len()..].strip_prefix([':', '=']) else {
+                return false;
+            };
+            let name: String = rest
+                .trim_start()
+                .chars()
+                .take_while(|character| character.is_alphanumeric() || "-_.".contains(*character))
+                .collect();
+            !matches!(
+                name.to_ascii_lowercase().replace('_', "-").as_str(),
+                "utf-8" | "utf8"
+            )
+        })
+}
+
 fn serialize<'a>(
     language: Language,
     tree: &'a Tree,
@@ -889,7 +916,7 @@ fn serialize<'a>(
     };
     serializer.node(root);
     serializer.end();
-    let refused = serializer.refused || root.has_error();
+    let refused = serializer.refused || root.has_error() || reencoded(language, source);
     ParsedFile {
         canonical: (!refused).then_some(serializer.canonical),
         tokens: serializer.tokens,
@@ -2188,13 +2215,14 @@ fn between_plain_quotes(text: &str) -> Option<&str> {
 
 /// Whether the strings in `node` keep their quotes, even where the grammar gives its parts the
 /// kinds of expressions: a Python annotation, which `from __future__ import annotations` keeps
-/// as source text, a TypeScript `typeof` query, whose `x['k']` looks like a subscript, and an
+/// as source text, a TypeScript `typeof` query, whose `x['k']` looks like a subscript, an
+/// object type or interface body, whose computed keys look like expressions, and an
 /// `import(...)`, which TypeScript writes an import type with too.
 fn keeps_quotes(language: Language, node: Node<'_>) -> bool {
     match language {
         Language::Python => node.kind() == "type",
         Language::JavaScript | Language::TypeScript | Language::Tsx => {
-            node.kind() == "type_query"
+            matches!(node.kind(), "type_query" | "object_type" | "interface_body")
                 || (node.kind() == "call_expression"
                     && node
                         .child_by_field_name("function")
@@ -4752,6 +4780,28 @@ mod tests {
                     def f():
                         "Doc."
                 "#},
+            ),
+            // A source encoding that makes Python read other text than the parser
+            (
+                Python,
+                indoc! {r"
+                    # coding: unicode_escape
+                    # \x0avalue = \x27\x27\x27
+                    s = 'a'
+                    # \x27\x27\x27
+                "},
+                indoc! {r#"
+                    # coding: unicode_escape
+                    # \x0avalue = \x27\x27\x27
+                    s = "a"
+                    # \x27\x27\x27
+                "#},
+            ),
+            // Computed keys in object types, which look like expressions
+            (
+                TypeScript,
+                "type T = { [keys['a']]: number }",
+                r#"type T = { [keys["a"]]: number }"#,
             ),
             // Annotations, which `from __future__ import annotations` keeps as source text
             (Python, "x: 'Foo' = 1", r#"x: "Foo" = 1"#),

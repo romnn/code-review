@@ -332,7 +332,7 @@ and the front ends paint it.
 - The analysis format changes (13, 16 for the alignment, 17 for the moves' scripts, 18 for
   moves chosen together, their evidence and the copies, 19 for witnesses, 20 for witnessed
   chain selection and copy origins counted at every path, 24 for prose compared word by word,
-  and 25 for quotes compared as the proof compares them), and cached analyses and the
+  and 26 for quotes compared as the proof compares them), and cached analyses and the
   correspondences between them are recomputed, each with the alignment its review recorded. The edit script is larger than the highlighted ranges it
   replaces.
 - A paragraph rewrapped with a few words changed reads once, those words marked, and a comment

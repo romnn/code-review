@@ -230,7 +230,13 @@ fn created(path: &Path, _: &std::fs::Metadata) -> Option<u64> {
 #[cfg(all(unix, not(target_os = "linux")))]
 fn created(_: &Path, metadata: &std::fs::Metadata) -> Option<u64> {
     let created = metadata.created().ok()?;
-    u64::try_from(created.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos()).ok()
+    u64::try_from(
+        created
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_nanos(),
+    )
+    .ok()
 }
 
 /// What tells the directory at `path` apart from another made there: its file index, whose
