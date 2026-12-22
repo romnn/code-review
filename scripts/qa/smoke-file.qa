@@ -35,7 +35,7 @@ key k
 state
 expect "selected":"src/engine.rs"
 expect "hunk":0,"hunks"
-expect "status":"This is the file's first hunk\.( [0-9]+ auto-approved)?"
+expect "status":"This is the file's first hunk\.( [0-9]+ auto-approved \(A\))?"
 # With crossing files on in the settings list, they go on past the first hunk into the file
 # before it in the tree, at its last hunk.
 key ,
@@ -50,7 +50,7 @@ expect "cross_files":true
 key k
 state
 expect "selected":"src/compat.rs"
-expect "status":"On to src/compat.rs\.( [0-9]+ auto-approved)?"
+expect "status":"On to src/compat.rs\.( [0-9]+ auto-approved \(A\))?"
 key j
 state
 expect "selected":"src/engine.rs"
@@ -63,7 +63,7 @@ expect "hunk":2,"hunks"
 key ]
 state
 expect "selected":"src/format.rs"
-expect "status":"On to src/format.rs, which needs review\.( [0-9]+ auto-approved)?"
+expect "status":"On to src/format.rs, which needs review\.( [0-9]+ auto-approved \(A\))?"
 key [
 state
 expect "selected":"src/engine.rs"
@@ -75,7 +75,7 @@ key space
 state
 expect "hunk":2,"hunks"
 expect "hunk_badges":\["Accepted"\]
-expect "status":"This file is done; \] goes on to src/format\.rs\.( [0-9]+ auto-approved)?"
+expect "status":"This file is done; \] goes on to src/format\.rs\.( [0-9]+ auto-approved \(A\))?"
 shot f03-approved-in-place
 
 # s turns on scroll mode, where j and k scroll a line and the bar says so, and s again goes
@@ -88,4 +88,4 @@ state
 expect "hunk":2,"hunks"
 key s
 state
-expect "status":"j and k move between hunks again\.( [0-9]+ auto-approved)?"
+expect "status":"j and k move between hunks again\.( [0-9]+ auto-approved \(A\))?"

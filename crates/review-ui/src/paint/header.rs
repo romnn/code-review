@@ -205,7 +205,7 @@ pub fn file_header(
         budget: row.under - reserved,
         ..room
     };
-    let SecondRow { context, status } = second_row(palette, &said, context, second, &width);
+    let SecondRow { context, status } = second_row(palette, &said, &context, second, &width);
     let Said {
         change,
         name,
@@ -261,25 +261,26 @@ pub(crate) const HIGHLIGHTING_STOPPED: &str = "highlighting stopped early: CPU b
 /// The selected hunk's context: its scopes, outermost first, joined with [`SCOPE`] as its note
 /// says them, its tag, and its review state's badge; and its file's path within the folder,
 /// where the header names another file.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 struct Context<'a> {
     scopes: &'a str,
-    tag: Option<&'a str>,
+    tag: Option<String>,
     badge: Option<Badge>,
     file: Option<&'a str>,
 }
 
 impl<'a> Context<'a> {
-    fn of(note: &'a crate::rows::Note) -> Self {
+    /// The context of a hunk whose header says `note`, at review state `badge`.
+    fn of(note: &'a crate::rows::Note, badge: Option<Badge>) -> Self {
         Self {
             scopes: note.scope.as_deref().unwrap_or_default(),
-            tag: note.tag.as_deref(),
-            badge: note.badge,
+            tag: note.header_tag(badge),
+            badge,
             file: None,
         }
     }
 
-    fn scopes(self) -> impl Iterator<Item = &'a str> {
+    fn scopes(&self) -> impl Iterator<Item = &'a str> + use<'a> {
         self.scopes.split(SCOPE).filter(|scope| !scope.is_empty())
     }
 }
@@ -289,8 +290,10 @@ impl<'a> Context<'a> {
 fn hunk_context(model: &Model) -> Context<'_> {
     model
         .hunk()
-        .and_then(|hunk| model.rows.hunk_notes.get(hunk))
-        .map(Context::of)
+        .and_then(|hunk| {
+            let note = model.rows.hunk_notes.get(hunk)?;
+            Some(Context::of(note, model.hunk_badge(hunk)))
+        })
         .unwrap_or_default()
 }
 
@@ -454,7 +457,7 @@ impl Part {
 fn second_row(
     palette: &Palette,
     said: &Said,
-    context: Context<'_>,
+    context: &Context<'_>,
     room: Room,
     width: &dyn Fn(&Piece) -> f32,
 ) -> SecondRow {
@@ -470,6 +473,7 @@ fn second_row(
     });
     let tag_parts = context
         .tag
+        .as_deref()
         .into_iter()
         .flat_map(|tag| tag.split(LABEL))
         .enumerate()
@@ -487,7 +491,7 @@ fn second_row(
     let mut parts: Vec<Part> = scope_parts
         .chain(file_part)
         .chain(tag_parts)
-        .chain(said.details(context.tag).cloned())
+        .chain(said.details(context.tag.as_deref()).cloned())
         .collect();
     let separators = Separators::of(palette);
     let (scope, label) = (width(&separators.scope), width(&separators.label));
@@ -893,16 +897,16 @@ mod tests {
     fn ranked(tag: Option<&str>, scopes: &str, parts: &[(&str, Rank)], width: usize) -> String {
         let context = Context {
             scopes,
-            tag,
+            tag: tag.map(str::to_owned),
             badge: Some(Badge::Changed),
             file: None,
         };
-        fitted(context, parts, width)
+        fitted(&context, parts, width)
     }
 
     /// The second row of a header for the hunk of `context`, with the status `parts` of their
     /// ranks, fitted to `width` cells, as the row draws it.
-    fn fitted(context: Context<'_>, parts: &[(&str, Rank)], width: usize) -> String {
+    fn fitted(context: &Context<'_>, parts: &[(&str, Rank)], width: usize) -> String {
         let (themes, _) = crate::theme::all(None);
         let Some(theme) = themes.first() else {
             panic!("built-in themes");
@@ -1000,12 +1004,12 @@ mod tests {
     #[test]
     fn a_hunk_elsewhere_names_its_file_before_its_status() {
         let context = Context {
-            tag: Some("changed since revision 1 · shown whole"),
+            tag: Some("changed since revision 1 · shown whole".to_owned()),
             badge: Some(Badge::Changed),
             file: Some("server/mod.rs"),
             ..Context::default()
         };
-        let row = |width| fitted(context, &[("moved code", Rank::Detail)], width);
+        let row = |width| fitted(&context, &[("moved code", Rank::Detail)], width);
         assert_eq!(
             row(67),
             "server/mod.rs · changed since revision 1 · shown whole · moved code"

@@ -321,7 +321,7 @@ impl ReviewApp {
         let rows: Vec<AnyElement> = range
             .filter_map(|index| {
                 let row = self.rows.row_on_screen(index)?;
-                let frame = code::frame(self, index);
+                let frame = code::frame(self, index, &row);
                 let element = match &row.body {
                     Body::Code(cell) => self
                         .code_row(index, &row, cell, frame, &colors)
@@ -342,18 +342,20 @@ impl ReviewApp {
         rows
     }
 
-    /// A line of code's parts, painted in `column` on its row's `band`, if any: the gutter,
-    /// the sign, the highlighted text and the line's colors, every text in a color that reads
-    /// on what it is drawn on; and the text's layout, for mapping the mouse to it.
+    /// A line of code's parts, painted in `column` in its row's `frame`, on the frame's band, if
+    /// any: the gutter, the sign, the highlighted text and the line's colors, every text in a
+    /// color that reads on what it is drawn on; and the text's layout, for mapping the mouse to
+    /// it.
     pub(super) fn code_cell(
         &self,
         index: usize,
         line: &Row,
         cell: &Cell,
         column: Column,
-        band: Option<review_ui::color::Hsla>,
+        frame: Frame,
         colors: &Palette,
     ) -> (CellParts, super::PaintedLine) {
+        let band = frame.band(colors);
         let painted = code::code_cell(
             self,
             colors,
@@ -362,6 +364,7 @@ impl ReviewApp {
                 line,
                 column,
             },
+            frame,
             cell,
         );
         let shown = cell.text.get(painted.shown.clone()).unwrap_or_default();
@@ -435,8 +438,7 @@ impl ReviewApp {
         frame: Frame,
         colors: &Palette,
     ) -> Div {
-        let (parts, layout) =
-            self.code_cell(index, line, cell, Column::Whole, frame.band(colors), colors);
+        let (parts, layout) = self.code_cell(index, line, cell, Column::Whole, frame, colors);
         let painted = layout.clone();
         self.painted
             .borrow_mut()

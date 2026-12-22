@@ -206,7 +206,7 @@ impl Host {
     }
 
     /// Draws after the scroll settles, keeping the geometry of the previous frame.
-    fn review_frame(&mut self) {
+    pub(super) fn review_frame(&mut self) {
         self.try_update(|model| {
             layout_frame(model, *model.geometry(), Instant::now() + scroll::DURATION);
         });
@@ -1976,8 +1976,8 @@ fn approved_code_reads_as_code_and_the_selected_hunk_stands_out() {
                     };
                     (
                         cell.kind,
-                        code_cell(model, &palette, at, cell),
-                        frame(model, index),
+                        code_cell(model, &palette, at, frame(model, index, &row), cell),
+                        frame(model, index, &row),
                     )
                 })
             })
@@ -2055,7 +2055,7 @@ fn approved_code_reads_as_code_and_the_selected_hunk_stands_out() {
 /// added line's mark steps from the background its line is drawn on, the softer one too.
 #[test]
 fn marked_words_show_on_marks_in_the_themes_colors() {
-    use crate::paint::code::{At, code_cell};
+    use crate::paint::code::{At, code_cell, frame};
     use crate::paint::{Ink, Palette, composite, flatten};
     let dir = tempfile::tempdir().unwrap();
     let mut host = Host::open_with(demo(dir.path()), whole_file());
@@ -2095,7 +2095,7 @@ fn marked_words_show_on_marks_in_the_themes_colors() {
                         line: &row,
                         column: Column::Whole,
                     };
-                    let painted = code_cell(model, &palette, at, cell);
+                    let painted = code_cell(model, &palette, at, frame(model, index, &row), cell);
                     let editor = palette.background.to_rgb();
                     let ink = Ink {
                         foreground: painted.text_color.unwrap_or(palette.text),
@@ -2250,7 +2250,13 @@ fn painted_bytes(
             line: &row,
             column: Column::Whole,
         };
-        let painted = code_cell(model, &palette, at, cell);
+        let painted = code_cell(
+            model,
+            &palette,
+            at,
+            crate::paint::code::frame(model, at.row, at.line),
+            cell,
+        );
         let ink = Ink {
             foreground: painted.text_color.unwrap_or(palette.text),
             background: painted
@@ -2497,7 +2503,13 @@ fn painted_line(
                 line: &row,
                 column,
             };
-            let painted = code_cell(model, &crate::paint::Palette::of(model), at, cell);
+            let painted = code_cell(
+                model,
+                &crate::paint::Palette::of(model),
+                at,
+                crate::paint::code::frame(model, at.row, at.line),
+                cell,
+            );
             Some((painted, cell.highlights.to_vec()))
         })
         .unwrap()
@@ -2650,7 +2662,13 @@ fn moved_code_shows_in_the_move_color() {
                     line: &row,
                     column: Column::Whole,
                 };
-                let painted = code_cell(model, &palette, at, cell);
+                let painted = code_cell(
+                    model,
+                    &palette,
+                    at,
+                    crate::paint::code::frame(model, at.row, at.line),
+                    cell,
+                );
                 Some((cell.kind, cell.moved, painted.background, painted.sign))
             })
             .collect()
@@ -2704,7 +2722,13 @@ fn moved_code_shows_in_the_move_color() {
         line: &row,
         column: Column::Whole,
     };
-    let painted = code_cell(model, &palette, at, cell);
+    let painted = code_cell(
+        model,
+        &palette,
+        at,
+        crate::paint::code::frame(model, at.row, at.line),
+        cell,
+    );
     assert_eq!(painted.background, Some(palette.moved_line));
     assert_eq!(painted.sign, Piece::new("+", palette.moved_sign));
     // Whether every byte of `range` shows on a mark of `color`.
@@ -5038,7 +5062,13 @@ fn a_finished_side_shows_no_change_bar() {
         line: &line,
         column: Column::Left,
     };
-    let painted = code_cell(model, &palette, at, cell);
+    let painted = code_cell(
+        model,
+        &palette,
+        at,
+        crate::paint::code::frame(model, at.row, at.line),
+        cell,
+    );
     assert_eq!(painted.bar, None);
     assert_eq!(painted.number.text, "");
     assert_eq!(painted.shown, cell.text.len()..cell.text.len());
@@ -6299,7 +6329,7 @@ fn the_status_counts_the_reviewed_hunks_while_the_files_pane_is_hidden() {
 
     // The review opened beside the files pane, whose meters count the reviewed hunks.
     assert!(host.model().sidebar_shown());
-    let beside = format!("{auto} auto-approved");
+    let beside = format!("{auto} auto-approved (A)");
     assert_eq!(status_text(host.model()), beside);
 
     // Hidden, the meters count nothing, so the same status does.
@@ -6308,7 +6338,7 @@ fn the_status_counts_the_reviewed_hunks_while_the_files_pane_is_hidden() {
     assert!(!host.model().sidebar_shown());
     assert_eq!(
         status_text(host.model()),
-        format!("{reviewed} of {total} hunks reviewed · {auto} auto-approved")
+        format!("{reviewed} of {total} hunks reviewed · {auto} auto-approved (A)")
     );
 
     // Shown again, the meters count them once more.
@@ -6395,7 +6425,10 @@ fn without_a_status_the_line_shows_the_standing_alone() {
     let mut host = Host::open(demo(dir.path()));
     let auto = host.model().auto_approved();
     host.update(|model| model.notice(""));
-    assert_eq!(status_text(host.model()), format!("{auto} auto-approved"));
+    assert_eq!(
+        status_text(host.model()),
+        format!("{auto} auto-approved (A)")
+    );
 }
 
 /// The window over a review of the working tree that shows revision 1 of `a.rs`'s diff while
@@ -6827,6 +6860,73 @@ fn the_file_header_names_a_reformatted_file_once() {
         said.starts_with("reformatted only · auto-approved"),
         "the hunk's tag still shows: {said}"
     );
+}
+
+/// A fold of a hunk approved automatically that the reviewer reopens says so at once, while
+/// its rows are still the ones laid out before: its rule, the `A` beside its bar and the
+/// file's header all read the review state the mark leaves.
+#[test]
+fn a_reopened_fold_says_so_before_its_rows_are_laid_out() {
+    use crate::paint::annotation::{Annotation, annotation};
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    host.update(|model| model.show_file("src/parser.rs"));
+    host.settle();
+    host.present_current();
+    host.dispatch(Action::FocusDiff);
+    lay_out(&mut host);
+    // The fold's hunk, what its rule says, whether its row is marked `A`, and what the
+    // header says of the hunk.
+    let fold = |model: &Model| {
+        let palette = crate::paint::Palette::of(model);
+        let (index, row) = screen_rows(model)
+            .find(|(_, row)| row.kind() == rows::RowKind::Fold)
+            .unwrap();
+        let Some(note) = row.note() else {
+            panic!("a fold row is a note");
+        };
+        let Annotation::Gap { label, .. } = annotation(model, &palette, &row, note) else {
+            panic!("a fold row is a rule");
+        };
+        let marked = crate::paint::code::frame(model, index, &row)
+            .mark(&palette)
+            .is_some();
+        let room = crate::paint::Room {
+            budget: 200.0,
+            cell: 1.0,
+            gap: 1.0,
+        };
+        let header =
+            crate::paint::header::file_header(model, &palette, room, 1.0, 0.0, display::cells)
+                .unwrap();
+        (
+            row.hunk.unwrap(),
+            label.text,
+            marked,
+            header_status(&header),
+        )
+    };
+    let (hunk, said, marked, _) = fold(host.model());
+    assert!(said.contains("reformatted only · auto-approved"), "{said}");
+    assert!(marked);
+    host.update(|model| model.select_hunk(hunk));
+    host.present_current();
+    let (_, _, _, header) = fold(host.model());
+    assert!(
+        header.starts_with("reformatted only · auto-approved"),
+        "{header}"
+    );
+
+    // Reopened as Space leaves it while a folder's rows are laid out in the background.
+    let unit = host.model().rows.hunks[hunk].unit;
+    host.update(|model| {
+        model.pending.insert(unit, MarkVerdict::Unseen);
+    });
+    let (_, said, marked, header) = fold(host.model());
+    assert!(said.contains("reformatted only · to review"), "{said}");
+    assert!(!said.contains("auto-approved"), "{said}");
+    assert!(!marked);
+    assert!(!header.contains("auto-approved"), "{header}");
 }
 
 /// The themes' swatches give way before a name would be cut: they show while the longest
@@ -13518,8 +13618,9 @@ fn a_folder_match_opens_its_own_file() {
         assert_eq!(header.name.text, "a.rs", "a.rs's hunk is at the top");
         assert_eq!(crate::paint::bars::hunk_place(model).unwrap().0, "hunk 2/4");
         for row in model.hunk_rows[0].clone() {
+            let line = model.rows.row_on_screen(row).unwrap();
             assert!(!matches!(
-                crate::paint::code::frame(model, row),
+                crate::paint::code::frame(model, row, &line),
                 crate::paint::code::Frame::Hunk { selected: true, .. }
             ));
         }
@@ -15664,7 +15765,13 @@ fn a_rewritten_statement_reads_as_one_diff() {
                 line: &row,
                 column: Column::Whole,
             };
-            let painted = code_cell(model, &palette, at, cell);
+            let painted = code_cell(
+                model,
+                &palette,
+                at,
+                crate::paint::code::frame(model, at.row, at.line),
+                cell,
+            );
             Some((painted.sign.text, cell.text.trim().to_owned()))
         })
         .collect();
@@ -15815,7 +15922,7 @@ fn changes_since_review_in_one_display_hunk_show_no_headers() {
         })
         .map(|(index, row)| {
             let hunk = row.hunk.unwrap();
-            let color = frame(model, index).bar(&palette).map(|bar| bar.color);
+            let color = frame(model, index, &row).bar(&palette).map(|bar| bar.color);
             (tags[hunk].is_some(), color)
         })
         .collect();
@@ -16567,13 +16674,16 @@ fn rewraps_approved() -> Settings {
     }
 }
 
-/// The tags of the hunks' notes, in order.
+/// The tags of the hunks' notes as they are drawn, in their hunks' review state, in order.
 fn note_tags(model: &Model) -> Vec<String> {
     model
         .rows
         .all_rows()
         .iter()
-        .filter_map(|row| row.note()?.tag.clone())
+        .filter_map(|row| {
+            let badge = row.hunk.and_then(|hunk| model.hunk_badge(hunk));
+            row.note()?.header_tag(badge)
+        })
         .collect()
 }
 
@@ -21033,6 +21143,31 @@ fn the_toml_data_view_approves_only_what_it_shows() {
     );
     let comment = host.model().rows.data.as_ref().unwrap().text_only.clone();
     assert_eq!(comment.len(), 1);
+    // The selected entry's bar is plain, uncapped, since Space approves more than the entry,
+    // and the bar's hint says what it does approve.
+    let model = host.model();
+    let palette = crate::paint::Palette::of(model);
+    for screen in model.entry_screen_rows().unwrap() {
+        let row = model.rows.row_on_screen(screen).unwrap();
+        let bar = crate::paint::code::frame(model, screen, &row).bar(&palette);
+        assert_eq!(bar.map(|bar| bar.cap), Some(crate::paint::code::Cap::Inner));
+    }
+    let room = crate::paint::bars::BarRoom {
+        row: 400.0,
+        hints: 400.0,
+        divider: 3.0,
+        inner_gap: 1.0,
+        gap: 2.0,
+    };
+    let cells = |text: &str| scroll::float(text.chars().count());
+    let now = std::time::SystemTime::now();
+    let hints = crate::paint::bars::bottom_bar(model, &palette, now, room, cells);
+    assert!(
+        hints
+            .hints
+            .iter()
+            .any(|hint| hint.keys.text == "Space" && hint.label.text == "approve shown changes")
+    );
     host.review_frame();
     host.dispatch(Action::ToggleApprove);
     let model = host.model();
@@ -22134,9 +22269,13 @@ fn enter_on_a_move_jumps_to_its_hunk() {
     // The moved lines are only re-indented in the text, so their hunk is the unit that says so.
     // It reads on between the changes beside it, without a header row, so its note, which the
     // file's header shows, says where it is.
-    let note = &model.rows.hunk_notes[model.hunk().unwrap()];
+    let hunk = model.hunk().unwrap();
+    let note = &model.rows.hunk_notes[hunk];
     assert_eq!(
-        (note.text.as_str(), note.tag.as_deref()),
+        (
+            note.text.as_str(),
+            note.header_tag(model.hunk_badge(hunk)).as_deref()
+        ),
         ("L10–11", Some("reformatted only · auto-approved")),
         "the hunk of the lines the entry went to"
     );
@@ -22411,11 +22550,17 @@ fn strikethrough_is_off_until_turned_on() {
                         line: &row,
                         column: Column::Whole,
                     };
-                    code_cell(model, &palette, at, cell)
-                        .layers
-                        .iter()
-                        .flatten()
-                        .any(|run| run.style.strikethrough)
+                    code_cell(
+                        model,
+                        &palette,
+                        at,
+                        crate::paint::code::frame(model, at.row, at.line),
+                        cell,
+                    )
+                    .layers
+                    .iter()
+                    .flatten()
+                    .any(|run| run.style.strikethrough)
                 })
         });
         let tree = model.visible_tree();
@@ -22527,7 +22672,7 @@ fn approved_deleted_text_stands_out_without_strikethrough() {
         // What the line stands on: the editor under the hunk's band, as the front ends draw it.
         let palette = crate::paint::Palette::of(model);
         let editor = palette.background.to_rgb();
-        let band = crate::paint::code::frame(model, row)
+        let band = crate::paint::code::frame(model, row, &line)
             .band(&palette)
             .map_or(editor, |band| crate::paint::composite(editor, band));
         let at = crate::paint::code::At {
@@ -22535,7 +22680,13 @@ fn approved_deleted_text_stands_out_without_strikethrough() {
             line: &line,
             column: Column::Whole,
         };
-        let painted = crate::paint::code::code_cell(model, &palette, at, cell);
+        let painted = crate::paint::code::code_cell(
+            model,
+            &palette,
+            at,
+            crate::paint::code::frame(model, at.row, at.line),
+            cell,
+        );
         let deleted = cell.deleted[0].start;
         let mark = painted
             .layers
@@ -24037,7 +24188,17 @@ fn the_unified_gutter_numbers_only_the_head_file() {
                 line: &row,
                 column: Column::Whole,
             };
-            Some(code_cell(model, &palette, at, cell).number.text)
+            Some(
+                code_cell(
+                    model,
+                    &palette,
+                    at,
+                    crate::paint::code::frame(model, at.row, at.line),
+                    cell,
+                )
+                .number
+                .text,
+            )
         })
         .collect();
     assert_eq!(numbers, ["1", "", "2"]);

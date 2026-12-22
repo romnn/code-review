@@ -138,7 +138,7 @@ pub(crate) fn spelled_row(row: &Row<'_>) -> String {
             });
             format!("@ {glyph} {}", header_text(note))
         }
-        RowKind::Gap | RowKind::Fold => format!("── {}", note.rule_label()),
+        RowKind::Gap | RowKind::Fold => format!("── {}", note.rule_label(note.badge)),
         _ => note.text.clone(),
     }
 }
@@ -147,7 +147,7 @@ pub(crate) fn spelled_row(row: &Row<'_>) -> String {
 /// where no scope names it, and its tag.
 pub(crate) fn header_text(note: &Note) -> String {
     let lines = note.scope.is_none().then_some(note.text.as_str());
-    let tag = note.tag.as_ref().map(|tag| format!("({tag})"));
+    let tag = note.header_tag(note.badge).map(|tag| format!("({tag})"));
     [note.scope.as_deref(), lines, tag.as_deref()]
         .into_iter()
         .flatten()

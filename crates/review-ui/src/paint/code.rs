@@ -36,16 +36,17 @@ pub enum Frame {
         /// Where the row is in the hunk's rows.
         cap: Cap,
     },
-    /// In a data view's rows, which ask nothing of the reviewer and have no band.
+    /// In a data view's rows, which ask nothing of the reviewer and have no band: only the
+    /// selected entry has a bar, a plain one in a neutral color, uncapped, since an entry is no
+    /// extent of Space's, which approves every change the view shows.
     Entry {
-        /// Where the row is in the selected entry's rows, which alone have a bar, in a neutral
-        /// color; `None` outside them.
-        selected: Option<Cap>,
+        /// Whether the row is in the selected entry.
+        selected: bool,
     },
 }
 
-/// Where a row is in the rows a bar runs along: the bar is capped at their first and last
-/// rows, so where one hunk ends and the next starts shows when both bars have one color.
+/// Where a row is in the rows a hunk's bar runs along: the bar is capped at their first and
+/// last rows, so where one hunk ends and the next starts shows when both bars have one color.
 ///
 /// The rows are all of a hunk's screen rows, never only those a viewport shows, so a bar cut
 /// by the viewport's edge runs on there.
@@ -55,18 +56,16 @@ pub enum Cap {
     Only,
     /// The first of several: the bar starts here.
     First,
-    /// Between the first and the last: the bar runs through.
+    /// Between the first and the last, or along a data view's entry: the bar runs through.
     Inner,
     /// The last of several: the bar ends here.
     Last,
 }
 
 impl Cap {
-    /// Where screen row `index` is among the rows a bar runs along, those `along` holds.
-    fn at(index: usize, along: impl Fn(usize) -> bool) -> Self {
-        let first = !index.checked_sub(1).is_some_and(&along);
-        let last = !along(index + 1);
-        match (first, last) {
+    /// Where screen row `index` is in `rows`, which hold it.
+    fn of(rows: &Range<usize>, index: usize) -> Self {
+        match (index == rows.start, index + 1 == rows.end) {
             (true, true) => Self::Only,
             (true, false) => Self::First,
             (false, false) => Self::Inner,
@@ -105,7 +104,7 @@ impl Frame {
     #[must_use]
     pub fn bar(self, palette: &Palette) -> Option<Bar> {
         match self {
-            Self::Outside | Self::Entry { selected: None } => None,
+            Self::Outside | Self::Entry { selected: false } => None,
             Self::Hunk {
                 badge,
                 selected,
@@ -115,11 +114,9 @@ impl Frame {
                 cap,
                 heavy: selected,
             }),
-            Self::Entry {
-                selected: Some(cap),
-            } => Some(Bar {
+            Self::Entry { selected: true } => Some(Bar {
                 color: palette.dim,
-                cap,
+                cap: Cap::Inner,
                 heavy: true,
             }),
         }
@@ -171,36 +168,41 @@ impl Frame {
     pub fn selected(self) -> bool {
         matches!(
             self,
-            Self::Hunk { selected: true, .. } | Self::Entry { selected: Some(_) }
+            Self::Hunk { selected: true, .. } | Self::Entry { selected: true }
         )
     }
 }
 
-/// Where diff row `index` is relative to the hunks: in the selected one only while the diff
-/// has the keys.
+/// Where diff row `row`, screen row `index`, is relative to the hunks: in the selected one
+/// only while the diff has the keys.
 ///
 /// A row is in the hunk it carries itself (`Row::hunk`), so unchanged context between a hunk's
-/// header and its code, which carries the hunk's unit but is none of the hunk, has no bar.
+/// header and its code, which carries the hunk's unit but is none of the hunk, has no bar. The
+/// hunk's rows are its code's ([`Model::hunk_rows`]), so a header standing apart from them is
+/// capped on its own.
 #[must_use]
-pub fn frame(model: &Model, index: usize) -> Frame {
+pub fn frame(model: &Model, index: usize, row: &Row) -> Frame {
     // A data view's rows belong to no hunk.
     if model.shows_data() {
-        let selected = (model.mode == Mode::Diff)
-            .then(|| model.entry_screen_rows())
-            .flatten()
-            .filter(|rows| rows.contains(&index))
-            .map(|rows| Cap::at(index, |screen| rows.contains(&screen)));
+        let selected = model.mode == Mode::Diff
+            && model
+                .entry_screen_rows()
+                .is_some_and(|rows| rows.contains(&index));
         return Frame::Entry { selected };
     }
-    let hunk_of = |screen: usize| model.rows.row_on_screen(screen).and_then(|row| row.hunk);
-    let Some(hunk) = hunk_of(index) else {
+    let Some(hunk) = row.hunk else {
         return Frame::Outside;
     };
     let selected = (model.mode == Mode::Diff).then(|| model.hunk()).flatten();
+    let cap = model
+        .hunk_rows
+        .get(hunk)
+        .filter(|rows| rows.contains(&index))
+        .map_or(Cap::Only, |rows| Cap::of(rows, index));
     Frame::Hunk {
         badge: model.hunk_badge(hunk),
         selected: Some(hunk) == selected,
-        cap: Cap::at(index, |screen| hunk_of(screen) == Some(hunk)),
+        cap,
     }
 }
 
@@ -429,16 +431,16 @@ struct CellInk {
     bar: Option<Hsla>,
 }
 
-/// Line of code `cell` as the diff draws it at `at`: the piece of it the screen row shows,
-/// with the line number and sign on its first piece only and a dim `↪` on each piece after.
+/// Line of code `cell` as the diff draws it at `at`, in its row's `frame`: the piece of it the
+/// screen row shows, with the line number and sign on its first piece only and a dim `↪` on
+/// each piece after.
 #[must_use]
-pub fn code_cell(model: &Model, palette: &Palette, at: At, cell: &Cell) -> CodeCell {
+pub fn code_cell(model: &Model, palette: &Palette, at: At, frame: Frame, cell: &Cell) -> CodeCell {
     let piece = &at.line.piece;
     let line = piece.row;
     let side = usize::from(at.column == Column::Right);
     let shown = piece.shown.get(side).cloned().flatten();
     let first = shown.as_ref().is_some_and(|bytes| bytes.start == 0);
-    let frame = frame(model, at.row);
     let approved = frame.approved();
     let faded = approved && matches!(cell.kind, RowKind::Removed | RowKind::NestedOld);
     let mut ink = ink_at(model, palette, at.column, cell, frame, approved);

@@ -30,13 +30,22 @@ of approved in several, such as Rosé Pine and Nightfox.
   that stands at its block's start and the code it heads has no bar, and the header's bar is
   capped on its own. A fold row is its unit's one row, and a move's row is a row of the hunk it
   belongs to. Side by side, a paired row has one bar.
+- **A hunk is on screen when its code is** (`Model::hunk_rows`, the rows that carry it from its
+  code's first to its last, a fold row its one row): Space refuses a hunk of which the viewport
+  shows only context or a header standing apart above it, and shows its code instead, the
+  reading line selects no hunk there, and a key that goes to a hunk shows its code. So Space
+  never marks a hunk with none of its marked rows in view.
+- **A data view's selected entry has a plain bar,** neutral and uncapped, since an entry is no
+  extent of Space's: Space approves every change the view shows whole, which its hint in the
+  bottom bar says (`approve shown changes`).
 - **A row approved automatically shows `A` beside its bar,** on every row of a hunk whose state
   is approved automatically, a mark still saving included, since such a hunk shares the green of
   one the reviewer approved. Reopening it takes the `A` away while its lines keep the `≈` of the
   proof, which says the code changed only its formatting, not that anyone approved it. The cap,
   the stroke's weight and the `A` are shapes, so they read in grayscale and in a terminal's 256
   colors. More contrast alone, such as a brighter selected hunk, would leave neighbours of one
-  color joined and an automatic approval reading as the reviewer's.
+  color joined and an automatic approval reading as the reviewer's. The footer's count names
+  the mark: `3 auto-approved (A)`.
 - **The selected hunk shows in the gutter and the band:** its line numbers are in the text color,
   the others' quiet, and once approved it sits on a brighter gray than the other approved hunks.
 - **A line shown once has a soft line color until approved,** of the modified kind, neither red
@@ -66,8 +75,11 @@ of approved in several, such as Rosé Pine and Nightfox.
   removed ones of a unit that only removes), tabs expanded as the code shows them and moved with
   the code as it pans, and names what it hides: `── 2 lines reformatted only · auto-approved ──`,
   `── 3 lines accepted ──`, or both counts of a unit that replaces some lines with fewer or
-  more, `── 40 lines → 1 line to review ──`, so it never claims less than Space marks. Its tag
-  and its state come from one standing, a mark still saving included. It stands for those lines
+  more, `── 40 lines → 1 line to review ──`, so it never claims less than Space marks. The
+  layout gives where its lines are, how many and their kind; its state, as a header's
+  `auto-approved`, is drawn from the review state its bar and `A` show, a mark still saving
+  included (`Note::rule_label`, `Note::header_tag`), so a fold reopened in a folder's diff reads
+  so at once, before its rows are laid out again. It stands for those lines
   alone and claims nothing about the code after it, so an edit below a folded approved unit
   never reads as approved. Enter, `za` and a click open it in place, in a folder's diff too,
   Space marks its unit, and the selection and the pill show it as any hunk. Where its
@@ -127,7 +139,8 @@ of approved in several, such as Rosé Pine and Nightfox.
   `cell_ink`)
 - `crates/review-tui/src/draw/diff.rs` (`frame_bar`, `bar_glyph`)
 - `crates/review-ui/src/rows/mod.rs` (`SectionShows`, `Layout::is_folded`, `headed`,
-  `noise_rule`, `section_rows`)
+  `noise_rule`, `section_rows`, `Note::rule_label`, `Note::header_tag`)
+- `crates/review-ui/src/model/mod.rs` (`hunk_rows`)
 - `crates/review-ui/src/paint/palette.rs` (`hunk_solid`, `selected_band`, `edited_line`)
 - `crates/review-gui/src/app/render.rs` (`frame_bar`, the ruler)
 - PLAN.md, "Views" and "Diff styles"

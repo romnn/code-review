@@ -118,7 +118,7 @@ fn draw_row(
     at: RowAt,
     background: Rgba,
 ) -> Option<DrawnRow> {
-    let frame = code::frame(model, at.index);
+    let frame = code::frame(model, at.index, row);
     match &row.body {
         Body::Code(cell) => code_row(painter, model, palette, row, cell, frame, at, background),
         Body::Pair(pair) => pair_row(painter, model, palette, row, pair, frame, at, background),
@@ -268,6 +268,7 @@ fn code_row(
             line: row,
             column: Column::Whole,
         },
+        frame,
         cell,
     );
     // The line's own background replaces the band, as one element's background replaces another.
@@ -444,6 +445,7 @@ fn pair_row(
                 line: row,
                 column,
             },
+            frame,
             cell,
         );
         // A half's background lies over the row's band.

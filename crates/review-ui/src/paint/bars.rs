@@ -549,6 +549,10 @@ fn bar_hints(
         "ToggleDiffStyle" => style.clone(),
         // A PDF is one unit, whatever page shows.
         "ToggleApprove" if model.approves_pdf() => "approve PDF".to_owned(),
+        // A data view approves every change it shows whole, whichever entry is selected.
+        "ToggleApprove" if area == Area::Diff && model.shows_data() => {
+            "approve shown changes".to_owned()
+        }
         "ToggleView" => match model.look().view {
             crate::config::DiffView::File => "hunks".to_owned(),
             crate::config::DiffView::Hunks => "whole file".to_owned(),
@@ -870,8 +874,8 @@ fn status_widths(parts: &[Part], room: StatusRoom, separators: &Separators) -> W
 
 /// Where the review stands as the window shows it nowhere else, worked out from what shows
 /// now: the hunks reviewed while the files pane, whose meters count them, is hidden, and how
-/// many were approved automatically as proven formatting-only, such as `3 of 12 hunks reviewed ·
-/// 2 auto-approved`.
+/// many were approved automatically as proven formatting-only, with the `A` that marks their
+/// rows beside their bars, such as `3 of 12 hunks reviewed · 2 auto-approved (A)`.
 ///
 /// It never names the revision, which the bottom bar shows, and says nothing until the review
 /// state is verified, as no count is known before.
@@ -883,7 +887,7 @@ fn standing(model: &Model) -> Option<String> {
     });
     let auto = match model.auto_approved() {
         0 => None,
-        auto => Some(format!("{auto} auto-approved")),
+        auto => Some(format!("{auto} auto-approved (A)")),
     };
     let parts: Vec<String> = reviewed.into_iter().chain(auto).collect();
     (!parts.is_empty()).then(|| parts.join(" · "))

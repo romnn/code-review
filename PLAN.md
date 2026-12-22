@@ -768,7 +768,7 @@ This keeps the overriding safety rule:
   line by line, keep their lines and show both versions.
 - It shows apart from a human approval: the hunk's header says `(reformatted only ·
   auto-approved)`, its `✓` is quieter, each of its rows shows `A` beside its bar, the status
-  line counts them (`Up to date. 6 auto-approved`) and the hunks bar fills their share in a
+  line counts them (`Up to date. 6 auto-approved (A)`) and the hunks bar fills their share in a
   quieter tone of its fill, so a complete bar still reads full. Reopening such a unit takes
   its `A` away; its lines keep the `≈` the proof gives them, which says what kind of change
   they are, never that they are approved.
@@ -1822,9 +1822,13 @@ it, muted, so it never reads as code.
   pieces counted, a fold row its unit's one row and unchanged context none of the hunk's, even
   between a header and its code, and runs on where the viewport cuts it, so units of one
   display hunk read as one diff and still show where each ends, the next Space's among them;
-  side by side, a paired row has one bar. Each row of a hunk approved automatically shows a
-  quiet `A` beside its bar, since it shares the green of the reviewer's own approvals, and
-  loses it once reopened, keeping its `≈`.
+  side by side, a paired row has one bar. A hunk is on screen when its code is: Space shows
+  the code of a hunk of which only context or a header standing apart above it is in view
+  instead of marking it. A data view's selected entry has a plain neutral bar, uncapped, since
+  Space approves every change the view shows (`approve shown changes`). Each row of a hunk
+  approved automatically shows a quiet `A` beside its bar, since it shares the green of the
+  reviewer's own approvals, and loses it once reopened, keeping its `≈`; a fold row's and a
+  header's words for the state come from the same review state, at once.
   Enter or `p` (as `za`) shows a folded hunk's code and folds it again, in a folder's diff
   too, and a click on its fold row opens it. Approved hunks fold to a fold row: a rule like a
   gap's, at the indentation of the first line it hides, naming what it hides, such as

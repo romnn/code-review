@@ -154,9 +154,13 @@ pub fn annotation(model: &Model, palette: &Palette, row: &Row, note: &Note) -> A
     match note.kind {
         RowKind::Spacer => Annotation::Spacer,
         // A gap names the scopes of the hunk after it, where the code's flow breaks anyway; a
-        // folded hunk stands only for the lines it hides, at their indentation.
+        // folded hunk stands only for the lines it hides, at their indentation, in the state
+        // its frame shows.
         RowKind::Gap | RowKind::Fold => Annotation::Gap {
-            label: Piece::new(note.rule_label(), palette.faint),
+            label: Piece::new(
+                note.rule_label(row.hunk.and_then(|hunk| model.hunk_badge(hunk))),
+                palette.faint,
+            ),
             rule: palette.hairline,
             indent: note.indent,
         },
@@ -252,8 +256,8 @@ fn hunk_header(model: &Model, palette: &Palette, row: &Row, note: &Note) -> Hunk
         .and_then(|hunk| model.rows.hunks.get(hunk))
         .map(|hunk| vec![hunk.unit])
         .unwrap_or_default();
-    let badge = row.hunk.and_then(|hunk| model.hunk_badge(hunk));
-    let (badge, glyph) = badges_glyph(badge.as_slice());
+    let state = row.hunk.and_then(|hunk| model.hunk_badge(hunk));
+    let (badge, glyph) = badges_glyph(state.as_slice());
     // Every header is plain, as the file view's code is, and the same whether its hunk is
     // selected or not: the glyph says its state, and the bar along its left edge marks it.
     let background = palette.background;
@@ -273,8 +277,7 @@ fn hunk_header(model: &Model, palette: &Palette, row: &Row, note: &Note) -> Hunk
     };
     let location = location.map(|text| Piece::new(text, location_color));
     let tag = note
-        .tag
-        .as_ref()
+        .header_tag(state)
         .map(|tag| Piece::new(format!("({tag})"), palette.faint).italicized());
     HunkHeader {
         background,
