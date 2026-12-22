@@ -3066,6 +3066,90 @@ mod tests {
         app_over(review)
     }
 
+    /// A line cut at the diff's edge says, as the terminal draws it, that the cut hides a
+    /// change: `size-one-long-line`'s manifest, cut between its changed version and its changed
+    /// etag, ends in a marker on a mark on both its versions; and a line whose tab became
+    /// spaces, panned until the left edge falls inside the tab, counts the tab's cells as hidden
+    /// and stands its left marker on a mark, while panned short of the tab it shows none.
+    #[test]
+    fn a_cut_line_marks_the_change_it_hides_as_drawn() {
+        /// The clip markers of each changed row showing `text`: whether a `…` stands in the
+        /// code's first cell, after the sign and its space, and in its last, each on another
+        /// background than the code beside it.
+        fn clips(terminal: &Terminal<TestBackend>, text: &str) -> Vec<[Option<bool>; 2]> {
+            let buffer = terminal.backend().buffer();
+            let rows = screen(terminal);
+            let rows = rows
+                .iter()
+                .enumerate()
+                .filter(|(_, row)| row.contains(text));
+            rows.map(|(y, row)| {
+                let y = u16::try_from(y).unwrap();
+                let letters: Vec<char> = row.chars().collect();
+                // The sign, after the files and the line's number.
+                let sign = (30..letters.len())
+                    .find(|&x| matches!(letters[x], '−' | '+'))
+                    .unwrap();
+                let end = letters.iter().rposition(|&letter| letter != ' ').unwrap();
+                let marker = |x: usize, beside: usize| {
+                    (letters[x] == '…').then(|| {
+                        let bg = |x: usize| buffer.cell((u16::try_from(x).unwrap(), y)).unwrap().bg;
+                        bg(x) != bg(beside)
+                    })
+                };
+                [marker(sign + 2, sign + 3), marker(end, end - 1)]
+            })
+            .collect()
+        }
+
+        let _registry = crate::graphics::alone();
+        let dir = tempfile::tempdir().unwrap();
+        let scenario = std::path::Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/scenarios/size-one-long-line"
+        ));
+        let review = prepare(&DemoPaths::under(dir.path()), scenario, DemoRequest::Fresh).unwrap();
+        let (mut app, receiver) = app_over(review);
+        let mut terminal = Terminal::new(TestBackend::new(120, 20)).unwrap();
+        settle(&mut app, &receiver, &mut terminal);
+        app.update(|model| model.show_file("public/tiles/manifest.json"));
+        app.dispatch(Action::FocusDiff);
+        settle(&mut app, &receiver, &mut terminal);
+        assert_eq!(
+            clips(&terminal, r#"{"name":"atlas-tiles","version":"4.2."#),
+            [[None, Some(true)]; 2],
+            "{:#?}",
+            screen(&terminal)
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let words: Vec<String> = (0..30).map(|word| format!("word{word:02}")).collect();
+        let words = words.join(" ");
+        let (base, head) = (
+            format!("alpha\tbeta {words}\n"),
+            format!("alpha    beta {words}\n"),
+        );
+        let (mut app, receiver) = scratch_over(
+            dir.path(),
+            &[("notes.txt", base.as_str())],
+            &[("notes.txt", head.as_str())],
+        );
+        settle(&mut app, &receiver, &mut terminal);
+        app.update(|model| model.show_file("notes.txt"));
+        app.dispatch(Action::FocusDiff);
+        // Inside the tab, which takes the cells from 5 to its stop, and short of it.
+        for (offset, left) in [(6.0, Some(true)), (3.0, None)] {
+            app.update(|model| model.set_text_offset(offset));
+            settle(&mut app, &receiver, &mut terminal);
+            assert_eq!(
+                clips(&terminal, "word0"),
+                [[left, Some(false)]; 2],
+                "panned {offset} cells: {:#?}",
+                screen(&terminal)
+            );
+        }
+    }
+
     /// The header's second row as the terminal draws it: the status ends in the header's last
     /// cell before its padding at every width, and a wide character its cut would split
     /// leaves its cell blank rather than spilling past the edge.

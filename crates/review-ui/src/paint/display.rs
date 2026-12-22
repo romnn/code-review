@@ -329,6 +329,25 @@ impl DisplayLine {
         start..end.max(start)
     }
 
+    /// The source bytes the bytes `shown` of the shown text take any of, as a window cuts them:
+    /// from the part holding the first byte to the end of the part holding the last, so a part
+    /// that an edge cuts, such as an expanded tab or a control character's picture, counts
+    /// whole.
+    #[must_use]
+    pub fn source(&self, shown: Range<usize>) -> Range<usize> {
+        let start = self.byte_at_shown(shown.start);
+        if shown.is_empty() {
+            return start..start;
+        }
+        let next = self.parts.partition_point(|part| part.shown < shown.end);
+        let end = self
+            .parts
+            .get(next)
+            .or_else(|| self.parts.last())
+            .map_or(start, |part| part.byte);
+        start..end.max(start)
+    }
+
     /// `runs` over the source line, sorted and not overlapping, moved onto the shown text: a
     /// run covers every part its bytes touch, and gives way to the run before it where both
     /// touch one part.
@@ -956,7 +975,7 @@ mod tests {
     }
 
     /// Source bytes map to the shown text a window lays out, and back from where the mouse
-    /// lands in it.
+    /// lands in it, or from what an edge cuts of it, where a part cut partly counts whole.
     #[test]
     fn bytes_map_to_the_shown_text() {
         // `a` shows at 0, the override (three bytes) as `<U+202E>` at 1..9, `b` at 9.
@@ -969,6 +988,13 @@ mod tests {
         assert_eq!(line.byte_at_shown(9), 4);
         assert_eq!(line.byte_at_shown(10), 5);
         assert_eq!(line.byte_at_shown(40), 5);
+        assert_eq!(line.source(0..5), 0..4);
+        assert_eq!(line.source(5..10), 1..5);
+        assert_eq!(line.source(0..1), 0..1);
+        // A tab shows as spaces to its stop: cut after its first, it is cut whole.
+        let line = DisplayLine::new("alpha\tbeta");
+        assert_eq!(line.source(0..5), 0..5);
+        assert_eq!(line.source(0..6), 0..6);
     }
 
     /// Styled runs move onto the shown text whole parts at a time, still sorted and apart,

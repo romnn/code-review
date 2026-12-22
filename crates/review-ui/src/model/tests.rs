@@ -2738,6 +2738,84 @@ fn a_cut_says_when_it_hides_an_unmarked_change() {
     }
 }
 
+/// A cut that hides only unchanged text stays quiet beside a change no mark shows: a line
+/// deleted whole above an edited line marks nothing on the line that stays, and a space added at
+/// the end of a file without a final newline is no change of its unchanged ending, whose label a
+/// cut may hide.
+#[test]
+fn a_cut_past_only_unchanged_text_stays_quiet_beside_an_unmarked_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let review = review_of(
+        dir.path(),
+        &[
+            (
+                "list.txt",
+                indoc! {"
+                    obsolete
+                    alpha beta old gamma delta
+                "},
+            ),
+            ("tail.txt", "alpha beta"),
+        ],
+        &[
+            ("list.txt", "alpha beta new gamma delta\n"),
+            ("tail.txt", "alpha beta "),
+        ],
+    );
+    let mut host = Host::open_with(review, whole_file());
+    let ending = "  ⊘ no newline at end of file";
+    for layout in [DiffLayout::Unified, DiffLayout::SideBySide] {
+        if layout == DiffLayout::SideBySide {
+            host.dispatch(Action::ToggleLayout);
+        }
+        let column = |old: bool| match layout {
+            DiffLayout::Unified => Column::Whole,
+            DiffLayout::SideBySide if old => Column::Left,
+            DiffLayout::SideBySide => Column::Right,
+        };
+        host.update(|model| model.show_file("list.txt"));
+        host.dispatch(Action::FocusDiff);
+        lay_out(&mut host);
+        let model = host.model();
+        let palette = crate::paint::Palette::of(model);
+        // Unified, the line shows once, its edit marked; side by side, as the head's line.
+        let (kept, marks) = painted_where(model, column(false), |line| {
+            line.starts_with("alpha beta ") && line.ends_with("new gamma delta")
+        });
+        let (len, edited) = (kept.shown.len(), marks.last().unwrap().end);
+        assert_eq!(
+            drawn(&kept, 6..len).left,
+            None,
+            "{layout:?}: panned past `alpha`"
+        );
+        assert_eq!(
+            drawn(&kept, 0..edited + 2).right,
+            Some(ClipMark::quiet(&palette)),
+            "{layout:?}: cut past the edit"
+        );
+
+        host.update(|model| model.show_file("tail.txt"));
+        lay_out(&mut host);
+        let model = host.model();
+        let palette = crate::paint::Palette::of(model);
+        let old = painted_where(model, column(true), |line| {
+            line == format!("alpha beta{ending}")
+        })
+        .0;
+        let label = "alpha beta  ⊘ no newline".len();
+        assert_eq!(
+            drawn(&old, 0..label).right,
+            Some(ClipMark::quiet(&palette)),
+            "{layout:?}: the label's end cut"
+        );
+        let right = drawn(&old, 0..5).right.unwrap();
+        assert!(
+            right.mark.is_some(),
+            "{layout:?}: the place where the space went cut"
+        );
+    }
+}
+
 /// The file view shows moved code at both ends of a move, in the move's color: the moved lines
 /// where they left, under their note, signed removed, and where they arrived the lines the move
 /// kept, signed added, its edited line among them shown once, its edits marked.

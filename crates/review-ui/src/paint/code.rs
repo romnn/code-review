@@ -341,25 +341,25 @@ impl Changes {
     /// mark shows on the mark `word_mark` gives and deleted text on `deleted_mark`'s, each
     /// asked only when the row shows such text, with markers in `palette`'s colors.
     #[must_use]
-    pub fn new(
-        cell: &Cell,
+    pub fn new<'a>(
+        cell: &Cell<'a>,
         shown: &Range<usize>,
         word_mark: impl FnOnce() -> Hsla,
         deleted_mark: impl FnOnce() -> Hsla,
         palette: &Palette,
     ) -> Self {
-        let within = |ranges: &[Range<usize>]| -> Vec<Range<usize>> {
+        let within = |ranges: &'a [Range<usize>]| {
             overlapping(ranges, shown, Range::clone)
                 .iter()
                 .map(|range| {
                     range.start.max(shown.start) - shown.start
                         ..range.end.min(shown.end) - shown.start
                 })
-                .collect()
         };
-        let mut words = within(cell.highlights);
-        words.extend(within(cell.unmarked));
-        let deleted = within(cell.deleted);
+        let words: Vec<Range<usize>> = within(cell.highlights)
+            .chain(within(cell.unmarked))
+            .collect();
+        let deleted: Vec<Range<usize>> = within(cell.deleted).collect();
         Self {
             word_mark: (!words.is_empty()).then(word_mark),
             deleted_mark: (!deleted.is_empty()).then(deleted_mark),

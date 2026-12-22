@@ -1348,11 +1348,9 @@ impl Pusher<'_> {
                 line_highlights.clear();
                 Vec::new()
             } else {
-                shown_changes(
-                    unmarked.get(index).map(Vec::as_slice).unwrap_or_default(),
-                    split.content.len(),
-                    &text,
-                )
+                let whole = offset..offset + line.len();
+                let changed = unmarked.on(kind == RowKind::Removed, whole, split.content.len());
+                shown_changes(&changed, split.content.len(), &text)
             };
             let position = head.map(|head| HeadLine {
                 path: head.path.clone(),
@@ -1645,11 +1643,11 @@ impl Pusher<'_> {
         } else {
             self.chunk_slots(chunk)
         };
-        let [old_unmarked, new_unmarked] = once::unmarked(once::Script::of(chunk));
+        let unmarked = once::UnmarkedSteps::of(once::Script::of(chunk));
         let old = ChunkSide {
             text: &chunk.removed,
             highlights: &chunk.removed_highlights(),
-            unmarked: &old_unmarked,
+            unmarked: &unmarked,
             kind: RowKind::Removed,
             head: None,
             base: Some(chunk.old.start),
@@ -1663,7 +1661,7 @@ impl Pusher<'_> {
         let new = ChunkSide {
             text: &chunk.added,
             highlights: &chunk.added_highlights(),
-            unmarked: &new_unmarked,
+            unmarked: &unmarked,
             kind: RowKind::Added,
             head: head.as_ref(),
             base: None,
@@ -1724,9 +1722,8 @@ struct ChunkSide<'a> {
     text: &'a str,
     /// The words its lines changed, in `text`'s bytes.
     highlights: &'a [Range<usize>],
-    /// What each line changed that its marks may leave unshown, in the line's bytes with its
-    /// ending.
-    unmarked: &'a [Vec<Range<usize>>],
+    /// The steps of its chunk's script that its lines' marks may leave unshown.
+    unmarked: &'a once::UnmarkedSteps,
     /// Removed or added.
     kind: RowKind,
     /// Where its first line is in the head file, for an added side.
@@ -3267,36 +3264,42 @@ fn with_ending(content: &str, ending: LineEnding) -> String {
     }
 }
 
-/// Where `changes`, in the bytes of a line with its ending, stand in `text`, the line as it
-/// shows: its first `content_len` bytes of code, then the marker [`with_ending`] gives its
-/// ending. A change of the ending stands on that marker, or on the code's last character where
-/// the ending shows none, and a change that takes no bytes, a place between two, on the
-/// character after it, or before it at the end. They come out in order, joined where they
-/// touch.
-fn shown_changes(changes: &[Range<usize>], content_len: usize, text: &str) -> Vec<Range<usize>> {
+/// Where `unmarked`, what a line changed that its marks may leave unshown, stands in `text`,
+/// the line as it shows: its first `content_len` bytes of code, then the marker [`with_ending`]
+/// gives its ending. A change of its code stands on its bytes, and a place where it changed on
+/// the character after it, or before it at the code's end. A changed ending stands on the
+/// ending's marker, or on the code's last character where the ending shows none. They come out
+/// in order, joined where they touch.
+fn shown_changes(unmarked: &once::Unmarked, content_len: usize, text: &str) -> Vec<Range<usize>> {
+    let code = text.get(..content_len).unwrap_or_default();
+    let last = || {
+        let letter = code.chars().next_back()?;
+        Some(content_len - letter.len_utf8()..content_len)
+    };
+    let place = |at: usize| match code.get(at..)?.chars().next() {
+        Some(letter) => Some(at..at + letter.len_utf8()),
+        None => last(),
+    };
+    let ending = if !unmarked.ending {
+        None
+    } else if text.len() > content_len {
+        Some(content_len..text.len())
+    } else {
+        last()
+    };
+    let changes = unmarked
+        .code
+        .iter()
+        .filter_map(|change| {
+            if change.is_empty() {
+                place(change.start)
+            } else {
+                Some(change.clone())
+            }
+        })
+        .chain(ending);
     let mut shown: Vec<Range<usize>> = Vec::new();
-    for change in changes {
-        let start = change.start.min(content_len);
-        let end = if change.end > content_len || change.start >= content_len {
-            text.len()
-        } else {
-            change.end
-        };
-        let after = || {
-            let letter = text.get(start..)?.chars().next()?;
-            Some(start..start + letter.len_utf8())
-        };
-        let before = || {
-            let letter = text.get(..start)?.chars().next_back()?;
-            Some(start - letter.len_utf8()..start)
-        };
-        let Some(range) = (start < end)
-            .then_some(start..end)
-            .or_else(after)
-            .or_else(before)
-        else {
-            continue;
-        };
+    for range in changes {
         match shown.last_mut() {
             Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
             _ => shown.push(range),
