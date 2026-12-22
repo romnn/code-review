@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **A fold of approved code says where it is.** The row that stands for a folded hunk names the
+  lines it hides and the scopes around them, such as `L7 · 1 line accepted · fn daily_summary`,
+  as a fold of unchanged lines names its scope.
 - **A rewrapped paragraph reads once, only its changed words marked.** A line comment, such as a
   doc comment, or a Markdown paragraph outside a list or a quote, rewrapped with a few words
   changed shows once, in its new wrapping, with only those words marked, rather than both
