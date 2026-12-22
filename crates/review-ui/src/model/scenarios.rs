@@ -260,7 +260,10 @@ const SCENARIOS: &[Scenario] = &[
                     "+         returnedAt:",
                 ],
             );
-            shown.heads("src/generated/shipments.ts", "(generated)");
+            shown.hides(
+                "src/generated/shipments.ts",
+                "L7–8 · generated · 1 line → 2 lines hidden",
+            );
             shown.lacks("src/generated/shipments.ts", &["+ ", "- ", "~ "]);
         }],
     },
@@ -269,7 +272,7 @@ const SCENARIOS: &[Scenario] = &[
         // The manifest's change shows; the lockfile is set apart, its versions hidden (#302).
         revisions: &[|shown| {
             shown.shows("Cargo.toml", &[r#"~ serde_json = "1.0.{133}[135]""#]);
-            shown.shows("Cargo.lock", &["lockfile file"]);
+            shown.shows("Cargo.lock", &["L39 · lockfile · 1 changed line hidden"]);
             shown.lacks("Cargo.lock", &["+ ", "- ", "~ "]);
         }],
     },
@@ -281,7 +284,10 @@ const SCENARIOS: &[Scenario] = &[
                 "src/render.rs",
                 &[r#"+     writeln!(out, "{:<20} {:>19}", "Due", invoice.due)"#],
             );
-            shown.heads("src/snapshots/render__invoice.snap", "(snapshot)");
+            shown.hides(
+                "src/snapshots/render__invoice.snap",
+                "L14 · snapshot · 1 added line hidden",
+            );
             shown.lacks("src/snapshots/render__invoice.snap", &["+ ", "- ", "~ "]);
         }],
     },
@@ -913,6 +919,28 @@ impl Shown {
         self.expect(path, &format!("fold row saying {label:?}"), |row| {
             row.kind == RowKind::Fold && row.text.contains(label)
         });
+    }
+
+    /// Expects `path` to show its one change as the rule holding `label` alone: no other rule
+    /// and no unchanged line.
+    fn hides(&mut self, path: &str, label: &str) {
+        let failure = match self.files.get(path) {
+            Some(rows)
+                if rows.iter().all(|row| row.kind != RowKind::Context)
+                    && rows
+                        .iter()
+                        .filter(|row| row.kind == RowKind::Fold)
+                        .map(|row| row.text.contains(label))
+                        .eq([true]) =>
+            {
+                return;
+            }
+            Some(rows) => formatdoc! {"
+                {path} shows more than its one rule saying {label:?}:
+                {}", numbered(rows)},
+            None => format!("{path} is not among the changed files"),
+        };
+        self.fail(&failure);
     }
 
     /// Expects a unit's header in `path` that holds `text`.

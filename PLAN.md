@@ -809,8 +809,10 @@ Moves are a presentation over review units, not units of their own:
 Generated and vendored files are collapsed by default: `linguist-generated` or `-diff` in
 `.gitattributes`, known lockfiles (`Cargo.lock`, `package-lock.json`, `pnpm-lock.yaml`,
 `yarn.lock`, `go.sum`, `poetry.lock`, `uv.lock`), snapshots (`*.snap`), and files whose first lines
-carry `@generated` or `DO NOT EDIT`. Collapsed units still need a mark; the UI offers one action to
-mark a whole category, and every category stays visible as a count.
+carry `@generated` or `DO NOT EDIT`. In the apps each change of one is a rule naming the lines it
+hides, such as `L14 · snapshot · 1 added line hidden`, which Enter expands in place. Collapsed
+units still need a mark; the UI offers one action to mark a whole category, and every category
+stays visible as a count.
 
 ### Carrying state across revisions
 
@@ -1756,9 +1758,17 @@ it, muted, so it never reads as code.
   gap's, at the indentation of the first line it hides, naming what it hides, such as
   `── 2 lines reformatted only · auto-approved ──` or `── 40 lines → 1 line to review ──`
   for a unit that replaces some lines with fewer, which stands for those lines alone and
-  claims nothing about the code after it. Unchanged lines between folded hunks or between one
-  and the file's edge show nothing, not even a gap rule or a blank row, so a run of folded
-  hunks reads as a list of fold rows; `zA` (`[diff] approved = "folded"` or `"shown"`) shows approved hunks like any other,
+  claims nothing about the code after it. A change in a noise file (see "Noise
+  classification") is such a rule too until the reviewer expands it, at its place, along its
+  own bar, naming where it is, what kind of file it is in and what it hides,
+  `── L14 · snapshot · 1 added line hidden · ⏎ shows the code`, with both counts of a change
+  that replaces some lines with fewer or more and the base lines of one that only removes;
+  Enter or a click shows its code in place and Enter folds it again, the hunk staying
+  selected, without changing where it stands, and once approved it folds as approved hunks
+  do. A rule claims no unchanged lines: those between two rules or between one and the
+  file's edge show nothing, not even a gap rule or a blank row, so a run of rules reads as a
+  list, and those between a rule and a hunk whose code shows are that hunk's context and a
+  gap; `zA` (`[diff] approved = "folded"` or `"shown"`) shows approved hunks like any other,
   and fully reviewed files then stay open too. Formatting-only hunks still show, on a neutral background without red and green,
   each line signed `≈`, labeled `reformatted only`, and once approved automatically they fold like approved hunks;
   an unproven whitespace change keeps red and green and reads
@@ -1806,8 +1816,8 @@ it, muted, so it never reads as code.
 - **Layout laws.** Three rules of the visual grammar hold for every layout, whatever the units
   the engine made, since a header follows the reviewer's reading of the code rather than the
   engine's unit boundaries. A block here is the rows between two rules that leave file lines
-  out, a gap's that leaves out at least one or a folded unit's, or a file's edges; the air
-  between rows ends none.
+  out, a gap's that leaves out at least one, a folded unit's or a noise change's, or a file's
+  edges; the air between rows ends none.
   - No header row splits code whose lines are adjacent in one version of one file: its base,
     its head, or a head as it was reviewed, the lines a move leaves counting in the base of the
     file they leave.

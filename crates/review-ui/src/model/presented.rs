@@ -97,7 +97,7 @@ pub(super) enum DiffActivation {
     #[default]
     Hunk,
     Follow(Arc<[Link]>),
-    Expand(UnitId),
+    Expand,
     Open(Opening),
 }
 
@@ -223,27 +223,27 @@ impl PresentedFrame {
 }
 
 impl DiffActivation {
-    /// Resolves Enter's move or expansion once for each hunk when its rows are built.
+    /// Resolves Enter's move or expansion once for each hunk when its rows are built: the moves
+    /// its rows name, else what its header's note expands, whether or not its header shows.
     pub(super) fn for_hunks(layout: &Layout, ranges: &[Range<usize>]) -> Arc<[Self]> {
         ranges
             .iter()
-            .map(|range| {
+            .zip(&layout.hunk_notes)
+            .map(|(range, header)| {
                 let mut links: Vec<Link> = Vec::new();
-                let mut expand = None;
                 for note in layout.notes_in(layout.rows_on_screen(range.clone())) {
                     if let Some(link) = &note.link
                         && !links.iter().any(|known| known.id == link.id)
                     {
                         links.push(link.clone());
                     }
-                    if let Some(Fold::Expand(unit)) = note.fold {
-                        expand.get_or_insert(unit);
-                    }
                 }
-                if links.is_empty() {
-                    expand.map_or(Self::Hunk, Self::Expand)
-                } else {
-                    Self::Follow(links.into())
+                if !links.is_empty() {
+                    return Self::Follow(links.into());
+                }
+                match header.fold {
+                    Some(Fold::Expand(_)) => Self::Expand,
+                    Some(Fold::Gap { .. }) | None => Self::Hunk,
                 }
             })
             .collect()

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **A change in a generated file, a lockfile or a snapshot is one rule until expanded.** It
+  stands at its place as a folded hunk does, naming where it is and what it hides, such as
+  `L14 · snapshot · 1 added line hidden · ⏎ shows the code`, without the unchanged lines around
+  it, which read as the change before; Enter or a click shows its code in place and Enter hides
+  it again. A run of them reads as a list, and the file view shows the file's lines around them.
 - **The unified view numbers the new file only.** A removed line no longer shows its old number in
   the column that numbers the new lines, so the numbers in a hunk never repeat or run backwards;
   side by side still numbers each side in its own file.

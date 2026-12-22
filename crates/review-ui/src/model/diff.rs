@@ -363,10 +363,26 @@ impl Model {
         self.request_layout();
     }
 
-    /// Enter in the diff: follows the selected hunk's move to its other end, expands a
-    /// collapsed unit to show its code, or else folds or unfolds the hunk, so an approved
-    /// hunk's code shows without `z a`, where a folder's diff opens the selected hunk's file
-    /// unless the hunk is folded.
+    /// Enter on a noise file's change, or a click on its rule: shows the code the rule hides,
+    /// or hides it again, the hunk staying selected wherever its rows move.
+    ///
+    /// Only what shows changes; the hunk's review state stays as it was.
+    pub(super) fn toggle_expanded(&mut self, hunk: &crate::rows::Hunk) {
+        let unit = hunk.unit;
+        if !self.folds.expanded.remove(&unit) {
+            self.folds.expanded.insert(unit);
+        }
+        self.pending_nav.set_destination(Some(Destination::Unit {
+            unit,
+            line: hunk.at(),
+        }));
+        self.request_layout();
+    }
+
+    /// Enter in the diff: follows the selected hunk's move to its other end, shows or hides a
+    /// noise file's change, or else folds or unfolds the hunk, so an approved hunk's code shows
+    /// without `z a`, where a folder's diff opens the selected hunk's file unless the hunk is
+    /// folded.
     ///
     /// A hunk with several moves follows them in the order its rows show them: the first, and
     /// on each Enter on that hunk again, the next.
@@ -404,12 +420,7 @@ impl Model {
                     }
                 }
             }
-            DiffActivation::Expand(unit) => {
-                if !self.folds.expanded.remove(unit) {
-                    self.folds.expanded.insert(*unit);
-                }
-                self.rebuild();
-            }
+            DiffActivation::Expand => self.toggle_expanded(hunk),
             DiffActivation::Open(opening) => self.open_file_from_preview(opening.clone()),
             DiffActivation::Hunk => self.toggle_fold(hunk),
         }
@@ -464,8 +475,8 @@ impl Model {
         }
     }
 
-    /// Opens the gap at `row`, as a click on it does: unchanged lines by a step, or a folded
-    /// hunk's code, as Enter on it shows it.
+    /// Opens the gap at `row`, as a click on it does: unchanged lines by a step, or the code of
+    /// a hunk's rule, as Enter on it shows it.
     pub fn open_gap(&mut self, row: usize) {
         if !self.settings.mouse.navigate {
             return;
@@ -473,18 +484,21 @@ impl Model {
         let Some(shown) = self.rows.row(row) else {
             return;
         };
-        if shown.kind() == RowKind::Fold {
-            let hunk = shown
-                .hunk
-                .and_then(|hunk| self.rows.hunks.get(hunk))
-                .cloned();
-            if let Some(hunk) = hunk {
-                self.toggle_fold(&hunk);
+        let hunk = shown
+            .hunk
+            .and_then(|hunk| self.rows.hunks.get(hunk))
+            .cloned();
+        let (file, at) = match (shown.note().and_then(|note| note.fold), hunk) {
+            (Some(Fold::Gap { file, at }), _) => (file, at),
+            (Some(Fold::Expand(_)), Some(hunk)) => {
+                self.toggle_expanded(&hunk);
+                return;
             }
-            return;
-        }
-        let Some(Fold::Gap { file, at }) = shown.note().and_then(|note| note.fold) else {
-            return;
+            (None, Some(hunk)) if shown.kind() == RowKind::Fold => {
+                self.toggle_fold(&hunk);
+                return;
+            }
+            _ => return,
         };
         let Some(path) = self.rows.files.get(file).map(|file| file.path.clone()) else {
             return;

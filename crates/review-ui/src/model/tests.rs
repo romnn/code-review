@@ -16056,6 +16056,76 @@ fn an_expanded_noise_file_changed_since_review_shows_each_line_once() {
     );
 }
 
+/// Enter on a noise change's rule shows its code in place, and Enter again hides it, the change
+/// selected throughout and its review state as it was; a click on the rule shows the code too.
+#[test]
+fn enter_shows_and_hides_a_noise_change() {
+    let path = "tests/snapshots/a.snap";
+    let snapshot = |edited: &str| -> String {
+        (0..60)
+            .map(|line| match line {
+                10 | 40 => format!("row {line}{edited}\n"),
+                _ => format!("row {line}\n"),
+            })
+            .collect()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let review = review_of(
+        dir.path(),
+        &[(path, snapshot(""))],
+        &[(path, snapshot(" new"))],
+    );
+    let mut settings = settings();
+    settings.appearance.applied.view = crate::config::DiffView::Hunks;
+    let mut host = Host::open_with(review, settings);
+    host.update(|model| model.show_file(path));
+    host.dispatch(Action::FocusDiff);
+    lay_out(&mut host);
+    let hunk = 1;
+    let unit = host.model().rows.hunks[hunk].unit;
+    host.update(|model| model.select_hunk(hunk));
+    // The screen row of the change's rule, while it shows.
+    let rule = |model: &Model| {
+        screen_rows(model)
+            .find(|(_, row)| row.unit == unit && row.kind() == rows::RowKind::Fold)
+            .map(|(index, _)| index)
+    };
+    let shows_code = |model: &Model| {
+        screen_rows(model).any(|(_, row)| row.unit == unit && row.kind() == rows::RowKind::Edited)
+    };
+    let selected = |model: &Model| model.hunk().map(|hunk| model.rows.hunks[hunk].unit);
+    let enter = |host: &mut Host| {
+        host.present_current();
+        host.dispatch(Action::Activate);
+        lay_out(host);
+    };
+    assert!(rule(host.model()).is_some());
+    assert!(!shows_code(host.model()));
+
+    enter(&mut host);
+    assert!(host.model().folds.expanded.contains(&unit));
+    assert_eq!(rule(host.model()), None);
+    assert!(shows_code(host.model()));
+    assert_eq!(selected(host.model()), Some(unit));
+    assert_eq!(hunk_badges(host.model(), hunk), [rows::Badge::Unreviewed]);
+
+    enter(&mut host);
+    assert!(!host.model().folds.expanded.contains(&unit));
+    assert!(!shows_code(host.model()));
+    assert_eq!(selected(host.model()), Some(unit));
+    assert_eq!(hunk_badges(host.model(), hunk), [rows::Badge::Unreviewed]);
+
+    let row = host
+        .model()
+        .rows
+        .line_at(rule(host.model()).unwrap())
+        .unwrap();
+    host.update(|model| model.open_gap(row));
+    lay_out(&mut host);
+    assert!(shows_code(host.model()));
+    assert_eq!(selected(host.model()), Some(unit));
+}
+
 /// Two distant edits on top of an accepted change are two hunks, each a stop: Space approves
 /// only the selected one, which nothing shows approved until it is saved; then its lines are
 /// context, the other change is selected, and approving it too accepts the unit.
