@@ -782,21 +782,11 @@ fn groups(script: Script<'_>, old: &Lines<'_>, new: &Lines<'_>) -> Grouped {
             }
         }
         match edit.kind {
-            // A kept line's code joins its old line and its new line; the same text breaks
-            // lines in the same places on both sides.
-            EditKind::Same => {
-                let text = script.removed.get(edit.removed.clone()).unwrap_or_default();
-                let mut at = 0;
-                for piece in text.split_inclusive('\n') {
-                    if !piece.trim().is_empty() {
-                        let pair = Pair {
-                            old: old.of(edit.removed.start + at),
-                            new: new.of(edit.added.start + at),
-                        };
-                        sets.union(pair.old, offset + pair.new);
-                        links.insert(pair);
-                    }
-                    at += piece.len();
+            // Kept code joins its old line and its new line.
+            EditKind::Same | EditKind::Layout => {
+                for pair in joined_by_code(script, edit, old, new) {
+                    sets.union(pair.old, offset + pair.new);
+                    links.insert(pair);
                 }
             }
             // A re-indent ties the line it indents, not the line whose break comes before it.
@@ -829,7 +819,6 @@ fn groups(script: Script<'_>, old: &Lines<'_>, new: &Lines<'_>) -> Grouped {
                     }
                 }
             }
-            EditKind::Layout => {}
         }
     }
     // The old and the new lines each set spans, by its root.
@@ -898,6 +887,42 @@ fn merged(mut groups: Vec<Group>, changed: &[bool], offset: usize) -> Vec<Group>
             && !touched(offset + group.new.start..offset + group.new.end);
     }
     merged
+}
+
+/// The old and new lines the code that `edit` keeps joins.
+///
+/// The same text joins each line it holds code on with the other side's, since it breaks lines
+/// in the same places on both sides.
+/// Code the proof compares alike although its text differs, as a string whose quotes changed,
+/// joins the line it starts on with the other side's; the whitespace of layout joins nothing.
+fn joined_by_code(script: Script<'_>, edit: &Edit, old: &Lines<'_>, new: &Lines<'_>) -> Vec<Pair> {
+    let (Some(removed), Some(added)) = (
+        script.removed.get(edit.removed.clone()),
+        script.added.get(edit.added.clone()),
+    ) else {
+        return Vec::new();
+    };
+    let pair = |old_at: usize, new_at: usize| Pair {
+        old: old.of(edit.removed.start + old_at),
+        new: new.of(edit.added.start + new_at),
+    };
+    if edit.kind == EditKind::Layout {
+        let code = |text: &str| text.find(|character: char| !character.is_whitespace());
+        return code(removed)
+            .zip(code(added))
+            .map(|(old_at, new_at)| pair(old_at, new_at))
+            .into_iter()
+            .collect();
+    }
+    let mut at = 0;
+    removed
+        .split_inclusive('\n')
+        .filter_map(|piece| {
+            let start = at;
+            at += piece.len();
+            (!piece.trim().is_empty()).then(|| pair(start, start))
+        })
+        .collect()
 }
 
 /// The blank lines `edit`, which changes no code, keeps whole: each whole line of whitespace
@@ -1594,6 +1619,27 @@ pub(super) mod tests {
                 "~         }[,]",
                 "~     [)]))",
             ]
+        );
+    }
+
+    /// A string whose quotes changed beside an edit joins its old line and its new one as kept
+    /// code does, so a line that holds nothing else shows once, and neither its quotes nor a
+    /// semicolon the other side's statement ends with unwritten are marked.
+    #[test]
+    fn code_compared_alike_shows_once() {
+        let chunk = chunk(&[
+            (Same, "call(\n  ", "call(\n  "),
+            (Layout, "'a'", r#""a""#),
+            (Same, "\n)", "\n)"),
+            (Layout, "", ";"),
+            (Same, "\nx = ", "\nx = "),
+            (Changed, "1", "2"),
+            (Layout, "", ";"),
+            (Same, "\n", "\n"),
+        ]);
+        assert_eq!(
+            shapes(&chunk),
+            ["~ call(", r#"~   "a""#, "~ );", "~ x = {1}[2];"]
         );
     }
 
