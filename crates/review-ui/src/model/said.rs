@@ -68,6 +68,11 @@ impl Message {
     pub fn owed(&self) -> bool {
         self.kind.owed()
     }
+
+    /// How many messages were said before it.
+    pub(crate) fn nth(&self) -> u64 {
+        self.nth
+    }
 }
 
 /// The messages on the status line, in the order they were said; see the module documentation.
@@ -85,7 +90,7 @@ impl Said {
     /// and a refusal or a failure said again shows once, as said last.
     pub(super) fn say(&mut self, text: String, kind: Kind) {
         self.messages
-            .retain(|said| said.kind.owed() && said.text != text);
+            .retain(|said| said.kind.owed() && !(kind.owed() && said.text == text));
         self.messages.push(Message {
             text,
             kind,
@@ -94,14 +99,13 @@ impl Said {
         self.count += 1;
     }
 
-    /// How many messages were ever said, which a frame records as it is drawn: it shows the
-    /// messages said before.
+    /// How many messages were ever said.
     pub(super) fn count(&self) -> u64 {
         self.count
     }
 
-    /// Takes in the reviewer's input after a frame drawn when `shown` messages had been said:
-    /// the input answers what that frame showed, and may change how the capture stands.
+    /// Takes in the reviewer's input after a frame that showed the messages said before the one
+    /// numbered `shown`: the input answers those, and may change how the capture stands.
     pub(super) fn answer(&mut self, shown: u64) {
         self.messages
             .retain(|said| !matches!(said.kind, Kind::Stands(_)) && said.nth >= shown);
@@ -160,6 +164,10 @@ mod tests {
         assert_eq!(texts(&said, 0), ["Not marked: syncing"]);
         said.answer(shown);
         assert_eq!(texts(&said, 0), ["Not marked: syncing"]);
+        // Said as mere news, it takes nothing from the refusal.
+        said.say("Not marked: syncing".to_owned(), Kind::News);
+        said.say("Copied 1 line".to_owned(), Kind::News);
+        assert_eq!(texts(&said, 0), ["Not marked: syncing", "Copied 1 line"]);
     }
 
     /// How a capture stands is said until another capture shows or the next input, whether

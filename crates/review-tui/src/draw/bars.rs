@@ -34,9 +34,9 @@ pub fn status(
     area: Rect,
     code: u16,
     now: Instant,
-) {
+) -> u64 {
     if area.height == 0 {
-        return;
+        return 0;
     }
     let left = code.saturating_add(1).clamp(area.x, area.right());
     let room = StatusRoom {
@@ -69,6 +69,7 @@ pub fn status(
             Brush::piece(&newer.text, notice_bg),
         );
     }
+    status.said
 }
 
 /// The whole cells in `offset`, a place review-ui fitted in cells.

@@ -15,7 +15,7 @@ use crate::rows::{Fold, Hunk, Layout, Link};
 use crate::state::{self, Mark, Snapshot};
 use crate::text::{Selection, TextPos};
 
-/// The rows a front end drew in the code panes and the picker.
+/// What a front end drew: the rows of the code panes and the picker, and the messages.
 #[derive(Default)]
 pub struct FrameCoverage {
     /// Screen rows of the diff, including wrapped pieces.
@@ -24,6 +24,8 @@ pub struct FrameCoverage {
     pub buffer: Range<usize>,
     /// Picker result rows.
     pub picker: Range<usize>,
+    /// How far the status line showed the messages; see [`crate::paint::bars::Status::said`].
+    pub said: u64,
 }
 
 /// The focus shown by a frame. A reopened text field receives a new identity.
@@ -62,7 +64,7 @@ pub struct PresentedFrame {
     pub(super) review: Result<ReviewTarget, Refusal>,
     pub(super) committed: Result<Mark, String>,
     pub(super) focus: KeyFocus,
-    /// How many messages the status line had said when the frame was drawn.
+    /// How far the frame showed the messages, which the next input answers.
     pub(super) said: u64,
     pub(super) folder: Option<String>,
     pub(super) file: Option<String>,
@@ -290,7 +292,11 @@ impl Model {
             review: self.frame_review(coverage),
             committed: self.frame_committed(),
             focus: self.frame_focus(),
-            said: self.said.count(),
+            // A sheet can be as high as the window, over the status line.
+            said: match self.overlay {
+                Some(Overlay::Help | Overlay::Overview) => 0,
+                _ => coverage.said,
+            },
             folder: self.folder().map(str::to_owned),
             file: self.diff_file().map(str::to_owned),
             scroll_mode: self.scroll_mode,

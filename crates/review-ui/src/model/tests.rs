@@ -320,7 +320,7 @@ fn loaded(review: Review) -> Loaded {
     Loaded {
         review,
         initial: super::InitialReview::Verified(history),
-        found: None,
+        unrecorded: None,
     }
 }
 
@@ -356,6 +356,7 @@ fn present_at_scroll_offset(model: &mut Model) {
         diff: painted,
         buffer: buffer..buffer + height,
         picker,
+        said: model.said_count(),
     }));
 }
 
@@ -6513,16 +6514,6 @@ fn a_capture_of_the_same_code_keeps_the_count_with_the_files_pane_hidden() {
     assert_eq!(status, format!("{reviewed}/{total} hunks"));
 }
 
-/// A failure shows alone, in the error color, without where the review stands.
-#[test]
-fn a_failure_shows_without_the_standing() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut host = Host::open(demo(dir.path()));
-    assert!(host.model().auto_approved() > 0, "the demo has a standing");
-    host.update(|model| model.fail("Could not save the mark."));
-    assert_eq!(status_text(host.model()), "Could not save the mark.");
-}
-
 /// The window over a review of the working tree that shows revision 1 of `a.rs`'s diff while
 /// revision 2 is recorded, so the newer revision's notice shows.
 fn newer_revision_host(dir: &Path) -> Host {
@@ -6612,8 +6603,10 @@ fn the_status_line_makes_way_by_rank() {
     );
 
     // A refusal outranks the newer revision, which is dropped whole for it.
-    let refusal = "Not marked: newer revision (R)";
+    // After a failure, where the review stands does not show at all.
+    let refusal = "Not saved: the disk is full";
     host.update(|model| model.fail(refusal));
+    assert_eq!(said(&fitted(&host, 200.0)), refusal);
     let budget = place_width + 2.0 + scroll::float(refusal.len());
     let kept = fitted(&host, budget);
     assert_eq!(said(&kept), refusal);
@@ -6626,6 +6619,20 @@ fn the_status_line_makes_way_by_rank() {
     assert_eq!(said(&both), format!("{refusal} · Not marke…"));
     assert_eq!(both.newer, None);
     assert_eq!(said(&fitted(&host, budget)), refusal);
+
+    // A key ends the one that showed whole, not the one cut behind it, which shows next.
+    for left in ["Not marked: key held down", ""] {
+        let row = fitted(&host, budget + 3.0 + 10.0);
+        host.update(|model| {
+            let frame = model.frame_targets(&super::FrameCoverage {
+                said: row.said,
+                ..super::FrameCoverage::default()
+            });
+            model.present(frame);
+        });
+        host.dispatch(Action::ToggleSidebar);
+        assert_eq!(host.model().status(), left);
+    }
 
     // The place makes way last, and whole: with just its room the rest is dropped, and a row
     // too narrow even for it shows none of it rather than a cut and false count.
@@ -7979,6 +7986,15 @@ fn a_full_data_directory_says_so_once() {
     host.update(|model| model.captured(full()));
     assert_eq!(host.model().status(), "", "it said so once");
     assert_eq!(host.model().view().map(|view| view.number()), shown);
+    // It answers a refresh each time, and that answer is not left for a later capture.
+    host.present_current();
+    host.dispatch(Action::Refresh);
+    host.update(|model| model.captured(full()));
+    assert_eq!(host.model().status(), "storage full: run `cr drop`");
+    host.present_current();
+    host.dispatch(Action::NextHunk);
+    edit_and_capture(&mut host, &repo, "once", "two");
+    assert_eq!(host.model().status(), "");
 
     edit_and_capture(&mut host, &repo, "again", "two");
     host.update(|model| model.captured(full()));
@@ -8108,13 +8124,13 @@ fn a_message_lasts_until_the_first_key_after_a_frame_showed_it() {
     assert_eq!(host.model().status(), "");
 }
 
-/// A review that opens with a problem in its configuration says so as a failure, before how
-/// the review was found.
+/// A review that opens with a problem in its configuration and without room for a new revision
+/// says both, as failures.
 #[test]
-fn the_opening_says_a_configuration_problem_first() {
+fn the_opening_says_what_failed() {
     let dir = tempfile::tempdir().unwrap();
     let opening = Loaded {
-        found: Some("reviewing pull request #12".to_owned()),
+        unrecorded: Some("cr's data is at its limit".to_owned()),
         ..loaded(demo(dir.path()))
     };
     let settings = Settings {
@@ -8132,7 +8148,7 @@ fn the_opening_says_a_configuration_problem_first() {
         said,
         [
             (r#"config.toml: there is no theme "x""#, true),
-            ("Reviewing pull request #12", false)
+            ("cr's data is at its limit", true)
         ]
     );
 }
@@ -8168,6 +8184,49 @@ fn a_refused_mark_shows_whatever_comes_before_the_next_frame() {
     host.present_current();
     host.dispatch(Action::NextHunk);
     assert_eq!(host.model().status(), "", "a frame showed it");
+}
+
+/// What fails under Help, which can cover the status line, shows once Help is closed.
+#[test]
+fn a_failure_under_help_shows_after_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    host.present_current();
+    host.dispatch(Action::ToggleHelp);
+    host.update(|model| model.fail("Not saved"));
+    host.present_current();
+    host.dispatch(Action::CloseOverlay);
+    assert_eq!(host.model().overlay, None);
+    assert_eq!(host.model().status(), "Not saved");
+
+    host.present_current();
+    host.dispatch(Action::NextHunk);
+    assert_eq!(host.model().status(), "");
+}
+
+/// A second press before the next frame would mark what the first one did, and says so.
+#[test]
+fn a_second_press_on_one_frame_says_it_marked_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    host.review_frame();
+    host.dispatch(Action::ToggleApprove);
+    assert_eq!(host.model().status(), "");
+    host.dispatch(Action::ToggleApprove);
+    assert_eq!(host.model().status(), "Already marked");
+}
+
+/// Typing in a field answers a frame as any key does.
+#[test]
+fn typing_ends_a_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    host.present_current();
+    host.dispatch(Action::OpenFind);
+    host.update(|model| model.notice("Copied 1 line"));
+    host.present_current();
+    host.update(|model| model.edit_field(Field::Filter, "engine"));
+    assert_eq!(host.model().status(), "");
 }
 
 /// A failure shows until a frame showed it and a key answered that frame: neither a mark
@@ -11117,7 +11176,7 @@ fn opening_a_checkout_during_a_rebase_recovers_without_reopening() {
     host.settle();
     assert!(host.model().view().is_none());
     assert_eq!(
-        host.model().status(),
+        status_text(host.model()),
         "Waiting for git: rebase in progress…"
     );
     assert!(host.review.history().unwrap().current().is_none());
@@ -11145,6 +11204,7 @@ fn opening_a_checkout_during_a_rebase_recovers_without_reopening() {
     assert!(view.is_provisional());
     assert_eq!(view.record().unwrap().branch.as_deref(), Some("feature"));
     assert_eq!(file_paths(&model.tree), ["a.rs"]);
+    assert_eq!(status_text(model), "", "nothing waits any more");
 }
 
 /// A checkout replaced by another clone stops being captured and says to reopen.

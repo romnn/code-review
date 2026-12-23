@@ -1309,6 +1309,7 @@ impl App {
                 diff: drawn.diff,
                 buffer,
                 picker,
+                said: drawn.said,
             });
         self.panes = Some(panes);
         let dropped = self.update(|model| {
@@ -1602,7 +1603,7 @@ mod tests {
                 Ok(Loaded {
                     review,
                     initial: InitialReview::Verified(history),
-                    found: None,
+                    unrecorded: None,
                 })
             }),
             Rect::new(0, 0, 160, 50),

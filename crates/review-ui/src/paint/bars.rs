@@ -617,6 +617,9 @@ pub struct Status {
     pub background: Hsla,
     /// A newer revision, such as `revision 3 available · R switches`, on the accent.
     pub newer: Option<Notice>,
+    /// How far the row shows the messages: how many were said before the first refusal or
+    /// failure that it leaves out or cuts behind another, which the reviewer has yet to see.
+    pub said: u64,
 }
 
 /// A label on a solid background, at its place in its row.
@@ -676,8 +679,6 @@ type Part = super::fit::Part<Rank>;
 /// is read from the model as it is now: what the app waits for to quit, or else what the work
 /// the reviewer started does once it lasts (see the `loading` module), or without work and a
 /// failure where the review stands (see [`standing`]).
-/// A state never takes a message's place, as the reviewer must see the answer to a key pressed
-/// while work runs.
 #[must_use]
 pub fn status(
     model: &Model,
@@ -739,6 +740,18 @@ pub fn status(
     } else {
         room.budget
     };
+    let mut owed = parts.iter().filter(|part| part.rank == Rank::Owed);
+    let unseen =
+        model
+            .said()
+            .filter(|said| said.owed())
+            .enumerate()
+            .find(|(index, said)| match owed.next() {
+                // The first may be longer than any row, so its start has to do.
+                Some(part) => *index > 0 && part.piece.text != said.text(),
+                None => true,
+            });
+    let said = unseen.map_or(model.said_count(), |(_, said)| said.nth());
     let mut pieces: Vec<Piece> = Vec::new();
     let mut newer = None;
     // The place shows whole or, on a row too narrow even for it, not at all.
@@ -770,6 +783,7 @@ pub fn status(
             None => palette.surface,
         },
         newer,
+        said,
     }
 }
 
@@ -835,7 +849,7 @@ fn standing(model: &Model) -> Option<String> {
 fn progress_label(model: &Model, progress: Progress) -> String {
     let label = match progress {
         Progress::Opening => "Opening…",
-        Progress::Checking => "Checking…",
+        Progress::Checking => model.opening_waits().unwrap_or("Checking…"),
         Progress::Fetching => "Fetching…",
         Progress::ApprovingCommitted => "Approving…",
         Progress::Deciding { granting: true } => "Granting trust…",

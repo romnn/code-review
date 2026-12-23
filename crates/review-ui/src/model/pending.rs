@@ -101,6 +101,9 @@ pub(super) struct Pending {
     /// The newest confirmed capture asked for, by the count of those asked for so far: only
     /// its outcome lands.
     request: u64,
+    /// What the opening waits for, as the status line says it, once the checkout could not be
+    /// captured: it is tried again until it can.
+    waits: Option<String>,
     /// Where the reviewer was, for a review with no recorded revision to restore it in: it is
     /// restored once the verified review shows.
     view_state: Option<ViewState>,
@@ -292,6 +295,7 @@ impl Pending {
                 replayed: true,
                 comparing: None,
                 request: 0,
+                waits: None,
                 view_state: None,
             });
         };
@@ -326,6 +330,7 @@ impl Pending {
             replayed: false,
             comparing: None,
             request: 0,
+            waits: None,
             view_state: None,
         })
     }
@@ -492,12 +497,7 @@ impl Model {
     /// when the cache did not hold them; without a recorded revision, shows empty panes and
     /// restores the selection once the verified review shows.
     #[tracing::instrument(skip_all)]
-    pub(super) fn show_pending(
-        &mut self,
-        mut first: Pending,
-        view_state: ViewState,
-        found: Option<&str>,
-    ) {
+    pub(super) fn show_pending(&mut self, mut first: Pending, view_state: ViewState) {
         let analyzed = first.analysis.is_some();
         let record = first.record.clone();
         self.blobs.texts.extend(std::mem::take(&mut first.texts));
@@ -511,12 +511,10 @@ impl Model {
         self.request_texts();
         self.refresh_tree();
         let Some(record) = record else {
-            self.say_opened(found);
             self.confirm_opening();
             return;
         };
         self.restore_view_state(view_state);
-        self.say_opened(found);
         self.request_syntax();
         if analyzed {
             self.replay_history();
@@ -710,11 +708,10 @@ impl Model {
                 self.confirm_opening();
             }
             Err(Unverified::Retry(busy)) => {
-                let message = busy.map_or_else(
+                checking.waits = Some(busy.map_or_else(
                     || "Waiting for the checkout…".to_owned(),
                     |busy| format!("Waiting for git: {busy}…"),
-                );
-                self.notice(message);
+                ));
                 self.after(
                     RETRY_DELAY,
                     Subject::Always(Because::Clock),
@@ -735,6 +732,11 @@ impl Model {
         };
         checking.comparing = None;
         self.confirm_opening();
+    }
+
+    /// What the opening waits for, while the checkout cannot be captured.
+    pub(crate) fn opening_waits(&self) -> Option<&str> {
+        self.checking.as_ref()?.waits.as_deref()
     }
 
     /// Whether what a job brought for the pending view waits for the next frame.
@@ -770,7 +772,7 @@ impl Model {
                     .checking
                     .as_mut()
                     .and_then(|checking| checking.view_state.take());
-                return self.show_verified(*verified, view_state, None);
+                return self.show_verified(*verified, view_state);
             }
             Arrived::Verified(Err(unverified)) => unverified,
         };
@@ -823,14 +825,9 @@ impl Model {
 
     /// Shows `verified`, as the review opens with `view_state`, the folded folders and the
     /// place saved with the review, or in place of the pending view, keeping the file it
-    /// showed; `found` is what the status line says as the review opens.
+    /// showed.
     #[tracing::instrument(skip_all)]
-    pub(super) fn show_verified(
-        &mut self,
-        verified: Verified,
-        view_state: Option<ViewState>,
-        found: Option<&str>,
-    ) {
+    pub(super) fn show_verified(&mut self, verified: Verified, view_state: Option<ViewState>) {
         let Verified {
             history,
             revision,
@@ -877,7 +874,6 @@ impl Model {
         if self.mode == Mode::Buffer {
             self.reopen_buffer(buffer);
         }
-        self.say_opened(found);
         self.request_syntax();
         self.start_live(follows, opening);
     }

@@ -180,9 +180,9 @@ pub struct Loaded {
     pub review: Review,
     /// What the window shows first.
     pub initial: InitialReview,
-    /// What the status line says as the review opens, where it shows less than was asked for,
-    /// such as that the last synced revision shows.
-    pub found: Option<String>,
+    /// Why the target's latest state was not recorded, as `cr`'s data is at its limit, so the
+    /// last recorded revision shows.
+    pub unrecorded: Option<String>,
 }
 
 /// How the opened review starts.
@@ -883,7 +883,7 @@ impl Model {
             meta,
             view_state,
             ignored,
-            found,
+            unrecorded,
             trust,
             info,
             synced,
@@ -906,30 +906,24 @@ impl Model {
         self.phase = Phase::Ready;
         self.start_clock();
         self.associate(association);
-        match shows {
-            pending::Shows::Verified(verified) => {
-                self.show_verified(*verified, Some(view_state), found.as_deref());
-            }
-            pending::Shows::SavedPullRequest(verified) => {
-                self.show_verified(*verified, Some(view_state), found.as_deref());
-                self.fetch_review();
-            }
-            pending::Shows::Pending(first) => {
-                self.show_pending(*first, view_state, found.as_deref());
-            }
-        }
-    }
-
-    /// Says on the status line how the review opened: a configuration problem first, as a
-    /// failure, where the reviewer looks rather than only on stderr, then how the review was
-    /// `found`, as for the current branch's pull request.
-    fn say_opened(&mut self, found: Option<&str>) {
+        // Said where the reviewer looks, rather than only on stderr.
         if let Some(problem) = config_problem(&self.settings.problems) {
             self.fail(problem);
         }
-        let mut letters = found.unwrap_or_default().chars();
-        if let Some(first) = letters.next() {
-            self.notice(first.to_uppercase().chain(letters).collect::<String>());
+        if let Some(why) = unrecorded {
+            self.fail(why);
+        }
+        match shows {
+            pending::Shows::Verified(verified) => {
+                self.show_verified(*verified, Some(view_state));
+            }
+            pending::Shows::SavedPullRequest(verified) => {
+                self.show_verified(*verified, Some(view_state));
+                self.fetch_review();
+            }
+            pending::Shows::Pending(first) => {
+                self.show_pending(*first, view_state);
+            }
         }
     }
 
@@ -1110,6 +1104,11 @@ impl Model {
             .iter()
             .filter(|node| node.depth == 0)
             .map(|node| &node.counts)
+    }
+
+    /// How many messages the status line ever said.
+    pub(crate) fn said_count(&self) -> u64 {
+        self.said.count()
     }
 
     /// What the status line says of what happened, in the order it was said; see the `said`
@@ -1796,7 +1795,7 @@ pub(super) struct Opened {
     view_state: crate::folders::ViewState,
     /// Why the saved view state was ignored, for the developer's log.
     ignored: Option<String>,
-    found: Option<String>,
+    unrecorded: Option<String>,
     /// Whether tools may run in the checkout.
     trust: Trust,
     info: Option<review_core::ReviewInfo>,
@@ -1819,7 +1818,7 @@ fn open(opener: Opener, live: bool, generation: Arc<AtomicU64>) -> Result<Opened
     let Loaded {
         review,
         initial,
-        found,
+        unrecorded,
     } = opener()?;
     let checkout = review.checkout_review().map_err(|err| live::causes(&err))?;
     let trust = tracing::info_span!("read_trust").in_scope(|| trust::trust_of(checkout.as_ref()));
@@ -1877,7 +1876,7 @@ fn open(opener: Opener, live: bool, generation: Arc<AtomicU64>) -> Result<Opened
         meta,
         view_state,
         ignored,
-        found,
+        unrecorded,
         trust,
         info,
         synced,

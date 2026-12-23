@@ -325,7 +325,7 @@ impl Model {
             return;
         }
         if snapshot.newer().is_some() {
-            self.fail(NEWER_FIRST);
+            self.refuse(NEWER_FIRST);
             return;
         }
         // True once the approval saved too, as the answer may still stand then.
@@ -385,7 +385,7 @@ impl Model {
             return;
         };
         if snapshot.newer().is_some() {
-            self.fail(NEWER_FIRST);
+            self.refuse(NEWER_FIRST);
             return;
         }
         if self.quitting == Quitting::Stopped {
@@ -542,7 +542,7 @@ impl Model {
             return false;
         }
         if snapshot.newer().is_some() {
-            self.fail(NEWER_FIRST);
+            self.refuse(NEWER_FIRST);
             return false;
         }
         let job = MarkJob {
@@ -556,6 +556,7 @@ impl Model {
                 .iter()
                 .all(|unit| self.pending.get(unit) == Some(&verdict))
             {
+                self.refuse("Already marked");
                 return false;
             }
             if verdict != MarkVerdict::Accepted {
@@ -762,7 +763,7 @@ impl Model {
         let retrying = self.retry_moves();
         if let Some(checking) = &self.checking {
             if !retrying {
-                self.refuse(checking.refusal());
+                self.notice(checking.refusal());
             }
             return;
         }

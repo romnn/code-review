@@ -154,9 +154,11 @@ read no unit may show as reviewed.
   replaced, still stops marks.
 - **A key answers the messages the last frame showed, as it acts on what that frame showed.**
   The status line keeps the outcome of the reviewer's last action through captures, until
-  their first key or press after a frame showed it. Until then a refused mark and a failure
-  stay whatever else is said, so neither the keys of one batch nor a capture or a save that
-  lands before the next frame hides one; nothing clears the row or writes over them.
+  their first input after a frame showed it. Until then a refused mark and a failure stay
+  whatever else is said, so neither the keys of one batch nor a capture or a save that lands
+  before the next frame hides one. A frame records which messages its row showed, as it records
+  which code it drew: one that the row had no room for, or that a sheet lay over, is still to be
+  seen.
   What the row said about how the capture stood, such as that more is left to review above,
   ends with the next key and once another capture shows, since it may no longer hold; the
   header's progress, derived from what shows, tells how the new one stands. A capture says

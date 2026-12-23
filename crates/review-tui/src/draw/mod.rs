@@ -134,6 +134,8 @@ pub struct Scene<'a> {
 pub struct DrawnFrame {
     pub text: Vec<(Pane, DrawnText)>,
     pub diff: Range<usize>,
+    /// How far the status line shows the messages, as review-ui fits it.
+    pub said: u64,
 }
 
 /// Draws `model` as `scene` lays it out into `buffer` at `now`, in `colors`, and returns the
@@ -188,7 +190,7 @@ pub fn frame(
     if let Some(find) = panes.find {
         bars::find_bar(&mut painter, model, &palette, find, editor);
     }
-    bars::status(
+    let said = bars::status(
         &mut painter,
         model,
         &palette,
@@ -198,7 +200,7 @@ pub fn frame(
     );
     bars::hints(&mut painter, model, &palette, panes.hints);
     let framed = [Pane::Tree, Pane::Files, Pane::Header, Pane::Bars];
-    let mut shown: Vec<(Pane, DrawnText)> = framed
+    let mut text: Vec<(Pane, DrawnText)> = framed
         .into_iter()
         .map(|pane| {
             let area = panes.around(pane);
@@ -234,7 +236,7 @@ pub fn frame(
         None => None,
     };
     let overlay = panes.around(Pane::Overlay);
-    shown.push(around(
+    text.push(around(
         &mut painter,
         model,
         &palette,
@@ -248,7 +250,7 @@ pub fn frame(
     if let (Some((shown, placed)), Some(mut images), None) = (compared, images, model.overlay) {
         compare::images(buffer, shown, &placed, &mut images);
     }
-    DrawnFrame { text: shown, diff }
+    DrawnFrame { text, diff, said }
 }
 
 /// The text drawn in `pane` in `area`, one of the panes around the lists or the overlay, row

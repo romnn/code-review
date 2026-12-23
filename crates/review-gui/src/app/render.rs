@@ -1955,6 +1955,7 @@ impl ReviewApp {
                                 diff,
                                 buffer: buffer.take(),
                                 picker: picker.take(),
+                                said: this.status_line(window, &this.palette()).said,
                             });
                             if let Some((field, id, text)) = this.field_selection(cx) {
                                 frame.field_selection(field, id, text);

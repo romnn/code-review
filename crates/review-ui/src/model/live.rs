@@ -1010,9 +1010,11 @@ impl Model {
             }
             // The overview says what git is doing; what shows stays, and takes marks.
             Err(Missed::Busy(busy)) => live.busy = Some(busy),
-            // What shows stays, and the status line says why nothing new does, once.
+            // What shows stays, and the status line says why nothing new does, once and whenever
+            // the reviewer asks.
             Err(Missed::Full(full)) => {
-                if !std::mem::replace(&mut live.full, true) {
+                let asked = std::mem::take(&mut live.asked);
+                if !std::mem::replace(&mut live.full, true) || asked {
                     self.fail(full);
                 }
             }
@@ -1021,6 +1023,7 @@ impl Model {
                 self.stop(replaced, false);
             }
             Err(Missed::Failed(err)) => {
+                live.asked = false;
                 self.effect(Effect::Log(format!(
                     "could not capture the working tree: {err}"
                 )));
