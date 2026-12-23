@@ -76,14 +76,22 @@ fn indexed_png(image: &RgbaImage) -> Option<Vec<u8>> {
 /// At most [`MAX_COLORS`] colors for `image`, and which of them each pixel takes.
 ///
 /// The group of colors furthest apart is halved until there are enough groups, and each group
-/// becomes its average. How many pixels have a color does not count, so the few that changed
-/// keep theirs in an image of many others, and an image of few colors keeps them exactly.
+/// becomes its average. How many pixels have a color decides only between groups equally far
+/// apart, so a color that few have stays close to its own, which a reducer that keeps the
+/// average error small gives up; and an image of few colors keeps them exactly.
 fn reduced(image: &RgbaImage) -> (Vec<Rgba<u8>>, Vec<u8>) {
     let (pixels, _) = image.as_chunks::<4>();
     // Neighbors often have one color, so each run of them is counted and looked up once.
     let runs: Vec<([u8; 4], usize)> = pixels
         .chunk_by(|one, other| one == other)
-        .filter_map(|run| Some((*run.first()?, run.len())))
+        .filter_map(|run| {
+            let color = match *run.first()? {
+                // What color a clear pixel holds never shows, so all of them have one.
+                [.., 0] => [0; 4],
+                color => color,
+            };
+            Some((color, run.len()))
+        })
         .collect();
     let mut sorted = runs.clone();
     sorted.sort_unstable();
@@ -216,14 +224,27 @@ mod tests {
         assert!(width < 900 && height < 540, "{width} × {height}");
     }
 
-    /// An image of 256 colors keeps every one, whatever its transparency.
+    /// An image of 256 colors keeps every one, whatever its transparency, and the colors that
+    /// its clear pixels hold take none of them.
     #[test]
     fn few_colors_stay_as_they_are() {
         let image = RgbaImage::from_fn(16, 16, |x, y| {
             let value = u8::try_from(y * 16 + x).unwrap();
-            Rgba([value, value.wrapping_mul(3), 255 - value, value / 2 * 2])
+            Rgba([value, value.wrapping_mul(3), 255 - value, value.max(1)])
         });
         assert_eq!(decoded(&indexed_png(&image).unwrap()), image);
+
+        let mut hidden = noise(64, 64);
+        for pixel in hidden.pixels_mut() {
+            pixel[3] = 0;
+        }
+        for (x, y, pixel) in image.enumerate_pixels().skip(1) {
+            hidden.put_pixel(x, y, *pixel);
+        }
+        let shown = decoded(&indexed_png(&hidden).unwrap());
+        for (x, y, pixel) in image.enumerate_pixels().skip(1) {
+            assert_eq!(shown.get_pixel(x, y), pixel, "at {x}, {y}");
+        }
     }
 
     /// A few pixels in the tint of a change, or transparent, still look so among all others.

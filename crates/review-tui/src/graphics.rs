@@ -357,7 +357,7 @@ pub fn transmit(png: &[u8], cells: Size, id: u32, tmux: bool) -> String {
 
 /// The escape sequence that draws a PNG `png` as an iTerm2 inline image covering `cells`, as
 /// WezTerm shows it outside tmux: erases stale characters under transparent pixels, then sends
-/// the PNG scaled to `cells` without moving the cursor.
+/// the PNG scaled to exactly `cells`, whatever its own aspect, without moving the cursor.
 #[must_use]
 pub fn iterm2(png: &[u8], cells: Size) -> String {
     let encoded = base64_simd::STANDARD.encoded_length(png.len());
@@ -374,7 +374,7 @@ pub fn iterm2(png: &[u8], cells: Size) -> String {
     }
     write!(
         sequence,
-        "\x1b]1337;File=inline=1;size={};width={};height={};doNotMoveCursor=1:",
+        "\x1b]1337;File=inline=1;size={};width={};height={};preserveAspectRatio=0;doNotMoveCursor=1:",
         png.len(),
         cells.width,
         cells.height,

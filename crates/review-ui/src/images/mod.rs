@@ -392,17 +392,16 @@ fn fit(image: RgbaImage) -> RgbaImage {
     resized(&image, scaled(width), scaled(height)).unwrap_or(image)
 }
 
-/// `image` at `width` × `height` pixels: each averages the pixels it covers, and where the image
-/// grows it takes the nearest one, so a small icon's edges stay sharp.
+/// `image` at `width` × `height` pixels: smoothed when either side shrinks, and else each the
+/// nearest of the image's own, so a small icon's edges stay sharp.
 #[must_use]
 pub fn resized(image: &RgbaImage, width: u32, height: u32) -> Option<RgbaImage> {
-    let grows =
-        u64::from(width) * u64::from(height) > u64::from(image.width()) * u64::from(image.height());
-    let options = ResizeOptions::new().resize_alg(if grows {
-        ResizeAlg::Nearest
-    } else {
+    let shrinks = width < image.width() || height < image.height();
+    let options = ResizeOptions::new().resize_alg(if shrinks {
         // The sharpest filter without negative weights, which would draw rims around text.
         ResizeAlg::Convolution(FilterType::Hamming)
+    } else {
+        ResizeAlg::Nearest
     });
     let mut resized = RgbaImage::new(width, height);
     Resizer::new().resize(image, &mut resized, &options).ok()?;
@@ -742,6 +741,13 @@ mod tests {
         for (x, y, pixel) in grown.enumerate_pixels() {
             assert_eq!(pixel, image.get_pixel(x / 3, y / 2), "at {x}, {y}");
         }
+
+        // Growing one side skips no pixels of the other, which shrinks.
+        let mut thin = filled(9, 2, [0, 0, 0, 255]);
+        thin.put_pixel(0, 0, Rgba([255, 255, 255, 255]));
+        thin.put_pixel(0, 1, Rgba([255, 255, 255, 255]));
+        let banner = resized(&thin, 3, 9).unwrap();
+        assert!(banner.pixels().any(|pixel| pixel[0] > 0), "a line is gone");
 
         let clear = RgbaImage::from_fn(8, 8, |x, _| {
             Rgba(if x % 2 == 0 {
