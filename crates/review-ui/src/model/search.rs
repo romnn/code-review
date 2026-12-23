@@ -274,15 +274,11 @@ impl Model {
             }
         };
         let Some(index) = find::next_from(&find.matches, from, forward) else {
-            if !find.query.is_empty() {
-                self.notice("No matches");
-            }
             return;
         };
         let Some(found) = find.matches.get(index).cloned() else {
             return;
         };
-        let total = find.matches.len();
         match target {
             Mode::Diff if !self.shows_data() => {
                 let nth = index - find::first_in_cell(&find.matches, found.row, found.column);
@@ -311,9 +307,8 @@ impl Model {
                 }
                 self.set_buffer_cursor(found.row, found.range.start);
             }
-            Mode::Tree => return,
+            Mode::Tree => {}
         }
-        self.stands(format!("Match {}/{total}", index + 1));
     }
 
     fn match_screen(&self, found: &Match) -> std::ops::Range<usize> {

@@ -13460,6 +13460,45 @@ fn toggle_data(host: &mut Host) {
     lay_out(host);
 }
 
+/// Once Enter closes the find bar, the status line says which match the search is on, through
+/// any other key too, until the search ends; while the bar is open, its own count says it.
+#[test]
+fn the_status_line_says_the_match_once_the_find_bar_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    let status_line = |host: &Host| {
+        let model = host.model();
+        crate::paint::bars::status_text(model, &crate::paint::Palette::of(model), Instant::now())
+    };
+    host.update(|model| model.show_file("src/engine.rs"));
+    host.present_current();
+    host.dispatch(Action::ToggleBuffer);
+    lay_out(&mut host);
+    host.present_current();
+    host.dispatch(Action::OpenFind);
+    host.update(|model| model.edit_field(Field::Find, "balance"));
+    assert_eq!(status_line(&host), "");
+
+    host.update(Model::answer_frame);
+    host.update(|model| model.submit_field(Field::Find));
+    assert_eq!(status_line(&host), "Match 11/12");
+    host.present_current();
+    host.dispatch(Action::FindNext);
+    assert_eq!(status_line(&host), "Match 12/12");
+    host.present_current();
+    host.update(Model::answer_frame);
+    assert_eq!(status_line(&host), "Match 12/12");
+    host.dispatch(Action::Dismiss);
+    assert_eq!(status_line(&host), "");
+
+    host.present_current();
+    host.dispatch(Action::OpenFind);
+    host.update(|model| model.edit_field(Field::Find, "no such text"));
+    assert_eq!(status_line(&host), "");
+    host.update(|model| model.submit_field(Field::Find));
+    assert_eq!(status_line(&host), "No matches");
+}
+
 /// `d` twice in a data file comes back to the search match the reviewer was on, in a hunk that
 /// still needs them, and `n` goes on to the next.
 #[test]
