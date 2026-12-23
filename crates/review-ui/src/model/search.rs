@@ -222,6 +222,21 @@ impl Model {
         self.find.as_ref().filter(|find| find.target == mode)
     }
 
+    /// The match the search of `mode` is on, by index into its matches: in the buffer, the one
+    /// at its cursor.
+    #[must_use]
+    pub fn current_match_of(&self, mode: Mode) -> Option<usize> {
+        let find = self.search_of(mode)?;
+        match mode {
+            Mode::Buffer => {
+                let cursor = self.buffer.as_ref()?.cursor;
+                let at = Spot::whole(cursor.row, cursor.col);
+                find.matches.binary_search_by_key(&at, Match::start).ok()
+            }
+            Mode::Diff | Mode::Tree => find.current,
+        }
+    }
+
     /// Whether `n` steps through matches in the diff rather than going to the next file.
     #[must_use]
     pub fn diff_search_active(&self) -> bool {
@@ -274,6 +289,9 @@ impl Model {
             }
         };
         let Some(index) = find::next_from(&find.matches, from, forward) else {
+            if !find.query.is_empty() {
+                self.stands("No matches");
+            }
             return;
         };
         let Some(found) = find.matches.get(index).cloned() else {
@@ -301,12 +319,7 @@ impl Model {
                 }
                 self.reveal_match(self.match_screen(&found));
             }
-            Mode::Buffer => {
-                if let Some(find) = &mut self.find {
-                    find.current = Some(index);
-                }
-                self.set_buffer_cursor(found.row, found.range.start);
-            }
+            Mode::Buffer => self.set_buffer_cursor(found.row, found.range.start),
             Mode::Tree => {}
         }
     }

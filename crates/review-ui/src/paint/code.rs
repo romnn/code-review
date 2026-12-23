@@ -478,7 +478,9 @@ pub fn code_cell(model: &Model, palette: &Palette, at: At, frame: Frame, cell: &
         &bounds,
     ));
     if let Some(find) = model.search_of(Mode::Diff) {
-        let current = find.current.and_then(|current| find.matches.get(current));
+        let current = model
+            .current_match_of(Mode::Diff)
+            .and_then(|current| find.matches.get(current));
         layers.push(around_deleted(
             match_layer(&find.matches, current, line, at.column, &bounds, palette),
             cell.deleted,
@@ -1103,8 +1105,8 @@ impl BufferLines {
         let matches: Arc<Vec<Match>> = find
             .map(|find| Arc::clone(&find.matches))
             .unwrap_or_default();
-        let current = find
-            .and_then(|find| find.current)
+        let current = model
+            .current_match_of(Mode::Buffer)
             .and_then(|index| matches.get(index).cloned());
         Some(Self {
             palette,
