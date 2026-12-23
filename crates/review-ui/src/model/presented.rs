@@ -136,7 +136,6 @@ pub(super) enum Accept {
 
 pub(super) struct ReviewTarget {
     pub(super) units: Vec<UnitId>,
-    pub(super) what: String,
     pub(super) accept: Accept,
     pub(super) approve: MarkVerdict,
     pub(super) flag: MarkVerdict,
@@ -379,7 +378,7 @@ impl Model {
 
     fn frame_review(&self, coverage: &FrameCoverage) -> Result<ReviewTarget, Refusal> {
         if self.overlay.is_some() {
-            return Err("Nothing here to review.".to_owned().into());
+            return Err("Nothing here to review".to_owned().into());
         }
         if let Some(why) = self.data_refusal() {
             return Err(why.into());
@@ -393,9 +392,9 @@ impl Model {
             && self.installed_view().is_some()
             && self.hunk().is_none()
         {
-            return Err(self.no_hunk_message().into());
+            return Err("Not marked: no hunk selected".to_owned().into());
         }
-        let (units, what) = self.review_target()?;
+        let units = self.review_target()?;
         let hunk = self.frame_hunk();
         if self.mode == Mode::Diff
             && !self.shows_data()
@@ -405,11 +404,7 @@ impl Model {
                 .is_some_and(|index| self.hunk_intersects(index, &coverage.diff))
         {
             return Err(Refusal {
-                message: format!(
-                    "Hunk {} of {} was off screen; press again once it shows.",
-                    self.hunk().map_or(0, |index| index + 1),
-                    self.rows.hunks.len(),
-                ),
+                message: "Not marked: it was off screen".to_owned(),
                 reveal: Some(hunk.clone()),
                 text: false,
             });
@@ -420,10 +415,10 @@ impl Model {
                 .as_ref()
                 .is_some_and(|buffer| coverage.buffer.contains(&buffer.cursor.row))
         {
-            return Err("The buffer cursor is off screen.".to_owned().into());
+            return Err("Not marked: the cursor is off screen".to_owned().into());
         }
         let Some(view) = self.view() else {
-            return Err("Nothing here to review.".to_owned().into());
+            return Err("Nothing here to review".to_owned().into());
         };
         let accept = hunk.map_or(Accept::Units, |hunk| {
             if let Some(change) = &hunk.change {
@@ -437,7 +432,6 @@ impl Model {
         let badges = state::badges(&view, &units, &self.pending);
         Ok(ReviewTarget {
             units,
-            what,
             accept,
             approve: state::toggled(&badges, MarkVerdict::Accepted),
             flag: state::toggled(&badges, MarkVerdict::Flagged),
@@ -493,7 +487,7 @@ impl Model {
         {
             return Ok(BufferAction::Folder(opening));
         }
-        Err(self.no_hunk_message())
+        Err("No hunk selected".to_owned())
     }
 
     pub(super) fn toggle_buffer(&mut self) {

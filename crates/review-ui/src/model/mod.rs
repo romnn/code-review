@@ -178,8 +178,8 @@ pub struct Loaded {
     pub review: Review,
     /// What the window shows first.
     pub initial: InitialReview,
-    /// How the review was found, such as following the checkout's working tree, which the
-    /// status line says when the review opens.
+    /// What the status line says as the review opens, where it shows less than was asked for,
+    /// such as that the last synced revision shows.
     pub found: Option<String>,
 }
 
@@ -883,7 +883,7 @@ impl Model {
             Ok(opened) => *opened,
             Err(err) => {
                 self.effect(Effect::Log(err.clone()));
-                self.set_status("The review could not be opened.");
+                self.set_status("");
                 self.phase = Phase::Failed(err);
                 return;
             }
@@ -1384,10 +1384,7 @@ impl Model {
             key: "comparison",
             value: height.into(),
         }];
-        self.save_config(
-            values,
-            "Could not remember the comparison's height".to_owned(),
-        );
+        self.save_config(values, "Height not saved".to_owned());
     }
 
     /// The cells the tree's widest row takes from its start to the end of its name, with every
@@ -1424,7 +1421,7 @@ impl Model {
                 value: layout.sidebar_visible.into(),
             },
         ];
-        self.save_config(values, "Could not remember the pane width".to_owned());
+        self.save_config(values, "Width not saved".to_owned());
     }
 
     /// Reads, in the background, the head text of the shown revision's files that are not
@@ -1891,9 +1888,9 @@ fn opening_status(found: Option<&str>, problems: &[String]) -> (String, bool) {
     if let Some(problem) = problems.first() {
         let more = match problems.len() - 1 {
             0 => String::new(),
-            more => format!(" ({} on stderr)", plural(more, "more problem")),
+            more => format!(" (+{more} on stderr)"),
         };
-        parts.push(format!("Configuration: {problem}{more}"));
+        parts.push(format!("config.toml: {problem}{more}"));
     }
     if let Some(found) = found {
         let mut letters = found.chars();

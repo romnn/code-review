@@ -50,12 +50,11 @@ use crate::state::Snapshot;
 use crate::text::TextPos;
 
 /// What a key that would record something answers while the review state is checked.
-pub(super) const CHECKING: &str =
-    "The review state is still being checked; marks work once it shows.";
+pub(super) const CHECKING: &str = "Not marked: still checking";
 
 /// What the overview, the pickers and go to definition answer while the review state is
 /// checked, since they read the verified review.
-pub(super) const WAITS: &str = "The review state is still being checked; this works once it shows.";
+pub(super) const WAITS: &str = "Still checking";
 
 /// How many times the opening capture is taken again when git moved while it was taken.
 const ATTEMPTS: u32 = 5;
@@ -339,7 +338,7 @@ impl Pending {
     /// What a key that would record something answers.
     pub(super) fn refusal(&self) -> String {
         match &self.failed {
-            Some(why) => format!("Not marked: the review state could not be checked: {why}"),
+            Some(why) => format!("Not marked: {why}"),
             None => CHECKING.to_owned(),
         }
     }
@@ -719,8 +718,8 @@ impl Model {
             }
             Err(Unverified::Retry(busy)) => {
                 let message = busy.map_or_else(
-                    || "Waiting for the checkout to settle…".to_owned(),
-                    |busy| format!("Waiting for Git ({busy})…"),
+                    || "Waiting for the checkout…".to_owned(),
+                    |busy| format!("Waiting for git: {busy}…"),
                 );
                 self.set_status(message);
                 self.after(
@@ -794,7 +793,7 @@ impl Model {
                 self.effect(Effect::Log(format!(
                     "could not check the review state: {why}"
                 )));
-                self.fail(format!("Could not check the review state: {why}"));
+                self.fail(format!("Not checked: {why}"));
                 why
             }
         };

@@ -366,10 +366,8 @@ impl Model {
                 }
             }
             Action::NextOpenHunk | Action::PreviousOpenHunk if let Some(frame) = diff => {
-                if frame.data_entry.is_some() && self.shows_packages() {
-                    self.set_status("The packages have no hunks to step through: Enter shows a package's hunk in the text, where the review keys mark.");
-                } else if frame.data_entry.is_some() {
-                    self.set_status("The data view has no hunks to step through: Space approves what it shows whole, and Enter shows an entry's hunk in the text.");
+                if frame.data_entry.is_some() {
+                    self.set_status("No hunks here: Enter shows the text");
                 } else if !self.shows_data() {
                     self.step_open_hunk(action == Action::NextOpenHunk);
                 }

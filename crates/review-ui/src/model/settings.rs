@@ -702,12 +702,11 @@ impl Model {
     /// Applies `choice` and remembers it.
     fn apply_choice(&mut self, choice: &Choice) {
         let applied = self.settings.appearance.applied.clone();
-        let (look, remembered, what) = match choice {
+        let (look, remembered) = match choice {
             Choice::Theme(name) => {
                 let Some(theme) = self.find_theme(name).cloned() else {
                     return;
                 };
-                let what = format!("Theme {}", theme.title);
                 let look = Look {
                     theme: std::sync::Arc::new(theme),
                     ..applied
@@ -717,7 +716,7 @@ impl Model {
                     key: "name",
                     value: name.as_str().into(),
                 }];
-                (look, remembered, what)
+                (look, remembered)
             }
             Choice::Style(name) => {
                 if let Some(style) = self.find_style(name).cloned() {
@@ -735,7 +734,6 @@ impl Model {
                     key: "density",
                     value: density.name().into(),
                 }],
-                format!("Density {}", density.name()),
             ),
             Choice::Layout(layout) => {
                 return self.apply_layout(*layout);
@@ -771,7 +769,6 @@ impl Model {
                     key: "token_emphasis",
                     value: (*on).into(),
                 }],
-                format!("Token emphasis {}", if *on { "on" } else { "off" }),
             ),
             Choice::Strikethrough(on) => {
                 return self.apply_strikethrough(*on);
@@ -785,32 +782,29 @@ impl Model {
                     this.code_size = pixels;
                     this.default_code_size = pixels;
                 });
-                self.remember(
-                    &[Remembered {
-                        table: "font",
-                        key: "size",
-                        value: i64::from(*size).into(),
-                    }],
-                    &format!("Code size {size} pt"),
-                );
+                self.remember(&[Remembered {
+                    table: "font",
+                    key: "size",
+                    value: i64::from(*size).into(),
+                }]);
                 return;
             }
         };
-        self.apply_look(look, &remembered, &what);
+        self.apply_look(look, &remembered);
     }
 
     /// Makes `look` the applied look, dropping any preview, and remembers `remembered`.
-    pub(super) fn apply_look(&mut self, look: Look, remembered: &[Remembered], what: &str) {
+    pub(super) fn apply_look(&mut self, look: Look, remembered: &[Remembered]) {
         self.settings_transition(|this| {
             this.settings.appearance.applied = look;
             this.settings.appearance.preview = None;
         });
-        self.remember(remembered, what);
+        self.remember(remembered);
     }
 
     /// Applies the diff style `style` and remembers it.
     pub(super) fn apply_style(&mut self, style: DiffStyle) {
-        let what = format!("Diff style {}: {}", style.name, style.summary());
+        let said = format!("Diff style: {}", style.name);
         let remembered = [Remembered {
             table: "diff",
             key: "style",
@@ -820,7 +814,9 @@ impl Model {
             style,
             ..self.settings.appearance.applied.clone()
         };
-        self.apply_look(look, &remembered, &what);
+        self.apply_look(look, &remembered);
+        // Two styles can look alike on the lines that show.
+        self.set_status(said);
     }
 
     /// `S`: the next diff style, plain, bold, soft and then the user's, remembered.
@@ -843,16 +839,9 @@ impl Model {
             key: "layout",
             value: layout.name().into(),
         }];
-        let what = match layout {
-            DiffLayout::Unified => "Unified diff".to_owned(),
-            DiffLayout::SideBySide => "Side by side".to_owned(),
-        };
-        self.apply_look(look, &remembered, &what);
+        self.apply_look(look, &remembered);
         if layout == DiffLayout::SideBySide && !self.side_by_side() && self.failed_at.is_none() {
-            self.set_status(
-                "Side by side, once the diff is wider; it shows unified until then (Ctrl+B or + \
-                 give it room).",
-            );
+            self.set_status("Too narrow for side by side");
         }
     }
 
@@ -867,11 +856,7 @@ impl Model {
             key: "view",
             value: view.name().into(),
         }];
-        let what = match view {
-            DiffView::File => "Whole files, changes in place",
-            DiffView::Hunks => "Hunks apart, unchanged lines folded",
-        };
-        self.apply_look(look, &remembered, what);
+        self.apply_look(look, &remembered);
     }
 
     /// Lands the hunks the keys go to where `position` says, and remembers it.
@@ -885,11 +870,7 @@ impl Model {
             key: "hunk_position",
             value: position.name().into(),
         }];
-        let what = match position {
-            HunkPosition::Margin => "Hunks land a fifth down",
-            HunkPosition::Center => "Hunks land in the middle",
-        };
-        self.apply_look(look, &remembered, what);
+        self.apply_look(look, &remembered);
     }
 
     /// Lets the hunk keys go on into the next or previous file, or keeps them in the file, and
@@ -904,12 +885,7 @@ impl Model {
             key: "cross_files",
             value: on.into(),
         }];
-        let what = if on {
-            "Hunk keys go on into the next file"
-        } else {
-            "Hunk keys stay in the file"
-        };
-        self.apply_look(look, &remembered, what);
+        self.apply_look(look, &remembered);
     }
 
     /// Wraps long lines of code onto more rows, or cuts them and pans sideways, and remembers
@@ -924,12 +900,7 @@ impl Model {
             key: "wrap",
             value: on.into(),
         }];
-        let what = if on {
-            "Long lines wrap"
-        } else {
-            "Long lines are cut; pan sideways to read them"
-        };
-        self.apply_look(look, &remembered, what);
+        self.apply_look(look, &remembered);
     }
 
     /// Strikes deleted text through, or leaves it to its mark, everywhere it shows.
@@ -943,12 +914,7 @@ impl Model {
             key: "strikethrough",
             value: on.into(),
         }];
-        let what = if on {
-            "Deleted text is struck through"
-        } else {
-            "Deleted text shows in its mark alone"
-        };
-        self.apply_look(look, &remembered, what);
+        self.apply_look(look, &remembered);
     }
 
     /// `f` or `v`: the whole file or each hunk apart.
@@ -1089,18 +1055,11 @@ impl Model {
             panel.approved = approved;
         }
         self.settings_transition(|this| this.folds.approved = approved);
-        let what = match approved {
-            Approved::Folded => "Approved hunks folded to their headers",
-            Approved::Shown => "Approved hunks shown",
-        };
-        self.remember(
-            &[Remembered {
-                table: "diff",
-                key: "approved",
-                value: approved.name().into(),
-            }],
-            what,
-        );
+        self.remember(&[Remembered {
+            table: "diff",
+            key: "approved",
+            value: approved.name().into(),
+        }]);
     }
 
     /// Decides under `policy` which units need the reviewer, keeping the reviewer's place, and
@@ -1111,35 +1070,19 @@ impl Model {
         }
         self.settings.policy = policy;
         self.settings_transition(|this| this.set_policy(policy));
-        let what = match (
-            policy.auto_approve_formatting,
-            policy.auto_approve_comment_rewraps,
-        ) {
-            (false, _) => "Formatting-only hunks need review",
-            (true, false) => "Proven formatting-only hunks approved automatically",
-            (true, true) => {
-                "Proven formatting-only hunks and comment rewraps approved automatically"
-            }
-        };
         // Only the switch chosen, so another window's stale view of the other never lands.
-        self.remember(
-            &[Remembered {
-                table: "review",
-                key,
-                value: on.into(),
-            }],
-            what,
-        );
+        self.remember(&[Remembered {
+            table: "review",
+            key,
+            value: on.into(),
+        }]);
     }
 
-    /// Says what was applied and writes `remembered` to the configuration in the background;
-    /// the status line says so once the write fails.
-    fn remember(&mut self, remembered: &[Remembered], what: &str) {
-        self.set_status(format!("{what}."));
-        self.save_config(
-            remembered.to_vec(),
-            format!("{what} applied, could not save"),
-        );
+    /// Writes `remembered` to the configuration in the background; the status line says only
+    /// that the write fails, as the window shows what was applied.
+    fn remember(&mut self, remembered: &[Remembered]) {
+        self.set_status("");
+        self.save_config(remembered.to_vec(), "Setting not saved".to_owned());
     }
 
     /// `|` in the files and the diff: side by side or unified.

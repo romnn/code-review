@@ -34,7 +34,7 @@ expect "hunk":0,"hunks"
 expect "queued":2
 rapid key q space q
 rapid state
-expect Saving 2 changes to the review before quitting
+expect Saving 2 changes…
 release-demo-save
 exited
 launch --demo-revision 1

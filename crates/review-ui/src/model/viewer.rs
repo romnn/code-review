@@ -450,7 +450,7 @@ impl Model {
             .clone()
             .zip(self.diff_file().map(str::to_owned));
         let Some(((pair, path), page)) = shown.zip(page) else {
-            self.set_status("Only a changed PDF has pages to show.");
+            self.set_status("Only for a changed PDF");
             return;
         };
         self.enter_mode(Mode::Diff);
@@ -636,10 +636,8 @@ impl Model {
         } else {
             ZOOMS.into_iter().rev().find(|&step| step < zoom)
         };
-        match next {
-            Some(next) => self.set_zoom(next),
-            None if larger => self.set_status("The pages are as large as they zoom."),
-            None => self.set_status("The pages are as small as they zoom."),
+        if let Some(next) = next {
+            self.set_zoom(next);
         }
     }
 
@@ -684,11 +682,6 @@ impl Model {
         // Where the rows can scroll to, which the last rows may not reach the top of.
         let next = layout.anchor_at(layout.offset(Anchor { pair, within: 0.0 }));
         if next == *top {
-            self.set_status(if forward {
-                "This is the last page."
-            } else {
-                "This is the first page."
-            });
             return;
         }
         *top = next;
@@ -705,7 +698,7 @@ impl Model {
         if changed || self.changed_pixels_shown() {
             self.flip_changed_pixels();
         } else {
-            self.set_status("No page pair in view has changed pixels to tint.");
+            self.set_status("No changed pixels here");
         }
     }
 

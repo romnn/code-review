@@ -710,7 +710,8 @@ pub fn status(
             Rank::Notice,
         ));
     }
-    let separators = Separators::measured(palette, width);
+    let separator = Piece::new(SEPARATOR, palette.faint);
+    let apart = width(&separator);
     fit(
         &mut parts,
         width,
@@ -718,9 +719,9 @@ pub fn status(
             Rank::Place | Rank::Notice => Cut::Drop,
             Rank::Failure | Rank::Message | Rank::Standing => Cut::End,
         },
-        |parts| status_widths(parts, room, &separators).total - room.budget,
+        |parts| status_widths(parts, room, apart).total - room.budget,
     );
-    let Widths { text, notice, .. } = status_widths(&parts, room, &separators);
+    let Widths { text, notice, .. } = status_widths(&parts, room, apart);
     let notice_at = room.budget - notice;
     let text_end = if notice > 0.0 {
         notice_at - room.gap
@@ -742,8 +743,8 @@ pub fn status(
                 });
             }
             Rank::Standing => {
-                if let Some(message) = pieces.last() {
-                    pieces.push(separators.after(message).piece.clone());
+                if !pieces.is_empty() {
+                    pieces.push(separator.clone());
                 }
                 pieces.push(piece);
             }
@@ -783,62 +784,19 @@ struct Widths {
     notice: f32,
 }
 
-/// A separator in the status line, faint, and its width as the front end draws it.
-struct Separator {
-    piece: Piece,
-    width: f32,
-}
-
-/// What separates where the review stands from the message before it, each measured once per
-/// row: a space after a sentence, ` · ` otherwise.
-struct Separators {
-    sentence: Separator,
-    other: Separator,
-}
-
-impl Separators {
-    /// The separators in `palette`'s faint color, measured by `width`.
-    fn measured(palette: &Palette, width: &dyn Fn(&Piece) -> f32) -> Self {
-        let separator = |text| {
-            let piece = Piece::new(text, palette.faint);
-            Separator {
-                width: width(&piece),
-                piece,
-            }
-        };
-        Self {
-            sentence: separator(" "),
-            other: separator(" · "),
-        }
-    }
-
-    /// The separator after `message`.
-    fn after(&self, message: &Piece) -> &Separator {
-        if message.text.ends_with('.') {
-            &self.sentence
-        } else {
-            &self.other
-        }
-    }
-}
-
 /// The widths `parts` take in `room`: the place, the status and the newer revision, with a gap
-/// between each two that show, and one of `separators` before where the review stands.
-fn status_widths(parts: &[Part], room: StatusRoom, separators: &Separators) -> Widths {
+/// between each two that show, and a separator `apart` wide before where the review stands.
+fn status_widths(parts: &[Part], room: StatusRoom, apart: f32) -> Widths {
     let mut place = 0.0;
     let mut text = 0.0;
     let mut notice = 0.0;
-    let mut message: Option<&Piece> = None;
     for part in parts {
         match part.rank {
             Rank::Place => place = part.width,
             Rank::Notice => notice = part.width + room.notice,
-            Rank::Failure | Rank::Message => {
-                message = Some(&part.piece);
-                text += part.width;
-            }
+            Rank::Failure | Rank::Message => text += part.width,
             Rank::Standing => {
-                let gap = message.map_or(0.0, |message| separators.after(message).width);
+                let gap = if text > 0.0 { apart } else { 0.0 };
                 text += gap + part.width;
             }
         }
@@ -854,48 +812,35 @@ fn status_widths(parts: &[Part], room: StatusRoom, separators: &Separators) -> W
     }
 }
 
-/// Where the review stands as the window shows it nowhere else, worked out from what shows
-/// now: the hunks reviewed while the files pane, whose meters count them, is hidden, and how
-/// many were approved automatically as proven formatting-only, with the `A` that marks their
-/// rows beside their bars, such as `3 of 12 hunks reviewed · 2 auto-approved (A)`.
-///
-/// It never names the revision, which the bottom bar shows, and says nothing until the review
-/// state is verified, as no count is known before.
+/// How many hunks are reviewed, such as `20/302 hunks`, while the files pane, whose meters count
+/// them, is hidden; nothing until the review state is verified, as no count is known before.
 fn standing(model: &Model) -> Option<String> {
     model.view()?;
-    let reviewed = (!model.sidebar_shown()).then(|| {
+    (!model.sidebar_shown()).then(|| {
         let (reviewed, total) = model.totals();
-        format!("{reviewed} of {} reviewed", plural(total, "hunk"))
-    });
-    let auto = match model.auto_approved() {
-        0 => None,
-        auto => Some(format!("{auto} auto-approved (A)")),
-    };
-    let parts: Vec<String> = reviewed.into_iter().chain(auto).collect();
-    (!parts.is_empty()).then(|| parts.join(" · "))
+        format!("{reviewed}/{}", plural(total, "hunk"))
+    })
 }
 
 /// What the status line says the work the reviewer started does.
 fn progress_label(model: &Model, progress: Progress) -> String {
     let label = match progress {
-        Progress::Opening => "Opening the review…",
-        Progress::Checking => "Checking the review state…",
-        Progress::Fetching => "Fetching the latest changes…",
-        Progress::ApprovingCommitted => "Approving what the commits hold…",
+        Progress::Opening => "Opening…",
+        Progress::Checking => "Checking…",
+        Progress::Fetching => "Fetching…",
+        Progress::ApprovingCommitted => "Approving…",
         Progress::Deciding { granting: true } => "Granting trust…",
         Progress::Deciding { granting: false } => "Revoking trust…",
-        Progress::CheckingDisk => "Checking the code on disk…",
-        Progress::LookingUpDefinition => {
-            "Looking up the definition; the language server may need to index first…"
-        }
-        Progress::Capturing => "Capturing the working tree again…",
+        Progress::CheckingDisk => "Checking the disk…",
+        Progress::LookingUpDefinition => "Finding the definition…",
+        Progress::Capturing => "Refreshing…",
         Progress::OpeningFile(_) => {
             return format!("Opening {}…", model.opening_path().unwrap_or_default());
         }
         Progress::ReadingData => {
             let path = model.selected.as_deref().unwrap_or_default();
             let name = path.rsplit('/').next().unwrap_or(path);
-            return format!("Reading the data of {name}…");
+            return format!("Reading {name}…");
         }
     };
     label.to_owned()

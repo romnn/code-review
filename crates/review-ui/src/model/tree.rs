@@ -14,7 +14,7 @@ use crate::scroll;
 use crate::state::{self, Progress};
 
 /// What a fold key says while a filter narrows the tree, whose folders all show open.
-const FOLDS_WHILE_FILTERED: &str = "Folders stay open while a filter narrows the tree.";
+const FOLDS_WHILE_FILTERED: &str = "Folders stay open while filtering";
 
 impl Model {
     /// The indices into the tree of the nodes not hidden by a folded folder or a filter, kept

@@ -78,12 +78,7 @@ impl Model {
     /// its press began on; says why it does not otherwise. Every review key passes here first.
     pub(super) fn held_refusal(&mut self, target: Option<(u64, Aim)>) -> Option<String> {
         let KeyInput { action, held } = self.input?;
-        let refusal = || {
-            Some(
-                "Not marked: the key is held down from before this showed; press it again."
-                    .to_owned(),
-            )
-        };
+        let refusal = || Some("Not marked: key held down".to_owned());
         match self.press.as_mut().filter(|_| held) {
             Some(press) => {
                 if press.target.is_none() || press.target != target {

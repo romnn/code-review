@@ -427,9 +427,9 @@ impl Model {
     /// says why there is none.
     fn toggle_pages(&mut self) {
         if !self.shows_pdf() {
-            self.set_status("Only a changed PDF has pages to show.");
+            self.set_status("Only for a changed PDF");
         } else if !self.shows_images() {
-            self.set_status("This terminal shows no images, so a PDF shows its text alone.");
+            self.set_status("This terminal shows no images");
         } else {
             self.flip_pages();
             self.rebuild();
@@ -440,7 +440,7 @@ impl Model {
     /// its rows, since the rows of the page before say nothing of this one.
     fn step_page(&mut self, forward: bool) {
         let Some(count) = self.pdfs.pages().map(|pages| pages.pairs.len()) else {
-            self.set_status("Only a changed PDF has pages to step through.");
+            self.set_status("Only for a changed PDF");
             return;
         };
         let next = if forward {
@@ -449,11 +449,6 @@ impl Model {
             self.pdfs.page.checked_sub(1)
         };
         let Some(next) = next else {
-            self.set_status(if forward {
-                "This is the last page."
-            } else {
-                "This is the first page."
-            });
             return;
         };
         self.pdfs.page = next;

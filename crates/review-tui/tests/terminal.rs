@@ -783,8 +783,14 @@ fn approval_waiting(dir: &Path, outputs: Outputs) -> eyre::Result<(Session, File
     session.wait_for("20/302");
     let lock = File::open(review_lock(dir)?)?;
     lock.lock()?;
+    let before = session.written.lock().len();
     session.send(b" ")?;
-    session.wait_for("units).");
+    // Approved, the file's name is drawn again in the color of its new state.
+    session.wait_for_output("the approved file", |written| {
+        written
+            .get(before..)
+            .is_some_and(|after| contains(after, b"ci.yaml"))
+    });
     Ok((session, lock))
 }
 

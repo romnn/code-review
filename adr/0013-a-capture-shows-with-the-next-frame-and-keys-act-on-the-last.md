@@ -59,7 +59,7 @@ read no unit may show as reviewed.
   another branch or upstream than the lookup was for is dropped, that branch is looked up, and
   the capture is taken again. While git is busy in the checkout or cr's data is full, the
   capture verifies the last recorded revision, which then takes marks. During a Git operation
-  the status line names that revision and its recorded branch. With nothing recorded yet, an
+  the status line says that the last recorded revision shows, and names its branch. With nothing recorded yet, an
   opening that finds Git busy or the checkout changing waits and retries until it can capture
   the checkout. Other failures say why over the pending view, which stays.
   The replay and the capture run behind what the reviewer looks
@@ -135,7 +135,7 @@ read no unit may show as reviewed.
   The file tree fills in when the review opens, then the diff; no card stands in for them,
   neither while the review opens nor while the pending view waits for its analysis, since
   opening is quick enough that a card only flashes. What goes on is on the status line,
-  "Opening the review…" and then the pending view's "checking the review state…", and on the
+  "Opening…" and then the pending view's "Checking…", and on the
   bottom bar in text of one width, "opening…" beside a spinner, then the count of the
   revisions replayed and what the confirmed capture waits for. Only the key that quits shows
   before the review does, as review keys do nothing yet; an overlay opened meanwhile, such as
@@ -153,11 +153,12 @@ read no unit may show as reviewed.
   overview says what git is doing; a checkout replaced by another clone, or a review's log
   replaced, still stops marks.
 - **The status line keeps the outcome of the reviewer's last action through captures,** and
-  what it said about how the snapshot stood, such as that a file is done or which file is next,
-  clears once another capture shows, since it may no longer hold; the header's progress, derived
-  from what shows, tells how the new one stands. A capture that only brings edits says nothing.
-  A branch or base that moved and a capture with nothing to review still say so, and a refresh
-  the reviewer asked for answers while its request still shows.
+  what it said about how the snapshot stood, such as that more is left to review above, clears
+  once another capture shows, since it may no longer hold; the header's progress, derived from
+  what shows, tells how the new one stands. A capture says nothing of what the window shows
+  itself: edits, another branch, base or pull request, or nothing to review. It says when the
+  base it should compare with is out of reach, and a refresh the reviewer asked for that changed
+  nothing answers while its request still shows.
 
 ## Consequences
 

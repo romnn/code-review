@@ -201,7 +201,7 @@ impl Model {
     /// Steps to the next text hunk, continuing across files when configured.
     pub(super) fn step_hunk(&mut self, forward: bool) {
         if self.layout_pending_initial() {
-            self.set_view_status("The diff is still loading.");
+            self.set_view_status("Still loading");
             return;
         }
         let next = self.hunks_toward(forward).next();
@@ -211,8 +211,6 @@ impl Model {
         }
         // A folder's diff keeps to the folder, which the tree cursor stays on.
         if !self.look().cross_files || self.diff_file().is_none() {
-            let end = if forward { "last" } else { "first" };
-            self.set_view_status(format!("This is the {}'s {end} hunk.", self.whole()));
             return;
         }
         let Some(path) = self
@@ -221,11 +219,6 @@ impl Model {
             .and_then(|index| self.tree.get(index))
             .map(|node| node.path.clone())
         else {
-            self.set_view_status(if forward {
-                "This is the last hunk of the last file."
-            } else {
-                "This is the first hunk of the first file."
-            });
             return;
         };
         self.show_file(&path);
@@ -236,7 +229,7 @@ impl Model {
         } else {
             self.select_hunk_at_once(target_hunk);
         }
-        self.set_status(format!("On to {path}."));
+        self.set_status("");
     }
 
     /// `]` and `[`: the next or previous hunk that needs the reviewer; past the file's last or
@@ -244,7 +237,7 @@ impl Model {
     /// at its first or last such hunk, around the end of the tree.
     pub(super) fn step_open_hunk(&mut self, forward: bool) {
         if self.layout_pending_initial() {
-            self.set_view_status("The diff is still loading.");
+            self.set_view_status("Still loading");
             return;
         }
         let here = self
@@ -254,48 +247,14 @@ impl Model {
             self.select_hunk(hunk);
             return;
         }
+        let others = (0..self.rows.hunks.len())
+            .any(|hunk| Some(hunk) != self.hunk() && self.hunk_open(hunk));
         if !self.look().cross_files || self.diff_file().is_none() {
-            let others = (0..self.rows.hunks.len())
-                .any(|hunk| Some(hunk) != self.hunk() && self.hunk_open(hunk));
-            let whole = self.whole();
-            let next = self.next_open_file();
-            let folded = (!others).then(|| self.folded_open_file()).flatten();
-            let status = match (
-                others,
-                self.hunk().is_some_and(|hunk| self.hunk_open(hunk)),
-                next,
-            ) {
-                _ if let Some(path) = folded => {
-                    format!("{path} still needs review; its hunks are folded.")
-                }
-                (true, _, _) if forward => {
-                    "No hunk further down needs review; some further up still do.".to_owned()
-                }
-                (true, _, _) => {
-                    "No hunk further up needs review; some further down still do.".to_owned()
-                }
-                (false, true, Some(path)) => {
-                    format!("This is the {whole}'s last hunk to review; {path} is next.")
-                }
-                (false, true, None) => "This is the last hunk left to review.".to_owned(),
-                (false, false, Some(path)) => {
-                    format!("This {whole} is done; {path} is next to review.")
-                }
-                (false, false, None) => "Nothing left to review.".to_owned(),
-            };
-            self.set_view_status(status);
+            self.say_nothing_toward(forward, others);
             return;
         }
         let Some(path) = self.open_file_toward(forward) else {
-            self.set_view_status(if self.open_hunk_after(None).is_some() {
-                if forward {
-                    "No other file needs review; this one still has hunks to review further up."
-                } else {
-                    "No other file needs review; this one still has hunks to review further down."
-                }
-            } else {
-                "Nothing left to review."
-            });
+            self.say_nothing_toward(forward, others);
             return;
         };
         self.show_file(&path);
@@ -310,16 +269,25 @@ impl Model {
             };
             self.select_hunk_at_once(hunk.unwrap_or(0));
         }
-        self.set_status(format!("On to {path}, which needs review."));
+        self.set_status("");
     }
 
-    /// What the diff shows, as its messages name it: a folder's diff or a file's.
-    pub(super) fn whole(&self) -> &'static str {
-        if self.folder.is_some() && self.diff_file().is_none() {
-            "folder"
+    /// Answers `]`, or `[`, which found no hunk that needs the reviewer: whether one is left the
+    /// other way in the diff, as `others` says, or folded, or nowhere in the review.
+    fn say_nothing_toward(&mut self, forward: bool, others: bool) {
+        self.set_view_status(if others && forward {
+            "More to review above"
+        } else if others {
+            "More to review below"
+        } else if self.folded_open_file().is_some() {
+            super::marks::FOLDED_LEFT
+        } else if self.next_open_file().is_none()
+            && !self.hunk().is_some_and(|hunk| self.hunk_open(hunk))
+        {
+            "All reviewed"
         } else {
-            "file"
-        }
+            ""
+        });
     }
 
     /// `s`, or `a` as lazygit switches between hunks and lines: scroll mode on or off, where `j`
@@ -327,11 +295,7 @@ impl Model {
     pub(super) fn toggle_scroll_mode(&mut self) {
         self.scroll_mode = !self.scroll_mode;
         self.scrolled_from = self.scroll_mode.then(|| self.cursor.on.clone());
-        self.set_status(if self.scroll_mode {
-            "Scroll mode: j and k scroll a line; s stays here, Esc goes back to where you started."
-        } else {
-            "j and k move between hunks again."
-        });
+        self.set_status(if self.scroll_mode { "Scroll mode" } else { "" });
     }
 
     /// Esc in scroll mode: returns to the place where scrolling began.
@@ -342,7 +306,7 @@ impl Model {
             self.go_to(from.clone());
         }
         self.reveal_cursor();
-        self.set_status("Back where scrolling began; j and k move between hunks again.");
+        self.set_status("");
     }
 
     /// Ctrl+D and Ctrl+U: scroll half a page in the diff or the buffer.
@@ -410,7 +374,7 @@ impl Model {
     /// on each Enter on that hunk again, the next.
     pub(super) fn diff_activate(&mut self, frame: &super::PresentedFrame) {
         if frame.layout_pending {
-            self.set_view_status("The diff is still loading.");
+            self.set_view_status("Still loading");
             return;
         }
         if let Some(entry) = frame.data_entry {
@@ -433,12 +397,7 @@ impl Model {
                 if let Some(link) = links.get(next) {
                     self.follow(link);
                     if links.len() > 1 {
-                        self.set_status(format!(
-                            "{} It is move {} of {}; Enter on that hunk again follows the next.",
-                            self.status,
-                            next + 1,
-                            links.len()
-                        ));
+                        self.set_status(format!("Move {}/{}", next + 1, links.len()));
                     }
                 }
             }
@@ -467,11 +426,7 @@ impl Model {
         } else {
             self.land_on_link(link);
         }
-        let place = &link.place;
-        self.set_status(format!(
-            "Followed the move to {}:{}–{}.",
-            place.path, place.line, place.end_line
-        ));
+        self.set_status("");
     }
 
     /// Selects the hunk holding the end of a move that `link` names, with the move's note there
@@ -535,14 +490,9 @@ impl Model {
     ///
     /// In the tree the cursor moves there and previews it, as `j` and `k` do; in the diff the
     /// file shows at its first hunk that needs the reviewer. At either end of the tree it
-    /// stays, as the tree's cursor does, and says so.
+    /// stays, as the tree's cursor does.
     pub(super) fn step_file(&mut self, forward: bool) {
         let Some(position) = self.adjacent_file(forward) else {
-            self.set_status(if forward {
-                "This is the last file."
-            } else {
-                "This is the first file."
-            });
             return;
         };
         if self.mode == Mode::Tree {
@@ -696,7 +646,7 @@ impl Model {
     pub(super) fn yank_unit_id(&mut self, unit: Option<UnitId>) {
         if let Some(unit) = unit {
             self.effect(Effect::Copy(unit.to_string()));
-            self.set_status(format!("Copied {unit}."));
+            self.set_status(format!("Copied {unit}"));
         } else {
             self.say_no_hunk();
         }

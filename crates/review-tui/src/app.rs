@@ -537,7 +537,7 @@ impl App {
             }
             None => {
                 self.update(|model| {
-                    model.notice("Pasted text ignored: only a / field takes text.");
+                    model.notice("Paste ignored");
                 });
             }
         }
@@ -1733,7 +1733,7 @@ mod tests {
         app.paste(" ");
         settle(&mut app, &receiver, &mut terminal);
         assert_eq!(app.model().totals(), before);
-        assert!(app.model().status.starts_with("Pasted text ignored"));
+        assert!(app.model().status.starts_with("Paste ignored"));
 
         press(&mut app, KeyCode::Char(' '), KeyModifiers::NONE);
         settle(&mut app, &receiver, &mut terminal);
@@ -2797,7 +2797,7 @@ mod tests {
         app.update(|model| model.show_file("src/engine.rs"));
         settle(&mut app, &receiver, &mut terminal);
         app.dispatch(Action::FocusDiff);
-        app.update(|model| model.notice("Copied 1 line."));
+        app.update(|model| model.notice("Copied 1 line"));
         settle(&mut app, &receiver, &mut terminal);
         let panes = app.panes.unwrap();
         let (place, _) = review_ui::paint::bars::hunk_place(app.model()).unwrap();
@@ -2812,7 +2812,7 @@ mod tests {
         let model = app.model();
         let palette = review_ui::paint::Palette::of(model);
         let status = review_ui::paint::bars::status_text(model, &palette, Instant::now());
-        assert!(status.starts_with("Copied 1 line."), "{status}");
+        assert!(status.starts_with("Copied 1 line"), "{status}");
         assert!(line.trim_end().ends_with(&status), "{line}");
         assert_eq!(line.chars().count() - line.trim_end().chars().count(), 1);
         let hints = screen(&terminal).swap_remove(usize::from(panes.hints.y));
@@ -2863,16 +2863,15 @@ mod tests {
         };
         let notice = " revision 2 available · R switches ";
 
-        // Too narrow for both, the newer revision makes way for the refusal, which is cut at
-        // its end a cell short of the row's end; the place stays whole at the code's edge.
+        // Too narrow for both, the newer revision makes way for the refusal; the place stays
+        // whole at the code's edge.
         let line = row(&terminal);
         assert_eq!(cell_of(&terminal, panes.status.y, &place), panes.main.x + 1);
         assert!(
-            line.contains(&format!("{place}  Press R to switch to the newer revisi")),
+            line.ends_with("  Not marked: newer revision (R) "),
             "{line}"
         );
         assert!(!line.contains("R switches"), "{line}");
-        assert!(line.ends_with("… "), "{line}");
 
         // A message other than a refusal makes way for the newer revision instead, a wide
         // character cut whole.
@@ -2897,9 +2896,7 @@ mod tests {
         let panes = app.panes.unwrap();
         let line = screen(&terminal).swap_remove(usize::from(panes.status.y));
         assert!(
-            line.contains(&format!(
-                "Press R to switch to the newer revision before reviewing.  {notice}"
-            )),
+            line.contains(&format!("Not marked: newer revision (R)  {notice}")),
             "{line}"
         );
     }
@@ -3838,7 +3835,7 @@ mod tests {
         );
         let (x, y) = find_cell(&terminal, 0, "Ctrl+P");
         assert_eq!(double_click(&mut app, x + 1, y).as_deref(), Some("Ctrl+P"));
-        assert_eq!(app.model().status, "Copied 1 line.");
+        assert_eq!(app.model().status, "Copied 1 line");
         press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
 
         // The list takes the keys, so `y` copies rather than types.
@@ -3922,7 +3919,10 @@ mod tests {
         let (x, y) = find_cell(&terminal, 0, "compact");
         mouse_at(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
         mouse_at(&mut app, MouseEventKind::Up(MouseButton::Left), x, y);
-        assert_eq!(app.model().status, "Density compact.");
+        assert_eq!(
+            app.model().look().density,
+            review_ui::config::Density::Compact
+        );
     }
 
     /// With `[keys] Copy = ["alt-y"]`, Alt+Y in the picker's query copies what is selected in

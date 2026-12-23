@@ -470,7 +470,7 @@ impl Model {
             .and_then(|frame| frame.copy.clone());
         match text {
             Some(text) if text.is_empty() => {
-                self.set_status("Nothing to copy: deleted text is never copied.");
+                self.set_status("Deleted text is not copied");
             }
             Some(text) => {
                 self.copy_text(text);
@@ -485,7 +485,7 @@ impl Model {
                     });
                 }
             }
-            None => self.set_status("Nothing is selected; drag over text to select it."),
+            None => self.set_status("Nothing selected"),
         }
     }
 
@@ -499,7 +499,7 @@ impl Model {
         match self.selected_text().filter(|_| visible) {
             // So the clipboard keeps what it held.
             Some(text) if text.is_empty() => {
-                self.set_status("Nothing to copy: deleted text is never copied.");
+                self.set_status("Deleted text is not copied");
             }
             Some(text) => {
                 self.copy_text(text);
@@ -508,7 +508,7 @@ impl Model {
                     at: Instant::now(),
                 });
             }
-            None => self.set_status("Nothing is selected; drag over text to select it."),
+            None => self.set_status("Nothing selected"),
         }
     }
 
@@ -535,7 +535,7 @@ impl Model {
         // Linux's primary selection too, pasted with the middle button.
         self.effect(Effect::CopyPrimary(text.clone()));
         self.effect(Effect::Copy(text));
-        self.set_status(format!("Copied {}.", plural(lines, "line")));
+        self.set_status(format!("Copied {}", plural(lines, "line")));
     }
 
     /// Whether the selection is what a copy just copied, which flashes in a stronger tint.

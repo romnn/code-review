@@ -38,7 +38,7 @@ expect "comparison":null
 file web/images/chart.png
 state
 expect "comparison":\{"base":\{"detail":"PNG · 96 × 64","note":null,"size":
-expect "status":"672 of 6144 pixels changed \(10.9%\) · o tints them( · [0-9]+ auto-approved \(A\))?"
+expect "status":"672 of 6144 pixels changed \(10.9%\) · o tints them"
 action ToggleChangedPixels
 state
 expect "tinted":true
@@ -62,7 +62,7 @@ expect "kind":"Package","hunk":null,"y":[0-9.]+,"text":"\+ thiserror 2\.0\.3"
 action ToggleApprove
 state
 expect "data":null
-expect "status":"Not marked: packages mark nothing; their text shows, where the keys mark\.( [0-9]+ auto-approved \(A\))?"
+expect "status":"Not marked: review the text"
 expect "pending":0
 file config/settings.json
 action ToggleData
@@ -72,7 +72,7 @@ expect "text":"The data is the same\. See the text diff for source changes\."
 expect "text":"Shown only in the text view"
 action ToggleApprove
 state
-expect "status":"Nothing here shows whole in the data view: 1 hunk shows only in the text view; Enter on one shows its text\.( [0-9]+ auto-approved \(A\))?"
+expect "status":"Not marked: only the text shows it whole \(Enter\)"
 action ToggleData
 state
 expect "data":null
@@ -96,12 +96,12 @@ expect "data":null
 file deploy/chart/templates/deployment.yaml
 action ToggleData
 state
-expect "status":"A template has no data view: its text is YAML only once it is rendered\.( [0-9]+ auto-approved \(A\))?"
+expect "status":"No data view for a template"
 expect "data":null
 file src/engine.rs
 action ToggleData
 state
-expect "status":"Only a JSON, TOML or YAML file has a data view\.( [0-9]+ auto-approved \(A\))?"
+expect "status":"No data view for this file"
 
 # Moving through the files previews each one's diff.
 file src/engine.rs
@@ -289,7 +289,7 @@ state
 expect "mode":"Diff","area":"Diff","screen":"Split","selected":"[^"]*","shown":"[^"]*","folder":"src"
 expect "hunk":4,"hunks":11
 expect \{"path":"src/compat.rs","kind":"File","change":"R","progress":"Partial"
-expect "status":"Approved hunk 4 of 11
+expect "status":""
 shot 06-folder-diff-keys
 key k
 key u
@@ -346,13 +346,13 @@ key ctrl-t
 state
 expect "overlay":null
 expect "trusted":false
-expect "status":"Language servers run only in a checkout
+expect "status":"Needs a checkout of this branch"
 key =
 key g d
 state
 expect "mode":"Buffer"
 expect "overlay":null
-expect "status":"Go to definition needs the code on disk\.
+expect "status":"Needs a checkout of this branch"
 key =
 state
 expect "mode":"Diff"
@@ -388,7 +388,7 @@ state
 expect "folder":"web/images"
 expect "rows":\[\{"row":0,"source":0,"kind":"FileHeader"
 expect "pending":0
-expect "status":"The tree hides approved files: mark files one by one
+expect "status":"Not marked: approved files are hidden \(O\)"
 # O again shows every file, the approved one too; Esc clears `/`, and Space takes the
 # approval back.
 key shift-o

@@ -44,8 +44,7 @@ of approved in several, such as Rosé Pine and Nightfox.
   proof, which says the code changed only its formatting, not that anyone approved it. The cap,
   the stroke's weight and the `A` are shapes, so they read in grayscale and in a terminal's 256
   colors. More contrast alone, such as a brighter selected hunk, would leave neighbours of one
-  color joined and an automatic approval reading as the reviewer's. The footer's count names
-  the mark: `3 auto-approved (A)`.
+  color joined and an automatic approval reading as the reviewer's.
 - **The selected hunk shows in the gutter and the band:** its line numbers are in the text color,
   the others' quiet, and once approved it sits on a brighter gray than the other approved hunks.
 - **A line shown once has a soft line color until approved,** of the modified kind, neither red

@@ -1011,7 +1011,7 @@ fn an_open_keeps_its_age_while_a_fetch_shows() {
         "the fetch has not lasted yet"
     );
     host.pass_loading();
-    assert_eq!(status_line(&host), "Fetching the latest changes…");
+    assert_eq!(status_line(&host), "Fetching…");
 
     while let Some(job) = host.jobs.pop_front() {
         let completion = job.run();
@@ -1077,7 +1077,7 @@ fn a_saved_pull_request_shows_its_approvals_before_syncing() {
     assert!(host.model().sync.step().is_some(), "sync can happen now");
     host.review_frame();
     host.dispatch(Action::ToggleApprove);
-    assert!(host.model().status.starts_with("Not marked while syncing"));
+    assert!(host.model().status.starts_with("Not marked: syncing"));
     assert!(host.model().pending.is_empty());
 }
 
@@ -1159,7 +1159,7 @@ fn go_to_definition_is_off_without_language_servers() {
     assert!(host.jobs.is_empty(), "no lookup runs");
     assert_eq!(model.parts().servers.len(), 0);
     assert!(
-        model.status.contains("[lsp] enabled = false"),
+        model.status.contains("off in config.toml"),
         "{}",
         model.status
     );
@@ -1339,9 +1339,7 @@ fn a_definition_after_trust_is_revoked_is_dropped() {
     host.complete(recorded);
     assert_eq!(host.model().trust, Trust::Denied);
     assert!(
-        host.model()
-            .status
-            .starts_with("Trust in this checkout revoked"),
+        host.model().status.starts_with("Trust revoked"),
         "{}",
         host.model().status
     );
@@ -1391,10 +1389,6 @@ fn a_definition_lands_only_where_it_was_asked() {
     let model = host.model();
     assert_eq!(model.buffer.as_ref().unwrap().id, shown);
     assert!(model.buffer.as_ref().unwrap().previous.is_none());
-    assert_eq!(
-        model.status,
-        "The definition lookup finished for a file no longer shown."
-    );
 
     // An answer for another snapshot of the shown buffer is dropped too.
     let current = lookup(host.model());
@@ -1444,19 +1438,13 @@ fn quitting_waits_for_queued_marks() {
 
     host.dispatch(Action::Quit);
     assert_eq!(host.quits, 0, "nothing quits while marks wait");
-    assert_eq!(
-        host.model().status,
-        "Saving 3 changes to the review before quitting…"
-    );
+    assert_eq!(host.model().status, "Saving 3 changes…");
 
     // Each saved mark starts the next; the last one quits, once.
     let saved = host.run_job();
     host.complete(saved);
     assert_eq!(host.quits, 0);
-    assert_eq!(
-        host.model().status,
-        "Saving 2 changes to the review before quitting…"
-    );
+    assert_eq!(host.model().status, "Saving 2 changes…");
     host.settle();
     assert_eq!(host.quits, 1);
     assert_eq!(host.model().quitting, Quitting::Done);
@@ -1524,10 +1512,7 @@ fn marks_are_refused_while_quitting_waits() {
         host.dispatch(action);
         assert!(host.model().saves.is_empty(), "{action:?} queued nothing");
         assert_eq!(host.model().pending, wanted, "{action:?} changed nothing");
-        assert_eq!(
-            host.model().status,
-            "Not marked while quitting. Saving 1 change to the review before quitting…"
-        );
+        assert_eq!(host.model().status, "Not marked: quitting");
     }
 
     // Only the mark made before quitting is recorded.
@@ -1567,10 +1552,7 @@ fn a_second_quit_while_waiting_drops_nothing() {
         model.pending, wanted,
         "every approval still shows as pending"
     );
-    assert_eq!(
-        model.status,
-        "Saving 3 changes to the review before quitting…"
-    );
+    assert_eq!(model.status, "Saving 3 changes…");
     assert_eq!(host.quits, 0, "the second quit leaves no sooner");
 
     host.settle();
@@ -1623,11 +1605,8 @@ fn a_failed_mark_stops_quitting() {
     assert_eq!(host.quits, 0, "the failure keeps the app open");
     assert_eq!(host.model().quitting, Quitting::Stopped);
     assert!(
-        host.model().status.starts_with("Could not record the mark")
-            && host
-                .model()
-                .status
-                .ends_with("Quitting stopped; quit again to leave anyway."),
+        host.model().status.starts_with("Not saved: the mark")
+            && host.model().status.ends_with("Quit again to leave anyway"),
         "{}",
         host.model().status
     );
@@ -1711,9 +1690,9 @@ fn failing_queued_marks_need_exactly_two_quits() {
     host.complete(failed);
     assert_eq!(host.model().quitting, Quitting::Stopped);
     assert!(
-        host.model().status.ends_with(
-            "Quitting stopped; quit again to leave once the marks still queued are saved."
-        ),
+        host.model()
+            .status
+            .ends_with("Quit again to leave after saving"),
         "{}",
         host.model().status
     );
@@ -3002,15 +2981,15 @@ fn enter_follows_two_moves_into_one_hunk_in_turn() {
         lay_out(&mut host);
         host.update(|model| model.select_hunk(0));
         host.dispatch(Action::Activate);
-        followed.push(host.model().status.clone());
+        lay_out(&mut host);
+        let model = host.model();
+        followed.push((model.status.clone(), model.selected.clone()));
     }
     assert_eq!(
         followed,
         [
-            "Followed the move to b.rs:5–7. It is move 1 of 2; Enter on that hunk again follows \
-             the next.",
-            "Followed the move to b.rs:2–4. It is move 2 of 2; Enter on that hunk again follows \
-             the next.",
+            ("Move 1/2".to_owned(), Some("b.rs".to_owned())),
+            ("Move 2/2".to_owned(), Some("b.rs".to_owned()))
         ]
     );
 }
@@ -3214,7 +3193,7 @@ fn selections_reach_the_clipboards() {
     host.dispatch(Action::Copy);
     assert_eq!(host.copied, [line[..4].to_owned()]);
     assert_eq!(host.primary, [line[..4].to_owned()]);
-    assert_eq!(host.model().status, "Copied 1 line.");
+    assert_eq!(host.model().status, "Copied 1 line");
 
     // A click without a drag leaves an empty selection, which reaches neither clipboard.
     host.update(|model| model.press_text(text_press(row, 2)));
@@ -3260,7 +3239,7 @@ fn a_right_click_copies_only_on_painted_selected_text() {
     host.update(|model| model.right_click(on(Column::Whole)));
     assert_eq!(host.copied, by_y);
     assert_eq!(host.primary, by_y);
-    assert_eq!(host.model().status, "Copied 1 line.");
+    assert_eq!(host.model().status, "Copied 1 line");
     assert!(host.model().flash_ends().is_some(), "the copy flashes");
     assert_eq!(
         host.model().selection(),
@@ -3380,7 +3359,11 @@ fn a_copy_flashes_what_it_copied() {
     host.update(release);
     host.present_current();
     host.dispatch(Action::Copy);
-    assert!(host.model().status.starts_with("Nothing to copy"));
+    assert!(
+        host.model()
+            .status
+            .starts_with("Deleted text is not copied")
+    );
     assert_eq!(host.model().flash_ends(), None);
     assert!(!host.model().busy());
 }
@@ -3534,7 +3517,7 @@ fn copy_on_select_copies_when_a_drag_ends() {
     host.update(release);
     assert_eq!(host.copied, [line[..4].to_owned()]);
     assert_eq!(host.primary, [line[..4].to_owned()]);
-    assert_eq!(host.model().status, "Copied 1 line.");
+    assert_eq!(host.model().status, "Copied 1 line");
 }
 
 /// With `[tui.mouse] navigate` off, a press in the diff still selects text but neither selects its
@@ -3770,7 +3753,7 @@ fn text_around_the_lists_copies_as_handed_over() {
     select_around(&mut host, Pane::Header, 0, 3, 16);
     assert_eq!(host.copied.last().unwrap(), "src/engine.rs");
 
-    let bars = ["Copied 1 line.", "Revision 2 of 3 · updated now"];
+    let bars = ["Copied 1 line", "Revision 2 of 3 · updated now"];
     host.update(|model| model.show_text(Pane::Bars, from_top(bars.map(str::to_owned).to_vec())));
     select_around(&mut host, Pane::Bars, 1, 9, 10);
     assert_eq!(host.copied.last().unwrap(), "2");
@@ -3824,7 +3807,7 @@ fn a_double_click_on_a_tree_row_copies_its_name() {
     click_times(&mut host, &file_press, 2);
     assert_eq!(host.copied, ["src".to_owned(), "ci.yaml".to_owned()]);
     assert_eq!(host.primary, ["src".to_owned(), "ci.yaml".to_owned()]);
-    assert_eq!(host.model().status, "Copied 1 line.");
+    assert_eq!(host.model().status, "Copied 1 line");
 }
 
 /// A second press on a tree row that turns into a drag is no double click: it copies nothing
@@ -3981,7 +3964,7 @@ fn a_double_click_copies_a_folders_and_its_files_paths_whole() {
     );
     assert_eq!(host.copied, ["native/bridge.cpp".to_owned()]);
     assert_eq!(host.primary, ["native/bridge.cpp".to_owned()]);
-    assert_eq!(host.model().status, "Copied 1 line.");
+    assert_eq!(host.model().status, "Copied 1 line");
 
     let header = vec!["native/  3 files   +21  −16".to_owned()];
     host.update(|model| model.show_text(Pane::Header, from_top(header)));
@@ -4210,7 +4193,7 @@ fn an_overlay_copies_only_its_own_selection() {
         host.present_current();
         host.dispatch(Action::Copy);
         assert!(host.copied.is_empty(), "{open:?}: {:?}", host.copied);
-        assert!(host.model().status.starts_with("Nothing is selected"));
+        assert!(host.model().status.starts_with("Nothing selected"));
 
         let overlay = vec!["#128 Split ledger helpers".to_owned()];
         host.update(|model| model.show_text(Pane::Overlay, from_top(overlay)));
@@ -4315,7 +4298,7 @@ fn a_click_applies_a_setting_and_a_drag_only_selects() {
     assert_eq!(host.copied, ["off".to_owned()], "not at the press");
     host.update(|model| release_on(model, &click));
     assert_eq!(host.copied, ["off".to_owned(), "off".to_owned()]);
-    assert_eq!(host.model().status, "Copied 1 line.");
+    assert_eq!(host.model().status, "Copied 1 line");
 }
 
 /// A click acts on the setting it went down on only when the button comes up over that same
@@ -6034,12 +6017,12 @@ fn a_failed_write_of_the_configuration_is_reported() {
     host.update(|model| model.settings.config_path = Some(config.clone()));
 
     host.update(|model| model.apply_wrap(true));
-    assert_eq!(host.model().status, "Long lines wrap.");
+    assert_eq!(host.model().status, "");
     host.settle();
     assert!(
         host.model()
             .status
-            .starts_with("Long lines wrap applied, could not save: cannot edit"),
+            .starts_with("Setting not saved: cannot edit"),
         "{}",
         host.model().status
     );
@@ -6073,11 +6056,7 @@ fn no_input_lands_once_quitting_is_authorized() {
     let mut host = Host::open(review);
     host.update(|model| model.settings.config_path = Some(config.clone()));
     host.dispatch(Action::Quit);
-    assert_eq!(
-        host.model().status,
-        "Closing the review before quitting…",
-        "nothing is left to save"
-    );
+    assert_eq!(host.model().status, "Closing…", "nothing is left to save");
     host.settle();
     assert_eq!(
         host.quits, 1,
@@ -6111,7 +6090,7 @@ fn quitting_waits_for_the_configuration_writes() {
     host.update(|model| model.apply_wrap(true));
     host.update(|model| model.quit(QuitKind::Interactive));
     assert_eq!(host.quits, 0, "nothing quits while a write waits");
-    assert_eq!(host.model().status, "Saving your settings before quitting…");
+    assert_eq!(host.model().status, "Saving settings…");
 
     host.settle();
     assert_eq!(host.quits, 1);
@@ -6336,7 +6315,7 @@ fn n_and_shift_n_step_through_the_visible_files() {
     host.present_current();
     host.dispatch(Action::NextFile);
     assert_eq!(shown(host.model()), "server.go");
-    assert_eq!(host.model().status, "This is the last file.");
+    assert_eq!(host.model().status, "");
 
     // A search in the diff takes `n` and `N` for its matches.
     host.update(|model| model.show_file("src/engine.rs"));
@@ -6493,14 +6472,11 @@ fn the_bar_shows_the_version_until_room_runs_out() {
 fn the_status_counts_the_reviewed_hunks_while_the_files_pane_is_hidden() {
     let dir = tempfile::tempdir().unwrap();
     let mut host = Host::open(demo(dir.path()));
-    let auto = host.model().auto_approved();
     let (reviewed, total) = host.model().totals();
-    assert!(auto > 0, "the demo approves reformatting by itself");
 
     // The review opened beside the files pane, whose meters count the reviewed hunks.
     assert!(host.model().sidebar_shown());
-    let beside = format!("{auto} auto-approved (A)");
-    assert_eq!(status_text(host.model()), beside);
+    assert_eq!(status_text(host.model()), "");
 
     // Hidden, the meters count nothing, so the same status does.
     host.present_current();
@@ -6508,13 +6484,13 @@ fn the_status_counts_the_reviewed_hunks_while_the_files_pane_is_hidden() {
     assert!(!host.model().sidebar_shown());
     assert_eq!(
         status_text(host.model()),
-        format!("{reviewed} of {total} hunks reviewed · {auto} auto-approved (A)")
+        format!("{reviewed}/{total} hunks")
     );
 
     // Shown again, the meters count them once more.
     host.present_current();
     host.dispatch(Action::ToggleSidebar);
-    assert_eq!(status_text(host.model()), beside);
+    assert_eq!(status_text(host.model()), "");
 }
 
 /// Where a review stands is unknown while its review state is not verified, so the status
@@ -6540,16 +6516,13 @@ fn the_status_counts_nothing_of_an_unverified_review() {
     host.dispatch(Action::ToggleTrust);
     host.settle();
     assert_eq!(host.model().trust, Trust::Denied);
-    assert_eq!(
-        status_text(host.model()),
-        "Trust in this checkout revoked; its language servers stopped."
-    );
+    assert_eq!(status_text(host.model()), "Trust revoked");
 }
 
 /// Every status shows where the review stands, worked out as the status line draws, whichever
 /// way the status was set: committing changes that already showed in a review that follows
-/// the working tree says the code is the same, and with the files pane hidden it still counts
-/// the reviewed hunks.
+/// the working tree says nothing, and with the files pane hidden it still counts the reviewed
+/// hunks.
 #[test]
 fn a_capture_of_the_same_code_keeps_the_count_with_the_files_pane_hidden() {
     let dir = tempfile::tempdir().unwrap();
@@ -6568,14 +6541,7 @@ fn a_capture_of_the_same_code_keeps_the_count_with_the_files_pane_hidden() {
     host.settle();
     let (reviewed, total) = host.model().totals();
     let status = status_text(host.model());
-    assert!(
-        status.starts_with("feature is at ") && status.contains(" now; the code is the same. "),
-        "{status}"
-    );
-    assert!(
-        status.ends_with(&format!(" {reviewed} of {total} hunks reviewed")),
-        "{status}"
-    );
+    assert_eq!(status, format!("{reviewed}/{total} hunks"));
 }
 
 /// A failure shows alone, in the error color, without where the review stands.
@@ -6586,19 +6552,6 @@ fn a_failure_shows_without_the_standing() {
     assert!(host.model().auto_approved() > 0, "the demo has a standing");
     host.update(|model| model.fail("Could not save the mark."));
     assert_eq!(status_text(host.model()), "Could not save the mark.");
-}
-
-/// Without a status, the status line shows where the review stands alone.
-#[test]
-fn without_a_status_the_line_shows_the_standing_alone() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut host = Host::open(demo(dir.path()));
-    let auto = host.model().auto_approved();
-    host.update(|model| model.notice(""));
-    assert_eq!(
-        status_text(host.model()),
-        format!("{auto} auto-approved (A)")
-    );
 }
 
 /// The window over a review of the working tree that shows revision 1 of `a.rs`'s diff while
@@ -6667,9 +6620,9 @@ fn the_status_line_makes_way_by_rank() {
     // With the files pane hidden, where the review stands follows the message.
     host.present_current();
     host.dispatch(Action::ToggleSidebar);
-    host.update(|model| model.notice("Copied 1 line."));
+    host.update(|model| model.notice("Copied 1 line"));
     let whole = fitted(&host, 200.0);
-    assert_eq!(said(&whole), "Copied 1 line. 0 of 2 hunks reviewed");
+    assert_eq!(said(&whole), "Copied 1 line · 0/2 hunks");
     let newer_at = whole.newer.as_ref().unwrap().at;
     assert_eq!(newer_at, 200.0 - newer, "the newer revision ends the row");
     assert_eq!(
@@ -6679,10 +6632,10 @@ fn the_status_line_makes_way_by_rank() {
     );
 
     // Short of room, where the review stands makes way first, then the message is cut.
-    let budget = place_width + 2.0 + scroll::float("Copied 1 line.".len()) + 2.0 + newer;
-    assert_eq!(said(&fitted(&host, budget)), "Copied 1 line.");
+    let budget = place_width + 2.0 + scroll::float("Copied 1 line".len()) + 2.0 + newer;
+    assert_eq!(said(&fitted(&host, budget)), "Copied 1 line");
     let cut = fitted(&host, budget - 6.0);
-    assert_eq!(said(&cut), "Copied …");
+    assert_eq!(said(&cut), "Copied…");
     assert_eq!(
         cut.newer.unwrap().text.text,
         notice,
@@ -6690,7 +6643,7 @@ fn the_status_line_makes_way_by_rank() {
     );
 
     // A refusal outranks the newer revision, which is dropped whole for it.
-    let refusal = "Press R to switch to the newer revision before reviewing.";
+    let refusal = "Not marked: newer revision (R)";
     host.update(|model| model.fail(refusal));
     let budget = place_width + 2.0 + scroll::float(refusal.len());
     let kept = fitted(&host, budget);
@@ -6787,11 +6740,7 @@ fn opening_while_git_is_busy_leaves_saying_so_to_the_bar() {
         bar(host.model())
     );
     let status = status_text(host.model());
-    assert!(
-        status.starts_with("Showing the last revision recorded"),
-        "{status}"
-    );
-    assert!(!status.contains("busy"), "{status}");
+    assert_eq!(status, "Last recorded revision, on main");
 }
 
 /// The status line says where the selected hunk is among those `j` and `k` step through, in its
@@ -6889,7 +6838,7 @@ fn the_bar_says_which_revision_shows_and_how_fresh_it_is() {
     );
     host.pass_loading();
     assert!(sync_text(host.model(), 100.0).ends_with("syncing…"));
-    assert_eq!(status_line(&host), "Fetching the latest changes…");
+    assert_eq!(status_line(&host), "Fetching…");
 
     // The moment the fetch ends, the bar and the status line say what it brought.
     while let Some(job) = host.jobs.pop_front() {
@@ -6898,7 +6847,7 @@ fn the_bar_says_which_revision_shows_and_how_fresh_it_is() {
     }
     assert!(host.model().sync.step().is_none(), "the fetch ended");
     assert!(sync_text(host.model(), 100.0).ends_with("synced just now"));
-    assert_ne!(status_line(&host), "Fetching the latest changes…");
+    assert_ne!(status_line(&host), "Fetching…");
     host.settle();
     assert!(sync_text(host.model(), 100.0).ends_with("synced just now"));
 
@@ -8127,7 +8076,9 @@ fn a_capture_clears_what_the_status_said_about_the_last_one() {
     host.dispatch(Action::ToggleApprove);
     host.settle();
     assert_eq!(host.model().totals(), (2, 2));
-    assert!(host.model().status.starts_with("This file is done"));
+    host.present_current();
+    host.dispatch(Action::NextOpenHunk);
+    assert_eq!(host.model().status, "All reviewed");
     edit_and_capture(&mut host, &repo, "uno", "two");
     assert_eq!(host.model().totals(), (1, 2));
     assert_eq!(host.model().status, "");
@@ -8147,7 +8098,7 @@ fn a_refresh_never_answers_over_a_newer_outcome() {
     host.update(Model::recapture);
     host.settle();
     assert!(
-        host.model().status.starts_with("Up to date."),
+        host.model().status.starts_with("Up to date"),
         "{}",
         host.model().status
     );
@@ -8259,7 +8210,7 @@ fn the_opening_says_so_once_it_lasts() {
     assert_eq!(status_line(&host), "");
     assert_eq!(bar(host.model()), "");
     host.pass_loading();
-    assert_eq!(status_line(&host), "Opening the review…");
+    assert_eq!(status_line(&host), "Opening…");
     assert!(
         bar(host.model()).ends_with("opening…"),
         "{}",
@@ -8304,7 +8255,7 @@ fn a_key_before_the_first_frame_marks_nothing() {
     assert!(host.model().publishes());
 
     host.key(Action::ToggleApprove, false);
-    assert_eq!(host.model().status, "Nothing here to review.");
+    assert_eq!(host.model().status, "Nothing here to review");
     assert!(host.model().pending.is_empty(), "nothing is marked");
     assert!(host.jobs.is_empty(), "nothing is saved");
 
@@ -8520,7 +8471,7 @@ fn a_working_tree_review_shares_the_checkouts_trust() {
     let (mut host, repo) = live_host(dir.path());
     trust(&mut host);
     assert!(
-        host.model().status.starts_with("Trusted this checkout"),
+        host.model().status.starts_with("Checkout trusted"),
         "{}",
         host.model().status
     );
@@ -8563,9 +8514,7 @@ fn a_review_without_code_on_disk_asks_for_no_trust() {
     assert!(model.looking_up.is_none());
     assert!(host.jobs.is_empty(), "a lookup runs");
     assert!(
-        model
-            .status
-            .starts_with("Go to definition needs the code on disk. Language servers run only"),
+        model.status.starts_with("Needs a checkout of this branch"),
         "{}",
         model.status
     );
@@ -8577,9 +8526,7 @@ fn a_review_without_code_on_disk_asks_for_no_trust() {
     assert_eq!(model.trust, Trust::Denied);
     assert!(host.jobs.is_empty(), "a decision is saved");
     assert!(
-        model
-            .status
-            .starts_with("Language servers run only in a checkout"),
+        model.status.starts_with("Needs a checkout of this branch"),
         "{}",
         model.status
     );
@@ -8937,7 +8884,7 @@ fn closing_takes_no_input_and_waits_for_no_capture() {
         let saved = host.run_job();
         host.complete(saved);
     }
-    assert_eq!(host.model().status, "Closing the review before quitting…");
+    assert_eq!(host.model().status, "Closing…");
     host.key(Action::ToggleWrap, false);
     host.key(Action::ToggleApprove, false);
     host.key(Action::CloseAllFolds, false);
@@ -9018,7 +8965,7 @@ fn a_grant_with_no_definition_waiting_goes_to_none() {
     assert!(host.model().buffer.is_none());
     trust(&mut host);
     assert!(
-        host.model().status.starts_with("Trusted this checkout"),
+        host.model().status.starts_with("Checkout trusted"),
         "{}",
         host.model().status
     );
@@ -9090,11 +9037,8 @@ fn a_revocation_that_fails_stops_the_servers_and_stays_denied() {
     assert_eq!(host.quits, 0, "the failure keeps the app open");
     assert_eq!(model.quitting, Quitting::Stopped);
     assert!(
-        model.status.starts_with("Could not revoke trust")
-            && model.status.contains("the stored grant may still apply")
-            && model
-                .status
-                .ends_with("Quitting stopped; quit again to leave anyway."),
+        model.status.starts_with("Trust not revoked")
+            && model.status.ends_with("Quit again to leave anyway"),
         "{}",
         model.status
     );
@@ -9104,7 +9048,7 @@ fn a_revocation_that_fails_stops_the_servers_and_stays_denied() {
     host.update(Model::changed);
     host.settle();
     assert!(
-        host.model().status.starts_with("Could not revoke trust"),
+        host.model().status.starts_with("Trust not revoked"),
         "{}",
         host.model().status
     );
@@ -9141,10 +9085,7 @@ fn quitting_waits_for_trust_and_the_engine() {
     host.dispatch(Action::ToggleApprove);
     host.dispatch(Action::Quit);
     host.dispatch(Action::ToggleTrust);
-    assert_eq!(
-        host.model().status,
-        "Trust is not changed while quitting. Saving 1 change to the review before quitting…"
-    );
+    assert_eq!(host.model().status, "Trust not changed: quitting");
     assert_eq!(host.model().trust, Trust::Granted);
 
     // Once everything is saved, the engine stops, and only then does the app quit.
@@ -9153,7 +9094,7 @@ fn quitting_waits_for_trust_and_the_engine() {
         host.complete(saved);
     }
     assert_eq!(host.quits, 0);
-    assert_eq!(host.model().status, "Closing the review before quitting…");
+    assert_eq!(host.model().status, "Closing…");
     assert!(parts.upgrade().is_some());
     host.settle();
     assert_eq!(host.quits, 1);
@@ -9169,10 +9110,7 @@ fn quitting_waits_for_trust_and_the_engine() {
     trust(&mut host);
     host.dispatch(Action::ToggleTrust);
     host.dispatch(Action::Quit);
-    assert_eq!(
-        host.model().status,
-        "Saving 1 change to the review before quitting…"
-    );
+    assert_eq!(host.model().status, "Saving 1 change…");
     host.settle();
     assert_eq!(host.quits, 1);
     assert!(!checkout_review(&host).trusted().unwrap());
@@ -9255,7 +9193,7 @@ fn the_disk_check_says_what_runs_after_another_key() {
     host.present_current();
     host.dispatch(Action::CursorDown);
     host.pass_loading();
-    assert_eq!(status_line(&host), "Checking the code on disk…");
+    assert_eq!(status_line(&host), "Checking the disk…");
 }
 
 /// A capture that waits behind an overlay leaves the model idle. Replacing the picker with
@@ -9412,11 +9350,8 @@ fn a_folder_the_cursor_lands_on_takes_review_keys_once_shown() {
     assert_eq!(host.model().tree_node().unwrap().path, "y");
     host.review_frame();
     host.dispatch(Action::ToggleApprove);
-    assert!(
-        host.model().status.starts_with("Approved y"),
-        "{}",
-        host.model().status
-    );
+    assert!(!host.model().pending.is_empty(), "y is approved");
+    assert_eq!(host.model().status, "");
 }
 
 /// A capture of the snapshot on screen with marks another window saved since shows them, and
@@ -9495,40 +9430,30 @@ fn hunk_keys_stay_in_the_file_by_default() {
     host.dispatch(Action::NextHunk);
     assert_eq!(host.model().selected.as_deref(), Some(engine));
     assert_eq!(host.model().hunk().unwrap(), last);
-    assert_eq!(host.model().status, "This is the file's last hunk.");
+    assert_eq!(host.model().status, "");
     host.present_current();
     host.dispatch(Action::FirstHunk);
     host.present_current();
     host.dispatch(Action::PreviousHunk);
     assert_eq!(host.model().hunk().unwrap(), 0);
-    assert_eq!(host.model().status, "This is the file's first hunk.");
-    // The engine's only open hunk is its last; past it `]` stays and names the next file, and
-    // once it is approved, says the file is done.
+    assert_eq!(host.model().status, "");
+    // The engine's only open hunk is its last; past it `]` stays, whether it is open or
+    // approved, and says nothing the window does not show.
     host.present_current();
     host.dispatch(Action::NextOpenHunk);
     assert_eq!(host.model().hunk().unwrap(), 2);
-    let next = host.model().next_open_file().unwrap();
     host.present_current();
     host.dispatch(Action::NextOpenHunk);
     assert_eq!(host.model().selected.as_deref(), Some(engine));
     assert_eq!(host.model().hunk().unwrap(), 2);
-    assert_eq!(
-        host.model().status,
-        format!("This is the file's last hunk to review; {next} is next.")
-    );
+    assert_eq!(host.model().status, "");
     host.review_frame();
     host.dispatch(Action::ToggleApprove);
-    assert_eq!(
-        host.model().status,
-        format!("This file is done; {next} is next to review.")
-    );
+    assert_eq!(host.model().status, "");
     host.present_current();
     host.dispatch(Action::NextOpenHunk);
     assert_eq!(host.model().selected.as_deref(), Some(engine));
-    assert_eq!(
-        host.model().status,
-        format!("This file is done; {next} is next to review.")
-    );
+    assert_eq!(host.model().status, "");
 }
 
 /// With `[diff] cross_files`, `n` past a file's last hunk goes on to the next file in the tree
@@ -10894,11 +10819,7 @@ fn a_clean_checkout_opens_empty_and_shows_an_edit() {
         "{}",
         bar(model)
     );
-    assert!(
-        model.status.starts_with("Following main → origin/main"),
-        "{}",
-        model.status
-    );
+    assert_eq!(model.status, "");
 
     std::fs::write(repo.join("a.rs"), two_hunks("one", "2")).unwrap();
     host.update(Model::changed);
@@ -10927,13 +10848,13 @@ fn a_new_branch_is_announced_and_moves_nothing() {
     assert_eq!(file_paths(&model.tree), ["a.rs"]);
     assert_eq!(header(model), "feat → origin/main");
     assert_eq!(model.title(), "repo · feat");
-    assert_eq!(model.status, "Now on feat.");
+    assert_eq!(model.status, "");
 
     git_in(&repo, &["branch", "-m", "feat/renamed"]);
     host.update(Model::changed);
     host.settle();
     assert_eq!(header(host.model()), "feat/renamed → origin/main");
-    assert_eq!(host.model().status, "Now on feat/renamed.");
+    assert_eq!(host.model().status, "");
     host.update(|model| model.show_file("a.rs"));
     host.dispatch(Action::FocusDiff);
     host.review_frame();
@@ -11058,7 +10979,7 @@ fn opening_a_checkout_during_a_rebase_recovers_without_reopening() {
     let mut host = Host::opening(loaded, settings());
     host.settle();
     assert!(host.model().view().is_none());
-    assert_eq!(host.model().status, "Waiting for Git (rebase in progress)…");
+    assert_eq!(host.model().status, "Waiting for git: rebase in progress…");
     assert!(host.review.history().unwrap().current().is_none());
     let retry = host
         .clocks
@@ -11097,7 +11018,7 @@ fn a_replaced_checkout_stops_and_says_so() {
     host.settle();
     let model = host.model();
     assert_eq!(model.replaced(), Some(Replaced::Clone));
-    assert!(model.status.starts_with("This checkout was replaced"));
+    assert!(model.status.starts_with("The checkout was replaced"));
     assert_eq!(
         card(model).map(|(title, _)| title).as_deref(),
         Some("This checkout was replaced")
@@ -11167,7 +11088,7 @@ fn approving_what_is_committed_keeps_every_mark() {
     assert_eq!(host.model().running_work(), [Progress::ApprovingCommitted]);
     host.settle();
     let model = host.model();
-    assert_eq!(model.status, "Approved 1 unit the commits hold.");
+    assert_eq!(model.status, "1 unit approved");
     assert_eq!(
         verdict_adding(model, "committed top"),
         Some(review_core::Verdict::Accepted)
@@ -11180,10 +11101,7 @@ fn approving_what_is_committed_keeps_every_mark() {
 
     host.dispatch(Action::ApproveCommitted);
     host.settle();
-    assert_eq!(
-        host.model().status,
-        "Nothing to approve: no unit still to review comes whole from the commits."
-    );
+    assert_eq!(host.model().status, "Nothing committed left to approve");
 }
 
 /// `gA` approves the capture the last frame showed, even with a newer one waiting for the
@@ -11211,7 +11129,7 @@ fn approving_what_is_committed_marks_the_capture_on_screen() {
     host.dispatch(Action::ApproveCommitted);
     host.settle();
     let model = host.model();
-    assert_eq!(model.status, "Approved 1 unit the commits hold.");
+    assert_eq!(model.status, "1 unit approved");
     assert!(model.shown > shown, "the newer capture shows");
     let snapshot = model.snapshot.as_ref().unwrap();
     let recorded = snapshot.history.view(RevisionNumber::FIRST).unwrap();
@@ -11252,7 +11170,7 @@ fn approving_what_is_committed_takes_a_fresh_press() {
     let model = host.model();
     assert_eq!(model.saves_waiting(), 0, "{}", model.status);
     assert!(
-        model.status.starts_with("Not marked: the key is held down"),
+        model.status.starts_with("Not marked: key held down"),
         "{}",
         model.status
     );
@@ -11262,7 +11180,7 @@ fn approving_what_is_committed_takes_a_fresh_press() {
     host.key(Action::ApproveCommitted, true);
     assert_eq!(host.model().saves_waiting(), 1, "the repeat queues nothing");
     host.settle();
-    assert_eq!(host.model().status, "Approved 1 unit the commits hold.");
+    assert_eq!(host.model().status, "1 unit approved");
 }
 
 /// `gA` queues nothing where nothing tells what is committed: in a review of a range or of
@@ -11275,7 +11193,7 @@ fn approving_what_is_committed_needs_a_capture_of_the_checkout() {
         let model = host.model();
         assert_eq!(model.saves_waiting(), 0, "{}", model.status);
         assert!(
-            model.status.starts_with("Nothing approved: ") && model.status.contains(why),
+            model.status.starts_with("Not marked: ") && model.status.contains(why),
             "{}",
             model.status
         );
@@ -11283,17 +11201,17 @@ fn approving_what_is_committed_needs_a_capture_of_the_checkout() {
     let dir = tempfile::tempdir().unwrap();
     refused(
         Host::open(demo(&dir.path().join("demo"))),
-        "only the review of the checkout",
+        "only a checkout's review",
     );
     let (worktree, _repo) = live_host(&dir.path().join("worktree"));
-    refused(worktree, "only the review of the checkout");
+    refused(worktree, "only a checkout's review");
     let busy_dir = dir.path().join("busy");
     std::fs::create_dir_all(&busy_dir).unwrap();
     let (mut busy, repo) = recorded_checkout(&busy_dir, false);
     std::fs::write(repo.join(".git/MERGE_HEAD"), "").unwrap();
     show_opened(&mut busy);
     busy.settle();
-    refused(busy, "the last recorded revision shows");
+    refused(busy, "still being read");
 }
 
 /// The event log of the review of the checkout in `dir`, as [`open_checkout`] opens it.
@@ -11333,11 +11251,7 @@ fn a_replaced_log_stops_the_review_and_says_so() {
     host.settle();
     let model = host.model();
     assert_eq!(model.replaced(), Some(Replaced::Log));
-    assert!(
-        model
-            .status
-            .starts_with("This review's event log was replaced")
-    );
+    assert!(model.status.starts_with("The review log was replaced"));
     assert!(bar(model).contains("log replaced"));
     host.update(Model::changed);
     assert!(host.jobs.is_empty(), "nothing is captured any more");
@@ -11347,7 +11261,7 @@ fn a_replaced_log_stops_the_review_and_says_so() {
     assert!(
         host.model()
             .status
-            .starts_with("Not marked: this review's event log was replaced")
+            .starts_with("Not marked: the review log was replaced")
     );
     assert_eq!(std::fs::read_to_string(&log).unwrap(), format!("{first}\n"));
 }
@@ -11369,11 +11283,7 @@ fn a_mark_on_a_replaced_log_writes_nothing_and_stops_the_review() {
     host.settle();
     let model = host.model();
     assert_eq!(model.replaced(), Some(Replaced::Log));
-    assert!(
-        model
-            .status
-            .starts_with("This review's event log was replaced")
-    );
+    assert!(model.status.starts_with("The review log was replaced"));
     assert!(model.pending.is_empty() && model.saves.is_empty());
     assert!(
         matches!(
@@ -11404,7 +11314,7 @@ fn a_mark_a_replaced_log_refused_stops_the_quit_that_waited_for_it() {
     let model = host.model();
     assert_eq!(host.quits, 0, "the app does not close over the lost mark");
     assert_eq!(model.quitting, Quitting::Stopped);
-    assert!(model.status.contains("Marks not saved yet are lost."));
+    assert!(model.status.contains("Unsaved marks are lost"));
     assert!(
         host.logged
             .iter()
@@ -11462,20 +11372,15 @@ fn the_pull_request_follows_the_branch() {
         association.clone(),
         Some(pull_request(open)),
     )));
-    assert_eq!(host.model().status, status, "said as its capture shows");
+    assert_eq!(host.model().status, status);
     assert!(
         host.model().live.as_ref().unwrap().updating(),
         "a capture with the pull request follows"
     );
     host.settle();
     let model = host.model();
-    assert!(
-        model
-            .status
-            .starts_with("feat has pull request #12 (open). "),
-        "{}",
-        model.status
-    );
+    // The header names the pull request, but not that its base is out of reach.
+    assert_eq!(model.status, "PR base owner/repo:main not fetched");
     assert!(!model.live.as_ref().unwrap().updating());
     assert_eq!(header(model), "#12 feat → origin/main");
     assert_eq!(model.title(), "repo · feat #12");
@@ -11495,7 +11400,6 @@ fn the_pull_request_follows_the_branch() {
         Some(pull_request(review_core::github::PullRequestState::Merged)),
     )));
     host.settle();
-    assert_eq!(host.model().status, "#12 merged.");
     assert_eq!(header(host.model()), "#12 merged · feat → origin/main");
 }
 
@@ -11799,11 +11703,7 @@ fn trust_in_the_checkout_is_asked_for_and_lasts() {
     );
     host.settle();
     assert_eq!(host.model().trust, Trust::Denied);
-    assert!(
-        host.model()
-            .status
-            .starts_with("Trust in this checkout revoked")
-    );
+    assert!(host.model().status.starts_with("Trust revoked"));
 }
 
 /// A decision on trust changes each display once: until it lasts, the bar and the overview keep
@@ -11855,7 +11755,7 @@ fn a_decision_on_trust_changes_each_display_once() {
     assert_eq!(host.model().trust, Trust::Denied);
     assert!(bar(host.model()).ends_with(" · untrusted"));
     assert!(overview_trust(&host).starts_with("Untrusted"));
-    assert!(status_line(&host).starts_with("Trust in this checkout revoked"));
+    assert!(status_line(&host).starts_with("Trust revoked"));
 }
 
 /// The status line's progress never covers a failure that came since its work started, nor the
@@ -11874,7 +11774,7 @@ fn the_status_line_progress_yields_to_failures_and_quitting() {
     // A failure while the progress shows.
     host.dispatch(Action::Refresh);
     host.pass_loading();
-    assert_eq!(status_line(&host), "Fetching the latest changes…");
+    assert_eq!(status_line(&host), "Fetching…");
     host.update(|model| model.fail("The fetch failed."));
     assert_eq!(status_line(&host), "The fetch failed.");
     host.settle();
@@ -11884,7 +11784,7 @@ fn the_status_line_progress_yields_to_failures_and_quitting() {
     host.dispatch(Action::Refresh);
     assert_eq!(status_line(&host), "An earlier failure.");
     host.pass_loading();
-    assert_eq!(status_line(&host), "Fetching the latest changes…");
+    assert_eq!(status_line(&host), "Fetching…");
     host.settle();
 
     // A failure while the work runs but before its progress shows: it stays once the delay
@@ -11900,15 +11800,15 @@ fn the_status_line_progress_yields_to_failures_and_quitting() {
     host.update(|model| model.fail("A failure replaced."));
     host.update(|model| model.set_status("Something else."));
     host.pass_loading();
-    assert_eq!(status_line(&host), "Fetching the latest changes…");
+    assert_eq!(status_line(&host), "Fetching…");
     host.settle();
 
     // The quitting while the progress shows.
     host.dispatch(Action::Refresh);
     host.pass_loading();
-    assert_eq!(status_line(&host), "Fetching the latest changes…");
+    assert_eq!(status_line(&host), "Fetching…");
     host.update(|model| model.quit(QuitKind::Interactive));
-    assert_ne!(status_line(&host), "Fetching the latest changes…");
+    assert_ne!(status_line(&host), "Fetching…");
 }
 
 /// Loading states share one outstanding wake: a fetch queues one timer for its delay, a search
@@ -12045,11 +11945,7 @@ fn a_quickly_failed_check_of_the_review_state_never_says_it_checks() {
     show_opened(&mut host);
     fail_verification(&mut host);
     host.draw();
-    assert!(
-        host.model()
-            .status
-            .starts_with("Could not check the review state")
-    );
+    assert!(host.model().status.starts_with("Not checked: "));
     assert_eq!(files_counts(host.model()), "not checked");
 
     host.pass_loading();
@@ -12072,14 +11968,14 @@ fn a_failure_ends_the_check_it_said_it_ran() {
     show_opened(&mut host);
     host.pass_loading();
     assert_eq!(files_counts(host.model()), "checking…");
-    assert_eq!(status_line(&host), "Checking the review state…");
+    assert_eq!(status_line(&host), "Checking…");
 
     fail_verification(&mut host);
     assert!(host.model().publishes(), "the failure asks for a frame");
     assert_ne!(files_counts(host.model()), "checking…");
     assert!(!bar(host.model()).contains("Checking"));
     host.draw();
-    assert!(status_line(&host).starts_with("Could not check the review state"));
+    assert!(status_line(&host).starts_with("Not checked: "));
     assert_eq!(files_counts(host.model()), "not checked");
 }
 
@@ -12096,11 +11992,7 @@ fn a_lookup_on_a_view_the_disk_moved_past_is_refused() {
     host.present_current();
     host.dispatch(Action::GoToDefinition);
     host.settle();
-    assert_eq!(
-        host.model().status,
-        "Go to definition needs the code on disk, which no longer matches what shows; press r, \
-         then g d again."
-    );
+    assert_eq!(host.model().status, "The code on disk changed (r)");
     assert_eq!(host.model().parts().servers.len(), 0);
 }
 
@@ -12131,7 +12023,7 @@ fn an_older_revision_stops_the_servers_and_refuses_lookups() {
     host.dispatch(Action::Refresh);
     host.settle();
     // The notice names the newer revision and its key, so the status does not.
-    assert_eq!(host.model().status, "Recorded a new revision.");
+    assert_eq!(host.model().status, "");
     assert_eq!(host.model().parts().servers.len(), 0);
     assert!(stopped(process), "the server runs for an older revision");
     assert_eq!(host.model().trust, Trust::Granted);
@@ -12139,23 +12031,14 @@ fn an_older_revision_stops_the_servers_and_refuses_lookups() {
     buffer_on_a_name(&mut host);
     host.present_current();
     host.dispatch(Action::GoToDefinition);
-    assert_eq!(
-        host.model().status,
-        "Go to definition needs the code on disk, which the newer revision holds."
-    );
+    assert_eq!(host.model().status, "Needs the newer revision (R)");
     assert!(host.model().looking_up.is_none(), "a lookup runs");
 
-    // The bottom bar names the revision that shows now, so the status only says it switched.
+    // The bottom bar names the revision that shows now, so the status says nothing.
     host.present_current();
     host.dispatch(Action::Refresh);
     host.settle();
-    assert!(
-        host.model()
-            .status
-            .starts_with("Switched to the newer revision."),
-        "{}",
-        host.model().status
-    );
+    assert_eq!(host.model().status, "");
     buffer_on_a_name(&mut host);
     host.present_current();
     host.dispatch(Action::GoToDefinition);
@@ -12191,9 +12074,7 @@ fn a_replaced_clone_stops_the_servers() {
     host.present_current();
     host.dispatch(Action::GoToDefinition);
     assert!(
-        host.model().status.starts_with(
-            "Go to definition needs the code on disk. This checkout was replaced by another clone"
-        ),
+        host.model().status.starts_with("The checkout was replaced"),
         "{}",
         host.model().status
     );
@@ -12233,10 +12114,8 @@ fn a_mark_on_a_replaced_clone_stops_the_servers_and_the_review() {
         "the lost mark no longer shows as reviewed"
     );
     assert!(
-        model
-            .status
-            .starts_with("This checkout was replaced by another clone")
-            && model.status.contains("Marks not saved yet are lost."),
+        model.status.starts_with("The checkout was replaced")
+            && model.status.contains("Unsaved marks are lost"),
         "{}",
         model.status
     );
@@ -12430,7 +12309,7 @@ fn an_answer_is_dropped_once_the_disk_moves() {
     host.present_current();
     host.dispatch(Action::GoToDefinition);
     host.settle();
-    assert_eq!(host.model().status, "a.rs:3");
+    assert_eq!(host.model().buffer.as_ref().unwrap().cursor.row, 2);
     std::fs::remove_file(markers.join("go")).unwrap();
     std::fs::remove_file(markers.join("asked")).unwrap();
     host.update(|model| model.set_buffer_cursor(asked_at.row, asked_at.col));
@@ -12453,7 +12332,7 @@ fn an_answer_is_dropped_once_the_disk_moves() {
     );
     host.complete(answered);
     assert!(
-        host.model().status.contains("no longer matches what shows"),
+        host.model().status.contains("code on disk changed"),
         "{}",
         host.model().status
     );
@@ -12499,7 +12378,7 @@ fn a_definition_in_a_file_unlike_the_snapshot_is_refused() {
     let model = host.model();
     assert_eq!(
         model.status,
-        "Go to definition: util.rs on disk is not what shows"
+        "No definition: util.rs on disk is not what shows"
     );
     assert_eq!(model.buffer.as_ref().unwrap().title(), "a.rs");
 }
@@ -12525,8 +12404,8 @@ fn a_definition_outside_the_checkout_opens_from_disk() {
     host.settle();
     let model = host.model();
     let path = outside.display().to_string();
-    assert_eq!(model.status, format!("{path}:1"));
     assert_eq!(model.buffer.as_ref().unwrap().title(), path);
+    assert_eq!(model.buffer.as_ref().unwrap().cursor.row, 0);
 }
 
 /// An untrusted lookup asks for trust only once the disk is found to hold what shows: on a
@@ -12545,7 +12424,7 @@ fn an_untrusted_lookup_asks_for_trust_only_for_code_on_disk() {
     assert_eq!(model.overlay, None);
     assert_eq!(model.trust, Trust::Denied);
     assert!(
-        model.status.contains("no longer matches what shows"),
+        model.status.contains("code on disk changed"),
         "{}",
         model.status
     );
@@ -12605,7 +12484,7 @@ fn an_untrusted_lookup_on_a_file_unlike_on_disk_asks_for_no_trust() {
     assert_eq!(model.overlay, None, "the trust question opened");
     assert_eq!(
         model.status,
-        "Go to definition: util.rs on disk is not what shows"
+        "No definition: util.rs on disk is not what shows"
     );
 }
 
@@ -12748,9 +12627,7 @@ fn a_revocation_elsewhere_stops_the_servers_whatever_shows() {
     assert!(stopped(process), "the server still runs");
     assert_eq!(host.model().trust, Trust::Denied);
     assert!(
-        host.model()
-            .status
-            .starts_with("Trust in this checkout no longer applies"),
+        host.model().status.starts_with("Trust no longer applies"),
         "{}",
         host.model().status
     );
@@ -14057,11 +13934,8 @@ fn a_folder_match_carries_only_on_the_same_blob() {
             assert_eq!(host.model().hunk(), None);
             for action in [Action::ToggleApprove, Action::ToggleBuffer] {
                 host.dispatch(action);
-                assert!(
-                    host.model()
-                        .status
-                        .contains("No hunk is selected in src/b.rs")
-                );
+                let status = host.model().status.to_lowercase();
+                assert!(status.contains("no hunk selected"), "{status}");
                 assert!(host.model().pending.is_empty());
             }
         }
@@ -14194,11 +14068,8 @@ fn a_folder_match_supersedes_a_waiting_unfold() {
     folder_match_frame(&mut host);
     host.review_frame();
     host.dispatch(Action::ToggleApprove);
-    assert!(
-        host.model().status.starts_with("Unfolded"),
-        "{}",
-        host.model().status
-    );
+    assert!(host.model().pending.is_empty(), "unfolded, not approved");
+    assert_eq!(host.model().status, "Not marked yet: press again");
     assert!(host.model().selected_layout.has_active());
     host.present_current();
     host.dispatch(Action::NextFile);
@@ -14490,13 +14361,13 @@ fn tab_on_a_folder_focuses_its_diff() {
         host.dispatch(Action::NextHunk);
         let model = host.model();
         assert_eq!(model.hunk().unwrap(), 3);
-        assert_eq!(model.status, "This is the folder's last hunk.");
+        assert_eq!(model.status, "");
         assert_eq!(model.folder(), Some("src"));
         host.dispatch(Action::FirstHunk);
         host.dispatch(Action::PreviousHunk);
         let model = host.model();
         assert_eq!(model.hunk().unwrap(), 0);
-        assert_eq!(model.status, "This is the folder's first hunk.");
+        assert_eq!(model.status, "");
         assert_eq!(model.folder(), Some("src"));
     }
 
@@ -14667,7 +14538,7 @@ fn a_folders_diff_follows_the_filter() {
     assert_eq!(sections(host.model()), all);
 
     // A review key acts on exactly the files the folder's diff shows.
-    let (mut target, _) = host.model().review_target().unwrap();
+    let mut target = host.model().review_target().unwrap();
     let view = host.model().view().unwrap();
     let mut shown: Vec<_> = all
         .iter()
@@ -14830,20 +14701,14 @@ fn the_tree_shows_only_the_files_that_need_review() {
     host.present_current();
     host.dispatch(Action::Activate);
     let model = host.model();
-    assert_eq!(
-        model.status,
-        "Folders stay open while a filter narrows the tree."
-    );
+    assert_eq!(model.status, "Folders stay open while filtering");
     assert!(model.tree_collapsed.contains("src"));
     // So does a double click on the folder, which still copies its name.
     let src_row = model.tree_cursor;
     host.update(|model| model.show_text(Pane::Tree, from_top(drawn_tree(model))));
     click_times(&mut host, &around_press(Pane::Tree, src_row, 2), 2);
     assert_eq!(host.copied.last().map(String::as_str), Some("src"));
-    assert_eq!(
-        host.model().status,
-        "Folders stay open while a filter narrows the tree."
-    );
+    assert_eq!(host.model().status, "Folders stay open while filtering");
 
     host.dispatch(Action::ToggleNeedsReview);
     let model = host.model();
@@ -15033,7 +14898,7 @@ fn a_folder_clicked_shows_and_marks_only_the_files_that_need_review() {
     host.dispatch(Action::ToggleApprove);
     let model = host.model();
     assert_eq!(model.pending.len(), 0, "nothing is marked");
-    assert!(model.status.starts_with("The tree hides approved files"));
+    assert_eq!(model.status, "Not marked: approved files are hidden (O)");
 }
 
 /// Filters that leave no file show no diff and say why, and rows that show again come with the
@@ -15188,7 +15053,7 @@ fn a_folder_done_under_o_stays_until_the_cursor_leaves() {
     assert_eq!(model.tree_node().unwrap().path, "src");
     assert_eq!(model.folder(), Some("src"));
     assert_eq!(shown_files(model), ["src/a.rs", "src/b.rs", "z.rs"]);
-    assert_eq!(model.status, "This folder is done; z.rs is next to review.");
+    assert_eq!(model.status, "");
 
     // Down to a.rs, which stays while the cursor is on it, and on to z.rs.
     host.present_current();
@@ -15205,7 +15070,7 @@ fn a_folder_done_under_o_stays_until_the_cursor_leaves() {
     assert_eq!((model.folder(), model.shown_file()), (None, Some("z.rs")));
     host.present_current();
     host.dispatch(Action::SwitchPane);
-    let (units, _) = host.model().review_target().unwrap();
+    let units = host.model().review_target().unwrap();
     let view = host.model().view().unwrap();
     assert!(
         units
@@ -15378,10 +15243,7 @@ fn a_folded_file_still_needs_review_in_a_folders_diff() {
         host.review_frame();
         host.dispatch(Action::ToggleApprove);
     }
-    assert_eq!(
-        host.model().status,
-        "src/z.rs still needs review; its hunks are folded."
-    );
+    assert_eq!(host.model().status, "Folded hunks left to review");
 }
 
 /// Enter and `=` on a hunk of a file whose text is still being read open the file at that hunk
@@ -16431,11 +16293,6 @@ fn each_change_since_review_is_approved_on_its_own() {
         "the change left is selected"
     );
     assert_eq!(hunk_badges(host.model(), 0), [rows::Badge::Changed]);
-    assert!(
-        host.model().status.contains("1 change of this unit left"),
-        "{}",
-        host.model().status
-    );
     // The approved line is context now, outside every hunk, and in no file of its own; the
     // file view shows it.
     host.dispatch(Action::ToggleView);
@@ -16578,7 +16435,7 @@ fn an_approval_of_a_change_approved_meanwhile_is_refused() {
     assert!(
         host.model()
             .status
-            .starts_with("Nothing approved at a.rs:12:"),
+            .starts_with("Not marked: a.rs:12 changed"),
         "{}",
         host.model().status
     );
@@ -16614,11 +16471,6 @@ fn changes_pressed_while_another_saves_are_all_approved() {
     host.dispatch(Action::PreviousHunk);
     host.review_frame();
     host.dispatch(Action::ToggleApprove);
-    assert!(
-        host.model().status.starts_with("Already approved"),
-        "{}",
-        host.model().status
-    );
     assert_eq!(
         host.model().running_work(),
         [],
@@ -16773,7 +16625,8 @@ fn space_on_a_folded_unit_shows_its_changes() {
     assert_eq!(run_lines(host.model()), [11, 41]);
     let model = host.model();
     assert_eq!(model.rows.hunks[model.hunk().unwrap()].at(), Some(11));
-    assert!(model.status.starts_with("Unfolded"), "{}", model.status);
+    assert!(model.pending.is_empty(), "unfolded, not approved");
+    assert_eq!(model.status, "Not marked yet: press again");
 }
 
 /// A change only reformatted since it was accepted counts as reviewed where formatting-only
@@ -17163,7 +17016,6 @@ fn repeats_after_a_reveal_approve_nothing() {
     host.dispatch(Action::ToggleFold);
     host.review_frame();
     host.key(Action::ToggleApprove, false);
-    assert!(host.model().status.starts_with("Unfolded"));
     host.key(Action::ToggleApprove, true);
     assert!(
         host.model().saves.is_empty() && !host.model().saving,
@@ -17271,11 +17123,7 @@ fn space_on_a_removal_in_the_buffer_shows_it_in_the_diff() {
     let model = host.model();
     assert_eq!(model.mode, Mode::Diff);
     assert_eq!(model.rows.hunks[model.hunk().unwrap()].at(), Some(41));
-    assert!(
-        model.status.starts_with("This change only removes"),
-        "{}",
-        model.status
-    );
+    assert_eq!(model.status, "Not marked yet: press again");
 }
 
 /// The buffer's gutter marks only the open changes of a unit that shows them apart, the lines
@@ -17490,10 +17338,7 @@ fn images_say_what_they_cannot_compare() {
     );
     host.present_current();
     host.dispatch(Action::ToggleChangedPixels);
-    assert_eq!(
-        host.model().status,
-        "The versions differ in size, so no pixels are compared."
-    );
+    assert_eq!(host.model().status, "Different sizes: pixels not compared");
     assert!(!host.model().changed_pixels_shown());
 
     let same = comparison_of(&mut host, "same.png").unwrap();
@@ -17660,10 +17505,7 @@ fn an_animation_says_what_was_compared() {
         "the first frames show no pixel differences"
     );
     host.dispatch(Action::ToggleChangedPixels);
-    assert_eq!(
-        host.model().status,
-        "The compared images show no pixel differences."
-    );
+    assert_eq!(host.model().status, "No pixels changed");
 }
 
 /// A front end that shows no images, as a terminal without an image protocol, has nothing
@@ -17700,10 +17542,7 @@ fn nothing_is_decoded_where_no_image_shows() {
     host.settle();
     assert!(host.model().comparison().is_none());
     host.dispatch(Action::ToggleChangedPixels);
-    assert_eq!(
-        host.model().status,
-        "This terminal shows no images, so a changed image shows as a binary file."
-    );
+    assert_eq!(host.model().status, "This terminal shows no images");
 
     host.update(|model| model.show_images(true));
     assert_eq!(comparing(&mut host), 1);
@@ -17879,7 +17718,7 @@ fn a_changed_pdf_shows_its_pages() {
     assert!(host.model().comparison().is_none());
     host.dispatch(Action::NextPage);
     host.dispatch(Action::NextPage);
-    assert_eq!(host.model().status, "This is the last page.");
+    assert_eq!(host.model().status, "");
 
     // In the diff, the PDF's one unit is the whole PDF, whatever page shows.
     host.dispatch(Action::FocusDiff);
@@ -18423,7 +18262,7 @@ fn the_page_viewer_opens_at_the_text_s_page_pair() {
     host.dispatch(Action::NextPage);
     host.present_current();
     host.dispatch(Action::NextPage);
-    assert_eq!(host.model().status, "This is the last page.");
+    assert_eq!(host.model().status, "");
     // `{` goes to the top of the pair scrolled into, then to the one before.
     host.present_current();
     host.dispatch(Action::PreviousPage);
@@ -18539,10 +18378,7 @@ fn the_page_viewer_renders_only_what_shows() {
 
     // The changed page's pixels mark its pair once it renders, and `o` tints them.
     host.dispatch(Action::ToggleChangedPixels);
-    assert_eq!(
-        host.model().status,
-        "No page pair in view has changed pixels to tint."
-    );
+    assert_eq!(host.model().status, "No changed pixels here");
     host.update(|model| model.scroll_pages(730.0 * 3.0, 0.0));
     host.settle();
     let rows = viewer_rows(&host);
@@ -20526,7 +20362,8 @@ fn a_lookup_says_nothing_of_a_branch_the_checkout_left() {
     git_in(&repo, &["checkout", "--quiet", "-b", "other"]);
     host.update(Model::changed);
     host.settle();
-    assert_eq!(host.model().status, "Now on other.");
+    assert_eq!(host.model().status, "");
+    assert_eq!(header(host.model()), "other → origin/main");
 }
 
 /// A lookup that lands after the review ended in the window, as when its log was replaced,
@@ -20880,13 +20717,7 @@ fn the_data_view_marks_the_units_it_shows_whole() {
         "{}",
         model.status
     );
-    assert_eq!(
-        status_text(model),
-        format!(
-            "Approved what the data view shows ({}).",
-            super::plural(units.len(), "unit")
-        )
-    );
+    assert_eq!(status_text(model), "");
     host.review_frame();
     host.dispatch(Action::ResetReview);
     assert_eq!(marked(host.model(), MarkVerdict::Unseen), units.len());
@@ -20948,13 +20779,7 @@ fn the_data_view_marks_the_units_it_shows_whole() {
         Some(&MarkVerdict::Unseen),
         "it stays open"
     );
-    assert_eq!(
-        status_text(model),
-        format!(
-            "Approved what the data view shows ({}); 1 hunk shows only in the text view.",
-            super::plural(units.len() - 1, "unit")
-        )
-    );
+    assert_eq!(status_text(model), "1 hunk left in the text view");
 }
 
 /// Enter shows the text at the hunk of the selected entry, revealed, so a held review key
@@ -20993,10 +20818,7 @@ fn enter_jumps_to_the_hunk_of_the_entry() {
         cells_in(model, rows).any(|cell| cell.own_code().contains(r#""order": {"b": 2"#)),
         "the hunk shows the reordered keys"
     );
-    assert_eq!(
-        status_text(model),
-        "Showing the text of /order · d shows the data again"
-    );
+    assert_eq!(status_text(model), "");
     assert!(
         host.model()
             .press
@@ -21142,10 +20964,7 @@ fn enter_on_a_package_shows_its_hunk() {
             "{view:?}: {:?}",
             selected_code(model)
         );
-        assert_eq!(
-            status_text(model),
-            "Showing the text of tallow · d shows the packages again"
-        );
+        assert_eq!(status_text(model), "");
         assert!(marks_nothing(model, "Cargo.lock"));
 
         act(&mut host, Action::ToggleData);
@@ -21198,10 +21017,7 @@ fn enter_on_a_package_shows_its_line_in_a_tall_hunk() {
             host.dispatch(Action::LastHunk);
             act(&mut host, Action::Activate);
             let model = host.model();
-            assert_eq!(
-                status_text(model),
-                "Showing the text of zeal19 · d shows the packages again"
-            );
+            assert_eq!(status_text(model), "");
             let hunk = model.hunk_rows[model.hunk().unwrap()].clone();
             let (row, half) = model.rows.row_of_line(side, header).unwrap();
             let screen = model.rows.screen_row_of(row, half, 0);
@@ -21238,10 +21054,7 @@ fn enter_on_the_hunks_outside_the_packages_shows_them() {
         "{:?}",
         selected_code(model)
     );
-    assert_eq!(
-        status_text(model),
-        "Showing the text of the hunks outside the packages · d shows the packages again"
-    );
+    assert_eq!(status_text(model), "");
     assert!(marks_nothing(model, "Cargo.lock"));
 }
 
@@ -21261,10 +21074,7 @@ fn a_review_key_on_a_package_shows_its_text() {
             "{view:?}: {:?}",
             selected_code(model)
         );
-        assert_eq!(
-            status_text(model),
-            "Not marked: packages mark nothing; their text shows, where the keys mark."
-        );
+        assert_eq!(status_text(model), "Not marked: review the text");
 
         // Its hunk now marks as any other.
         host.present_current();
@@ -21698,14 +21508,8 @@ fn only_json_files_have_a_data_view() {
     let dir = tempfile::tempdir().unwrap();
     let mut host = Host::open(data_review(dir.path()));
     for (path, why) in [
-        (
-            "notes.txt",
-            "Only a JSON, TOML or YAML file has a data view.",
-        ),
-        (
-            "added.json",
-            "Only a JSON, TOML or YAML file changed on both sides has a data view.",
-        ),
+        ("notes.txt", "No data view for this file"),
+        ("added.json", "No data view for this file"),
     ] {
         host.update(|model| model.show_file(path));
         host.present_current();
@@ -21917,10 +21721,7 @@ fn the_toml_data_view_approves_only_what_it_shows() {
         .added
         .clone();
     assert!(added.contains("until 0.26"), "{added}");
-    assert_eq!(
-        status_text(model),
-        "Approved what the data view shows (2 units); 1 hunk shows only in the text view."
-    );
+    assert_eq!(status_text(model), "1 hunk left in the text view");
 }
 
 /// Enter in a TOML data view shows the text at the hunk of the selected entry's declaration.
@@ -21950,10 +21751,7 @@ fn enter_jumps_to_the_toml_declaration() {
         code.iter().any(|line| line.contains(r#"thiserror = "2""#)),
         "{code:?}"
     );
-    assert_eq!(
-        status_text(model),
-        "Showing the text of /dependencies/thiserror · d shows the data again"
-    );
+    assert_eq!(status_text(model), "");
 }
 
 /// A deployment: a commented replica count and a container with its arguments.
@@ -22065,10 +21863,7 @@ fn the_yaml_data_view_approves_only_what_it_shows() {
         !accepted.contains(&commented[0]),
         "the commented hunk stays open"
     );
-    assert_eq!(
-        status_text(model),
-        "Approved what the data view shows (2 units); 1 hunk shows only in the text view."
-    );
+    assert_eq!(status_text(model), "1 hunk left in the text view");
 }
 
 /// Enter in a YAML data view shows the text at the hunk of the selected entry's member.
@@ -22091,10 +21886,7 @@ fn enter_jumps_to_the_yaml_declaration() {
         code.iter().any(|line| line.contains("image: nginx:1.28")),
         "{code:?}"
     );
-    assert_eq!(
-        status_text(model),
-        "Showing the text of /0/spec/template/spec/containers/0/image · d shows the data again"
-    );
+    assert_eq!(status_text(model), "");
 }
 
 /// A template named as YAML, such as a Helm chart's, has no data view: its text is YAML only
@@ -22108,10 +21900,7 @@ fn a_yaml_template_has_no_data_view() {
     host.update(|model| model.show_file(path));
     host.dispatch(Action::FocusDiff);
     host.dispatch(Action::ToggleData);
-    assert_eq!(
-        status_text(host.model()),
-        "A template has no data view: its text is YAML only once it is rendered."
-    );
+    assert_eq!(status_text(host.model()), "No data view for a template");
     assert_eq!(host.model().data_state(), None);
     assert!(host.jobs.is_empty(), "nothing is read");
 }
@@ -22181,10 +21970,7 @@ fn approving_what_is_committed_refuses_in_a_data_view() {
     host.dispatch(Action::ApproveCommitted);
     let model = host.model();
     assert_eq!(model.saves_waiting(), 0, "{}", model.status);
-    assert_eq!(
-        status_text(model),
-        "Not approved: the data view shows; press d to show the text, then gA."
-    );
+    assert_eq!(status_text(model), "Not marked: review the text");
     host.dispatch(Action::FocusTree);
     host.dispatch(Action::ApproveCommitted);
     assert_eq!(host.model().saves_waiting(), 0, "nor from the files");
@@ -22266,10 +22052,7 @@ fn enter_finds_a_hunk_only_the_old_version_has() {
         "},
         "1\n",
     );
-    assert_eq!(
-        status_text(host.model()),
-        "Showing the text of (the whole document) · d shows the data again"
-    );
+    assert_eq!(status_text(host.model()), "");
     assert!(text.contains('['), "{text}");
 }
 
@@ -22297,10 +22080,7 @@ fn enter_on_a_key_reorder_finds_the_moved_keys() {
             }
         "#},
     );
-    assert_eq!(
-        status_text(host.model()),
-        "Showing the text of (the whole document) · d shows the data again"
-    );
+    assert_eq!(status_text(host.model()), "");
     assert!(text.contains(r#""c": 3,"#), "{text}");
     assert!(!text.contains(r#""a": 9"#), "{text}");
 }
@@ -22339,10 +22119,7 @@ fn enter_on_a_key_reorder_passes_a_respelled_key() {
         }
     "#};
     let (host, text) = enter_on_first_entry(old, new);
-    assert_eq!(
-        status_text(host.model()),
-        "Showing the text of (the whole document) · d shows the data again"
-    );
+    assert_eq!(status_text(host.model()), "");
     assert!(text.contains(r#""a": 1,"#), "{text}");
     assert!(!text.contains("u00e9"), "{text}");
 }
@@ -22416,10 +22193,7 @@ fn enter_on_a_key_moved_alone_finds_its_hunk() {
             }
         "#},
     );
-    assert_eq!(
-        status_text(host.model()),
-        "Showing the text of (the whole document) · d shows the data again"
-    );
+    assert_eq!(status_text(host.model()), "");
     assert!(text.contains(r#""moved": 0"#), "{text}");
     assert!(!text.contains(r#""target": 2"#), "{text}");
 }
@@ -22491,10 +22265,7 @@ fn enter_on_a_key_reorder_finds_the_keys_the_text_moves() {
             }
         "#},
     );
-    assert_eq!(
-        status_text(host.model()),
-        "Showing the text of (the whole document) · d shows the data again"
-    );
+    assert_eq!(status_text(host.model()), "");
     let model = host.model();
     let rows = model
         .rows
@@ -22570,10 +22341,7 @@ fn a_held_key_in_a_data_view_marks_once() {
     assert!(approved(host.model()), "{}", host.model().status);
     host.key(Action::ToggleApprove, true);
     assert!(approved(host.model()), "a repeat toggles nothing back");
-    assert_eq!(
-        status_text(host.model()),
-        "Not marked: the key is held down from before this showed; press it again."
-    );
+    assert_eq!(status_text(host.model()), "Not marked: key held down");
 
     let position = folder_at(host.model(), "config");
     let index = host.model().visible_tree()[position];
@@ -22591,10 +22359,7 @@ fn a_held_key_in_a_data_view_marks_once() {
         model.saves.is_empty() && !model.saving,
         "nothing more is saved"
     );
-    assert_eq!(
-        status_text(model),
-        "Not marked: the key is held down from before this showed; press it again."
-    );
+    assert_eq!(status_text(model), "Not marked: key held down");
 }
 
 /// A changelog whose four unreleased entries are released, the first reworded on the way.
@@ -22898,11 +22663,7 @@ fn a_folded_summary_of_moves_keeps_the_data_view_unmarked() {
     host.dispatch(Action::ToggleApprove);
     let model = host.model();
     assert!(model.pending.is_empty(), "{}", model.status);
-    assert_eq!(
-        model.status,
-        "Not marked: a folded summary of moves hides where each value went; Enter on it shows \
-         them."
-    );
+    assert_eq!(model.status, "Not marked: moves are folded (Enter)");
     let summary = model
         .data_entries()
         .unwrap()
@@ -22917,7 +22678,6 @@ fn a_folded_summary_of_moves_keeps_the_data_view_unmarked() {
     host.dispatch(Action::ToggleApprove);
     let model = host.model();
     assert!(!model.pending.is_empty(), "{}", model.status);
-    assert!(status_text(model).starts_with("Approved what the data view shows"));
 }
 
 /// A review key held down since a press on the text marks nothing once the data view shows,
@@ -22959,10 +22719,7 @@ fn a_key_held_from_the_text_marks_nothing_in_the_data_view() {
         "{}",
         model.status
     );
-    assert_eq!(
-        status_text(model),
-        "Not marked: the key is held down from before this showed; press it again."
-    );
+    assert_eq!(status_text(model), "Not marked: key held down");
 }
 
 /// Enter on a move shows the text at its destination's hunk, here the unit that only
@@ -23005,10 +22762,7 @@ fn enter_on_a_move_jumps_to_its_hunk() {
         ("L10–11", Some("reformatted only · auto-approved")),
         "the hunk of the lines the entry went to"
     );
-    assert_eq!(
-        model.status,
-        "Showing the text of /unreleased/2 → /releases/0/entries/3 · d shows the data again"
-    );
+    assert_eq!(model.status, "");
 
     // `d` comes back to the move, its summary still expanded.
     host.present_current();
@@ -23158,10 +22912,7 @@ fn enter_on_a_renamed_member_finds_its_key() {
     "#};
     let new = old.replace("draft", "released");
     let (host, text) = enter_on_first_entry(old, &new);
-    assert_eq!(
-        status_text(host.model()),
-        "Showing the text of /draft → /released · d shows the data again"
-    );
+    assert_eq!(status_text(host.model()), "");
     assert!(text.contains(r#""released":"#), "{text}");
 
     let members = (0..10)
@@ -23308,7 +23059,7 @@ fn strikethrough_is_off_until_turned_on() {
             strikethrough: true,
             ..model.settings.appearance.applied.clone()
         };
-        model.apply_look(look, &[], "Strikethrough on");
+        model.apply_look(look, &[]);
     });
     lay_out(&mut host);
     assert_eq!(struck(host.model()), (true, true), "on, everywhere");
@@ -23383,7 +23134,7 @@ fn approved_deleted_text_stands_out_without_strikethrough() {
                 theme: std::sync::Arc::new(model.find_theme(&theme).unwrap().clone()),
                 ..model.settings.appearance.applied.clone()
             };
-            model.apply_look(look, &[], "theme");
+            model.apply_look(look, &[]);
         });
         lay_out(&mut host);
         let model = host.model();
@@ -24873,8 +24624,8 @@ mod opening {
         assert!(failed);
         assert_eq!(
             status,
-            "Configuration: there is no theme \"x\" (1 more problem on stderr) · Reviewing pull \
-             request #12 from feature (https://example.com/pull/12)"
+            "config.toml: there is no theme \"x\" (+1 on stderr) · Reviewing pull request #12 from \
+             feature (https://example.com/pull/12)"
         );
     }
 }

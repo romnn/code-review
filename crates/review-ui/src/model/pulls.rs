@@ -31,7 +31,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant, SystemTime};
 
-use review_core::github::{self, BranchPullRequest, CheckoutPullRequest, PullRequestState};
+use review_core::github::{self, BranchPullRequest, CheckoutPullRequest};
 use review_core::{BranchIdentity, Error, Repo};
 
 use super::effects::{Because, Outcome, Subject};
@@ -471,52 +471,6 @@ impl PartialEq for Given {
         same_found(&self.pull_requests, &other.pull_requests)
             && self.unknown == other.unknown
             && self.asked == other.asked
-    }
-}
-
-/// What changed about `branch`'s pull request, from `before` to `now`, as the status line says
-/// it; `None` when nothing that shows did.
-pub(super) fn news(
-    branch: &str,
-    before: Option<&BranchPullRequest>,
-    now: Option<&BranchPullRequest>,
-) -> Option<String> {
-    let state = |pull_request: &BranchPullRequest| match pull_request.state {
-        PullRequestState::Open => "open",
-        PullRequestState::Merged => "merged",
-        PullRequestState::Closed => "closed",
-    };
-    let Some(now) = now else {
-        return before.map(|before| {
-            format!(
-                "Pull request #{} no longer belongs to {branch}.",
-                before.number
-            )
-        });
-    };
-    let Some(before) = before else {
-        return Some(format!(
-            "{branch} has pull request #{} ({}).",
-            now.number,
-            state(now)
-        ));
-    };
-    if before.number != now.number {
-        Some(format!("Pull request #{} is {branch}'s now.", now.number))
-    } else if before.state != now.state {
-        Some(match now.state {
-            PullRequestState::Open => format!("#{} reopened.", now.number),
-            PullRequestState::Merged => format!("#{} merged.", now.number),
-            PullRequestState::Closed => format!("#{} closed.", now.number),
-        })
-    } else if before.base_branch != now.base_branch || before.base_repository != now.base_repository
-    {
-        Some(format!(
-            "#{} now merges into {}.",
-            now.number, now.base_branch
-        ))
-    } else {
-        None
     }
 }
 

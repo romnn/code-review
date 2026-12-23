@@ -245,8 +245,7 @@ enum OpenError {
 /// A window's commands prompt where they would, over nothing of the window's.
 ///
 /// With neither a target nor a worktree, the review is the checkout's, opened as
-/// [`open_checkout`] does, which records nothing, and `say` is told so as soon as it opens; it
-/// is also in [`Loaded::found`].
+/// [`open_checkout`] does, which records nothing, and `say` is told so as soon as it opens.
 ///
 /// # Errors
 ///
@@ -263,16 +262,16 @@ pub fn open(options: &Options, say: &dyn Fn(&str), front_end: FrontEnd) -> Resul
 ///
 /// Returns why the review could not be opened, with every cause.
 pub fn open_checkout(data_dir: &Path, repo: Repo) -> Result<Loaded, String> {
-    checkout(data_dir, repo, None).map_err(|err| chain(&err))
+    checkout(data_dir, repo).map_err(|err| chain(&err))
 }
 
-/// See [`open_checkout`]; `found` is how the review was found, for the status line.
+/// See [`open_checkout`].
 #[tracing::instrument(skip_all)]
-fn checkout(data_dir: &Path, repo: Repo, found: Option<String>) -> Result<Loaded, OpenError> {
+fn checkout(data_dir: &Path, repo: Repo) -> Result<Loaded, OpenError> {
     Ok(Loaded {
         review: Review::open_checkout(data_dir, repo)?,
         initial: InitialReview::Checkout,
-        found,
+        found: None,
     })
 }
 
@@ -320,9 +319,8 @@ fn open_review(
         repo.forbid_prompts();
     }
     if options.target.is_none() && options.worktree.is_none() {
-        let found = "following this checkout's working tree".to_owned();
-        say(&found);
-        return checkout(&data_dir, repo, Some(found));
+        say("following this checkout's working tree");
+        return checkout(&data_dir, repo);
     }
     let target = ReviewTarget::from_arguments(
         options.target.as_deref(),
@@ -336,7 +334,7 @@ fn open_review(
             return Ok(Loaded {
                 review,
                 initial: InitialReview::SavedPullRequest(history),
-                found: Some("showing the last synced revision".to_owned()),
+                found: Some("last synced revision".to_owned()),
             });
         }
     }

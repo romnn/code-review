@@ -25,7 +25,7 @@ click 845 467 2
 state
 expect "selected_text":"Ctrl\+P"
 expect "selection":\{"pane":"Overlay"
-expect "status":"Copied 1 line\.( [0-9]+ auto-approved \(A\))?"
+expect "status":"Copied 1 line"
 key escape
 state
 expect "overlay":null
@@ -163,7 +163,7 @@ expect "row_count":4,"rows":\[\{"row":0,"source":0,"kind":"Spacer"
 key z shift-a
 state
 expect "approved":"shown"
-expect "status":"Approved hunks shown\.( [0-9]+ auto-approved \(A\))?"
+expect "status":""
 expect "row_count":57,
 shot 07b-approved-shown
 key z shift-a
@@ -462,7 +462,7 @@ click 300 18 right
 clipboard
 expect ^"ledger"$
 state
-expect "status":"Copied 1 line\.( [0-9]+ auto-approved \(A\))?"
+expect "status":"Copied 1 line"
 expect "window_events":\{"menu":1,"move":1,"zoom":1\}
 click 523 175 right
 clipboard
@@ -497,8 +497,8 @@ expect ^"balances\.iter\(\)"$
 state
 expect "selection":null
 expect "find":null
-# No message, so the status line shows only where the review stands.
-expect "status":"[0-9]+ auto-approved \(A\)"
+# Nothing the window does not show already, so the status line is empty.
+expect "status":""
 
 # The divider between the files and the diff drags, and a double click fits the files' tree
 # again.
@@ -548,7 +548,7 @@ state
 expect "mode":"Diff"
 expect "target":"Diff","query":"balance","matches":11,"current":4
 expect "hunk":1,"hunks"
-expect "status":"Match 5 of 11( · [0-9]+ auto-approved \(A\))?"
+expect "status":"Match 5/11"
 shot 11-diff-find
 key escape
 
@@ -619,7 +619,7 @@ drag 235 119 362 119
 key y
 state
 expect "selected_text":"src/engine.rs"
-expect "status":"Copied 1 line\.( [0-9]+ auto-approved \(A\))?"
+expect "status":"Copied 1 line"
 expect "overlay":"Picker"
 key enter
 state
@@ -654,7 +654,7 @@ key enter
 state
 expect "mode":"Diff"
 expect "hunk":2,"hunks"
-expect "status":"src/engine.rs:44( · [0-9]+ auto-approved \(A\))?"
+expect "status":""
 key ctrl-g
 key tab
 key t i n y
@@ -677,7 +677,8 @@ expect "path":"src/engine.rs","line":43
 key enter
 state
 expect "overlay":null
-expect "status":"src/engine.rs:44( · [0-9]+ auto-approved \(A\))?"
+expect "hunk":2,"hunks"
+expect "status":""
 
 # A hit on an indented line outside every hunk opens the buffer at the match itself.
 key ctrl-g
@@ -727,7 +728,7 @@ key 0
 key n
 state
 expect "selected":"src/parser.rs"
-expect "status":"This is the last file\.( [0-9]+ auto-approved \(A\))?"
+expect "status":""
 key ctrl-p
 key r e p o r t
 key enter
@@ -747,7 +748,7 @@ file src/util.rs
 key space
 state
 expect "mode":"Buffer"
-expect "status":"Nothing here to review\.( [0-9]+ auto-approved \(A\))?"
+expect "status":"Nothing here to review"
 expect "pending":0,"queued":0
 expect "path":"src/util.rs","kind":"File","change":"M","progress":"Open"
 key escape
@@ -767,10 +768,11 @@ resize 1600x400
 scroll -5000
 state
 expect "hunk":0,"hunks"
+expect "path":"src/engine.rs","kind":"File","change":"M","progress":"Open"
 key shift-g
 key space
 state
-expect "status":"Approved hunk 3 of 3
+expect "path":"src/engine.rs","kind":"File","change":"M","progress":"Partial"
 resize 1600x1000
 key escape
 key space
@@ -820,7 +822,7 @@ click 400 113 2
 clipboard
 expect ^"native/bridge\.cpp"$
 state
-expect "status":"Copied 1 line\.( [0-9]+ auto-approved \(A\))?"
+expect "status":"Copied 1 line"
 shot 19-folder-path-copied
 drag 355 113 490 113
 key ctrl-c
@@ -962,7 +964,7 @@ expect "needs_review":null
 # A mistake in one diff style costs only that style, and the window says so where the reviewer
 # looks, not only on stderr.
 launch --demo --config scripts/qa/broken-style.toml
-expect "status":"Configuration: \[styles.calm\] cannot be used: it sets density
+expect "status":"config.toml: \[styles.calm\] cannot be used: it sets density
 expect "diff_style":"soft"
 
 # A font size past what zoom allows opens at the largest zoom does; the screenshot shows the
@@ -1001,7 +1003,7 @@ expect \{"pair":3,"base":\{"label":"","rendered":false,"note":"No paired page"\}
 shot 33-pdf-viewer-added
 key o
 state
-expect "status":"No page pair in view has changed pixels to tint\.( [0-9]+ auto-approved \(A\))?"
+expect "status":"No changed pixels here"
 key 0
 key pagedown
 state

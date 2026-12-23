@@ -109,7 +109,7 @@ impl Model {
                 // Layout, which eases a scroll on, takes no turn any more.
                 self.diff_scroll.stop();
                 self.buffer_scroll.stop();
-                self.set_status("Closing the review before quitting…");
+                self.set_status("Closing…");
             } else {
                 self.closed();
             }
@@ -134,14 +134,11 @@ impl Model {
     pub(super) fn quitting_status(&self) -> String {
         let saves = self.saves_waiting();
         if saves > 0 {
-            format!(
-                "Saving {} to the review before quitting…",
-                plural(saves, "change")
-            )
+            format!("Saving {}…", plural(saves, "change"))
         } else if self.saving_config() {
-            "Saving your settings before quitting…".to_owned()
+            "Saving settings…".to_owned()
         } else {
-            "Saving the folded folders and your place before quitting…".to_owned()
+            "Saving…".to_owned()
         }
     }
 
@@ -163,9 +160,9 @@ impl Model {
             }
         }
         Some(if self.saves.is_empty() {
-            "Quitting stopped; quit again to leave anyway."
+            "Quit again to leave anyway"
         } else {
-            "Quitting stopped; quit again to leave once the marks still queued are saved."
+            "Quit again to leave after saving"
         })
     }
 }
