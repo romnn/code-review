@@ -2023,7 +2023,7 @@ impl Render for ReviewApp {
                 .min_w_0()
                 .h_full()
                 .child(self.render_file_header(window, cx))
-                .child(self.render_pages(cx))
+                .child(self.render_pages(window, cx))
                 .into_any_element()
         } else {
             v_flex()

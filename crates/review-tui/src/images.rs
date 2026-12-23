@@ -14,7 +14,6 @@
 //! [`Uploads`].
 
 use std::hash::{BuildHasher as _, Hasher as _};
-use std::sync::Arc;
 use std::sync::mpsc::Sender;
 
 use image::{DynamicImage, RgbaImage};
@@ -25,7 +24,7 @@ use ratatui_image::Image;
 use ratatui_image::protocol::Protocol;
 use ratatui_image::protocol::iterm2::Iterm2;
 use ratatui_image::protocol::kitty::Kitty;
-use review_ui::images::{Extent, Raster, fitted};
+use review_ui::images::{Drawing, Extent, Raster, fitted};
 use review_ui::paint::images::{ComparisonPaint, VersionPaint};
 
 use crate::app::Message;
@@ -64,8 +63,9 @@ pub struct ComparisonPanes {
 }
 
 /// Carves a comparison out of the top of `panes`' list: a row of labels, both versions side
-/// by side, and the line under them, always [`SHARE`] of the list, so the rows below stay
-/// where they are while the comparison is pending and once it lands.
+/// by side in rooms of one size, so two of one size show at the same scale, and the line under
+/// them, always [`SHARE`] of the list, so the rows below stay where they are while the
+/// comparison is pending and once it lands.
 /// A list too small for it keeps its rows.
 pub fn lay_out(panes: &mut Panes) {
     let list = panes.list;
@@ -90,8 +90,7 @@ pub fn lay_out(panes: &mut Panes) {
         labels: Rect { height: 1, ..area },
         base: images,
         head: Rect {
-            x: images.right() + 1,
-            width: area.width.saturating_sub(half + 1),
+            x: area.right() - half,
             ..images
         },
         status: Rect {
@@ -158,11 +157,11 @@ pub fn placement(raster: &Raster, room: Rect, cell: CellSize) -> Rect {
     }
 }
 
-/// What a version's image is prepared from and for: its raster, held so no other takes its
-/// address, the cells it takes, their size in pixels, and how the terminal shows it.
+/// What a version's image is prepared from and for: what it draws, held so nothing else takes
+/// its address, the cells it takes, their size in pixels, and how the terminal shows it.
 #[derive(Clone)]
 struct Want {
-    raster: Raster,
+    drawing: Drawing,
     cells: Size,
     cell: CellSize,
     graphics: Graphics,
@@ -171,7 +170,7 @@ struct Want {
 impl Want {
     /// Whether `self` and `other` make the same image.
     fn same(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.raster, &other.raster)
+        self.drawing.same(&other.drawing)
             && self.cells == other.cells
             && self.cell == other.cell
             && self.graphics == other.graphics
@@ -357,10 +356,10 @@ impl Images {
         };
         let placed = shown.zip(panes.comparison);
         let want = |version: &VersionPaint, room: Rect| {
-            let raster = version.raster.clone()?;
-            let cells = placement(&raster, room, cell).as_size();
+            let drawing = version.drawing.clone()?;
+            let cells = placement(&drawing.raster, room, cell).as_size();
             Some(Want {
-                raster,
+                drawing,
                 cells,
                 cell,
                 graphics,
@@ -457,11 +456,9 @@ impl Order {
 /// `part`'s image, as large as its cells and encoded for its terminal.
 fn place(part: Part) -> Option<Placed> {
     let Part { want, id } = part;
-    let png = preview::encode(
-        &want.raster,
-        u32::from(want.cells.width) * u32::from(want.cell.width),
-        u32::from(want.cells.height) * u32::from(want.cell.height),
-    )?;
+    let width = u32::from(want.cells.width) * u32::from(want.cell.width);
+    let height = u32::from(want.cells.height) * u32::from(want.cell.height);
+    let png = preview::encode(&want.drawing, width, height)?;
     let (preview, upload) = match want.graphics {
         // Sent in the escape sequence, not through shared memory, which only a query of the
         // terminal could tell it reads.
@@ -508,11 +505,13 @@ fn kitty_placeholders(cells: Size, id: u32) -> Option<Protocol> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
     use std::sync::mpsc::{self, Receiver};
     use std::time::Duration;
 
-    use image::RgbaImage;
+    use image::{GrayImage, RgbaImage};
     use review_ui::color::Hsla;
+    use review_ui::images::Marks;
     use review_ui::paint::Piece;
 
     use super::*;
@@ -531,18 +530,21 @@ mod tests {
         Arc::new(RgbaImage::new(640, 400))
     }
 
-    /// A comparison of `base` and `head`, the head tinted when `tinted`.
-    fn shown(base: &Raster, head: &Raster, tinted: bool) -> ComparisonPaint {
-        let version = |name: &str, raster: &Raster| VersionPaint {
+    /// A comparison of `base` and `head`, the head's `marks` tinted.
+    fn shown(base: &Raster, head: &Raster, marks: Option<&Marks>) -> ComparisonPaint {
+        let version = |name: &str, raster: &Raster, marks: Option<&Marks>| VersionPaint {
             name: Piece::new(name, Hsla::default()),
             detail: Piece::new("PNG · 640 × 400", Hsla::default()),
-            raster: Some(Arc::clone(raster)),
+            drawing: Some(Drawing {
+                raster: Arc::clone(raster),
+                marks: marks.map(Arc::clone),
+            }),
             note: None,
         };
         ComparisonPaint {
-            base: version("base", base),
-            head: version("head", head),
-            tinted,
+            base: version("base", base, None),
+            head: version("head", head, marks),
+            tinted: marks.is_some(),
             status: Vec::new(),
         }
     }
@@ -561,7 +563,7 @@ mod tests {
         let version = |name: &str| VersionPaint {
             name: Piece::new(name, Hsla::default()),
             detail: Piece::new("", Hsla::default()),
-            raster: None,
+            drawing: None,
             note: None,
         };
         ComparisonPaint {
@@ -604,6 +606,15 @@ mod tests {
             placement(&raster, placed.base, CELL),
             Rect::new(11, 3, 58, 18)
         );
+    }
+
+    /// Both versions have rooms of one size, so two of one size show at the same scale; a cell
+    /// left over goes between them.
+    #[test]
+    fn both_versions_have_the_same_room() {
+        let placed = panes(162).comparison.expect("the comparison fits");
+        assert_eq!(placed.base, Rect::new(0, 3, 80, 18));
+        assert_eq!(placed.head, Rect::new(82, 3, 80, 18));
     }
 
     /// In a terminal of large cells, an image that would fill its room takes no more of the
@@ -656,9 +667,10 @@ mod tests {
         let mut images = Images::new();
         images.set_graphics(Graphics::Kitty { tmux: false });
         images.set_cell(Some(CELL));
-        let (base, head, tint) = (raster(), raster(), raster());
-        let plain = shown(&base, &head, false);
-        let tinted = shown(&base, &tint, true);
+        let (base, head) = (raster(), raster());
+        let marks: Marks = Arc::new(GrayImage::new(640, 400));
+        let plain = shown(&base, &head, None);
+        let tinted = shown(&base, &head, Some(&marks));
         let panes = panes(161);
 
         images.follow(Some(&plain), &panes, &sender);
@@ -713,7 +725,10 @@ mod tests {
         let cells = Size::new(8, 4);
         let mut placed = place(Part {
             want: Want {
-                raster: raster(),
+                drawing: Drawing {
+                    raster: raster(),
+                    marks: None,
+                },
                 cells,
                 cell: CELL,
                 graphics: Graphics::Kitty { tmux: false },

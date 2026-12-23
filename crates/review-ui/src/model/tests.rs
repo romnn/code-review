@@ -17474,7 +17474,7 @@ fn a_changed_image_compares_its_versions() {
         line_of(&shown.status),
         "2 of 12 pixels changed (16.6%) · o tints them"
     );
-    let plain = shown.head.raster.clone().unwrap();
+    let plain = shown.head.drawing.clone().unwrap().raster;
     assert_eq!(*plain, head);
     // The file header says what the file is.
     let palette = crate::paint::Palette::of(host.model());
@@ -17494,7 +17494,7 @@ fn a_changed_image_compares_its_versions() {
         crate::paint::images::comparison(host.model(), &crate::paint::Palette::of(host.model()))
             .unwrap();
     assert!(tinted.tinted);
-    assert_ne!(tinted.head.raster.as_deref(), Some(&head));
+    assert!(tinted.head.drawing.unwrap().marks.is_some());
     assert!(line_of(&tinted.status).ends_with("o hides them"));
     host.dispatch(Action::ToggleChangedPixels);
     assert!(!comparison_of(&mut host, "logo.png").unwrap().tinted);
@@ -17553,7 +17553,7 @@ fn images_say_what_they_cannot_compare() {
         added.base.note.map(|note| note.text).as_deref(),
         Some("none: the file is new")
     );
-    assert!(added.base.raster.is_none());
+    assert!(added.base.drawing.is_none());
     assert_eq!(line_of(&added.status), "");
     let deleted = comparison_of(&mut host, "gone.png").unwrap();
     assert_eq!(
@@ -17595,7 +17595,7 @@ fn large_versions_are_refused_before_reading() {
         large.head.note.map(|note| note.text).as_deref(),
         Some("too large to preview")
     );
-    assert!(large.base.raster.is_some());
+    assert!(large.base.drawing.is_some());
 
     let huge = comparison_of(&mut host, "huge.bmp").unwrap();
     assert_eq!(huge.head.detail.text, "BMP · 5000 × 5000");
@@ -17775,9 +17775,9 @@ fn a_pending_comparison_keeps_its_place_and_shows_no_other_image() {
     };
     let shade = |version: &crate::paint::images::VersionPaint| {
         version
-            .raster
+            .drawing
             .as_ref()
-            .map(|raster| raster.get_pixel(0, 0).0[0])
+            .map(|drawing| drawing.raster.get_pixel(0, 0).0[0])
     };
     let note = |host: &Host| {
         paint(host)
@@ -18280,7 +18280,7 @@ const PAGES_VIEWPORT: Viewport = Viewport {
 fn viewer_rows(host: &Host) -> Vec<(usize, String, String)> {
     let palette = crate::paint::Palette::of(host.model());
     let side = |side: &crate::paint::pages::SidePaint| {
-        let shown = match (&side.raster, &side.note) {
+        let shown = match (&side.drawing, &side.note) {
             (Some(_), _) => "rendered".to_owned(),
             (None, Some(note)) => note.text.clone(),
             (None, None) => "empty".to_owned(),

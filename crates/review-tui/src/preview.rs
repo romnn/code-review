@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use image::{Rgba, RgbaImage};
-use review_ui::images::resized;
+use review_ui::images::{Drawing, resized};
 
 /// The most base64 bytes one preview takes.
 pub const MAX_BASE64_BYTES: usize = 128 * 1024;
@@ -19,14 +19,16 @@ const MAX_COLORS: usize = 256;
 /// A pixel that shows nothing.
 const CLEAR: [u8; 4] = [0; 4];
 
-/// `image` as a PNG `width` × `height` pixels large, or as much smaller as it takes to stay
-/// within [`MAX_BASE64_BYTES`].
-pub fn encode(image: &RgbaImage, mut width: u32, mut height: u32) -> Option<Vec<u8>> {
+/// `drawing` as a PNG `width` × `height` pixels large, or as much smaller as it takes to stay
+/// within [`MAX_BASE64_BYTES`], with the spots of its changed pixels as large as that size asks
+/// for.
+pub fn encode(drawing: &Drawing, mut width: u32, mut height: u32) -> Option<Vec<u8>> {
     loop {
-        let preview = if (width, height) == image.dimensions() {
-            Cow::Borrowed(image)
+        let picture = drawing.picture(drawing.spot(width, height));
+        let preview = if (width, height) == picture.dimensions() {
+            picture
         } else {
-            Cow::Owned(resized(image, width, height)?)
+            Cow::Owned(resized(&picture, width, height)?)
         };
         let png = indexed_png(&preview)?;
         let bytes = base64_simd::STANDARD.encoded_length(png.len());
@@ -196,6 +198,10 @@ impl Group {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use image::{GrayImage, Luma};
+
     use super::*;
 
     /// `width` × `height` opaque pixels of random colors, which compress worst.
@@ -210,6 +216,13 @@ mod tests {
         })
     }
 
+    fn drawing(raster: RgbaImage) -> Drawing {
+        Drawing {
+            raster: Arc::new(raster),
+            marks: None,
+        }
+    }
+
     fn decoded(png: &[u8]) -> RgbaImage {
         image::load_from_memory(png).unwrap().into_rgba8()
     }
@@ -219,14 +232,35 @@ mod tests {
     #[test]
     fn a_preview_stays_within_its_bytes() {
         let flat = RgbaImage::from_pixel(1000, 600, Rgba([20, 90, 160, 255]));
-        let png = encode(&flat, 900, 540).unwrap();
+        let png = encode(&drawing(flat), 900, 540).unwrap();
         assert_eq!(decoded(&png).dimensions(), (900, 540));
 
-        let png = encode(&noise(1000, 600), 900, 540).unwrap();
+        let png = encode(&drawing(noise(1000, 600)), 900, 540).unwrap();
         let bytes = base64_simd::STANDARD.encoded_length(png.len());
         assert!(bytes <= MAX_BASE64_BYTES, "{bytes} bytes");
         let (width, height) = decoded(&png).dimensions();
         assert!(width < 900 && height < 540, "{width} × {height}");
+    }
+
+    /// One changed pixel keeps its tint in the preview of a photograph that had to give up pixels
+    /// and colors, across as many of them as in one that did not.
+    #[test]
+    fn one_changed_pixel_shows_in_a_smaller_preview() {
+        let mut marks = GrayImage::new(1000, 600);
+        marks.put_pixel(500, 300, Luma([255]));
+        let photograph = Drawing {
+            marks: Some(Arc::new(marks)),
+            ..drawing(noise(1000, 600))
+        };
+        let shown = decoded(&encode(&photograph, 900, 540).unwrap());
+        let (width, height) = shown.dimensions();
+        assert!(width < 900);
+        let tinted = shown
+            .enumerate_pixels()
+            .filter(|(x, y, _)| x.abs_diff(width / 2) <= 4 && y.abs_diff(height / 2) <= 4)
+            .filter(|(_, _, Rgba([red, green, blue, _]))| *red > 140 && *green < 120 && *blue > 140)
+            .count();
+        assert!(tinted >= 9, "{tinted} pixels in the tint");
     }
 
     /// An image of 256 colors keeps every one, whatever its transparency.

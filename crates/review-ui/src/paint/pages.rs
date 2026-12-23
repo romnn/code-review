@@ -9,7 +9,7 @@
 
 use std::sync::Arc;
 
-use crate::images::{Changes, Extent, Raster, Version};
+use crate::images::{Changes, Drawing, Extent, Version};
 use crate::model::Model;
 use crate::model::compare::{Page, Pair};
 use crate::model::viewer::{PageView, PairSizes, Pixels};
@@ -46,7 +46,7 @@ pub struct SidePaint {
     /// Where its page goes, none for a page the pair lacks.
     pub page: Option<PagePlace>,
     /// The page's render, once it rendered.
-    pub raster: Option<Raster>,
+    pub drawing: Option<Drawing>,
     /// What shows in the page's place instead, at the top of its column.
     pub note: Option<Piece>,
 }
@@ -162,9 +162,15 @@ fn row(view: &PageView<'_>, index: usize, tinted: bool, palette: &Palette) -> Op
                 },
             }
         });
-        let (raster, note) = match (size, version) {
+        let (drawing, note) = match (size, version) {
             (None, _) => (None, Some("No paired page")),
-            (Some(_), Some(Version::Image(picture))) => (Some(Arc::clone(&picture.raster)), None),
+            (Some(_), Some(Version::Image(picture))) => {
+                let drawing = Drawing {
+                    raster: Arc::clone(&picture.raster),
+                    marks: None,
+                };
+                (Some(drawing), None)
+            }
             (Some(_), Some(Version::Absent) | None) => (None, None),
             (Some(_), Some(_)) => (None, Some("could not be rendered")),
         };
@@ -175,20 +181,21 @@ fn row(view: &PageView<'_>, index: usize, tinted: bool, palette: &Palette) -> Op
             },
             label: Vec::new(),
             page,
-            raster,
+            drawing,
             note: note.map(|note| Piece::new(note, palette.faint).italicized()),
         }
     };
     let mut base = side(base_column, sizes.base, render.map(|render| &render.base));
     let mut head = side(head_column, sizes.head, render.map(|render| &render.head));
     if tinted
+        && let Some(drawing) = &mut head.drawing
         && let Some(Changes::Pixels {
-            tinted,
+            marks,
             changed: 1..,
             ..
         }) = render.map(|render| &render.changes)
     {
-        head.raster = Some(Arc::clone(tinted));
+        drawing.marks = Some(Arc::clone(marks));
     }
     let name = |name: &str, page: Option<u32>, of: u32| {
         page.map(|page| {

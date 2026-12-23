@@ -6,9 +6,13 @@
 //! Every bound is checked before the memory it guards is taken: the blob's size before it is
 //! read, and the image's pixels and decoded size before it is decoded.
 //! The rasters a comparison keeps are at most [`DISPLAY_EDGE`] pixels on their long side, which
-//! any front end can draw as they are; the changed pixels are counted and tinted at full size,
-//! before fitting.
+//! any front end can draw as they are.
+//! The changed pixels are found and counted at full size, and which they are is kept beside the
+//! head rather than tinted in it: the tint of a few blends into the pixels around them as the
+//! picture shrinks to the screen, so a [`Drawing`] tints a spot around each, as large as it takes
+//! at the size the picture shows at.
 
+use std::borrow::Cow;
 use std::io::Cursor;
 use std::sync::Arc;
 
@@ -16,7 +20,9 @@ use fast_image_resize::{FilterType, ResizeAlg, ResizeOptions, Resizer};
 use image::codecs::gif::GifDecoder;
 use image::codecs::png::PngDecoder;
 use image::codecs::webp::WebPDecoder;
-use image::{AnimationDecoder, DynamicImage, ImageDecoder, ImageFormat, RgbaImage};
+use image::{
+    AnimationDecoder, DynamicImage, GrayImage, ImageDecoder, ImageFormat, Luma, RgbaImage,
+};
 
 /// The largest blob the comparison reads, in bytes: the engine's ceiling for diffing a blob.
 pub const MAX_BYTES: u64 = review_core::git::MAX_TEXT_BLOB_BYTES;
@@ -37,8 +43,89 @@ const TINT: [u8; 4] = [255, 0, 255, 255];
 /// How much of the tint a changed pixel takes, out of 255, and the least alpha it keeps.
 const TINT_WEIGHT: u8 = 160;
 
+/// How many pixels of the screen a changed pixel tints at least, each way, so the reviewer finds
+/// a single one.
+const SPOT: u32 = 4;
+
 /// A raster to draw, RGBA with 8 bits a channel and straight alpha.
 pub type Raster = Arc<RgbaImage>;
+
+/// Which pixels of a raster cover one that changed, as large as the raster: those not black.
+pub type Marks = Arc<GrayImage>;
+
+/// How large a spot a changed pixel tints at least, in the raster's pixels: a picture shown in
+/// whole cells of a terminal can be stretched, so each side has its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Spot {
+    /// Its width.
+    pub width: u32,
+    /// Its height.
+    pub height: u32,
+}
+
+/// A raster as it draws: with its changed pixels tinted while they show.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Drawing {
+    /// The raster.
+    pub raster: Raster,
+    /// The pixels to tint.
+    pub marks: Option<Marks>,
+}
+
+impl Drawing {
+    /// Whether both draw the same raster and marks, told by where they are held.
+    #[must_use]
+    pub fn same(&self, other: &Self) -> bool {
+        let marks = match (&self.marks, &other.marks) {
+            (Some(marks), Some(other)) => Arc::ptr_eq(marks, other),
+            (None, None) => true,
+            _ => false,
+        };
+        marks && Arc::ptr_eq(&self.raster, &other.raster)
+    }
+
+    /// The spot of a changed pixel when the raster shows `width` × `height` pixels large: the
+    /// pixel alone once it is as large.
+    #[must_use]
+    pub fn spot(&self, width: u32, height: u32) -> Spot {
+        let along = |side: u32, shown: u32| match self.marks {
+            Some(_) => (SPOT * side).div_ceil(shown.max(1)),
+            None => 1,
+        };
+        Spot {
+            width: along(self.raster.width(), width),
+            height: along(self.raster.height(), height),
+        }
+    }
+
+    /// The raster with a spot tinted for every changed pixel: the tile it falls in, of tiles at
+    /// least as large as `spot`.
+    #[must_use]
+    pub fn picture(&self, spot: Spot) -> Cow<'_, RgbaImage> {
+        let Some(marks) = &self.marks else {
+            return Cow::Borrowed(&self.raster);
+        };
+        let (width, height) = self.raster.dimensions();
+        let columns = (width / spot.width).max(1);
+        let rows = (height / spot.height).max(1);
+        let tile = |x: u32, y: u32| (part(x, width, columns), part(y, height, rows));
+        let mut tiles = GrayImage::new(columns, rows);
+        for (x, y, marked) in marks.enumerate_pixels() {
+            if marked.0 != [0] {
+                let (column, row) = tile(x, y);
+                tiles.put_pixel(column, row, *marked);
+            }
+        }
+        let mut picture = (*self.raster).clone();
+        for (x, y, pixel) in picture.enumerate_pixels_mut() {
+            let (column, row) = tile(x, y);
+            if tiles.get_pixel(column, row).0 != [0] {
+                pixel.0 = tinted(pixel.0);
+            }
+        }
+        Cow::Owned(picture)
+    }
+}
 
 /// One version as the job read it from git.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -101,9 +188,9 @@ pub enum Changes {
     /// Both versions decoded at one size, as they show: an animation's first frame, and a still
     /// image turned as its orientation says.
     Pixels {
-        /// The head's raster with every changed pixel tinted, a pixel that became transparent
-        /// included, fitted as the head's is.
-        tinted: Raster,
+        /// Which pixels of the head's raster cover one that differs, a pixel that became
+        /// transparent included.
+        marks: Marks,
         /// How many pixels differ.
         changed: u64,
         /// How many pixels each version has.
@@ -141,10 +228,10 @@ impl Comparison {
                 if base.image.dimensions() == head.image.dimensions()
                     && base.extent.map(f64::to_bits) == head.extent.map(f64::to_bits) =>
             {
-                let (tinted, changed) = tint(&base.image, &head.image);
+                let (marks, changed) = differing(&base.image, &head.image);
                 let (width, height) = head.image.dimensions();
                 Changes::Pixels {
-                    tinted: Arc::new(fit(tinted)),
+                    marks: Arc::new(marks),
                     changed,
                     total: u64::from(width) * u64::from(height),
                 }
@@ -159,21 +246,26 @@ impl Comparison {
         }
     }
 
-    /// Every raster the comparison holds: each decoded version's and the tinted head.
+    /// Every raster the comparison holds: each decoded version's.
     pub fn rasters(&self) -> impl Iterator<Item = &Raster> {
-        fn picture(version: &Version) -> Option<&Raster> {
-            match version {
+        [&self.base, &self.head]
+            .into_iter()
+            .filter_map(|version| match version {
                 Version::Image(picture) => Some(&picture.raster),
                 _ => None,
-            }
-        }
-        let tinted = match &self.changes {
-            Changes::Pixels { tinted, .. } => Some(tinted),
-            Changes::Sizes | Changes::None => None,
+            })
+    }
+
+    /// How many bytes its rasters and marks take.
+    pub(crate) fn bytes(&self) -> usize {
+        let marks = match &self.changes {
+            Changes::Pixels { marks, .. } => marks.as_raw().len(),
+            Changes::Sizes | Changes::None => 0,
         };
-        [picture(&self.base), picture(&self.head), tinted]
-            .into_iter()
-            .flatten()
+        self.rasters()
+            .map(|raster| raster.as_raw().len())
+            .sum::<usize>()
+            + marks
     }
 
     /// Whether either version is an image, decoded or not, so the comparison is worth showing;
@@ -224,9 +316,15 @@ impl Decoded {
 
     /// The version as the comparison shows it, fitted within [`DISPLAY_EDGE`].
     fn shown(self) -> Version {
+        let (width, height) = fit(self.image.width(), self.image.height());
+        let raster = if self.image.dimensions() == (width, height) {
+            self.image
+        } else {
+            resized(&self.image, width, height).unwrap_or(self.image)
+        };
         Version::Image(Picture {
             size: self.size,
-            raster: Arc::new(fit(self.image)),
+            raster: Arc::new(raster),
             first_frame: self.first_frame,
         })
     }
@@ -348,48 +446,58 @@ fn format_name(format: ImageFormat) -> String {
     }
 }
 
-/// `head` with every pixel that differs from `base`'s tinted, and how many differ; both are
-/// the same size.
-///
-/// A changed pixel takes [`TINT_WEIGHT`] of the tint and at least the tint's weight in alpha,
-/// so a pixel that became transparent shows the tint too.
-fn tint(base: &RgbaImage, head: &RgbaImage) -> (RgbaImage, u64) {
-    let mut tinted = head.clone();
+/// Which pixels of the raster `head` is kept as cover one that differs from `base`'s, and how
+/// many differ; both are the same size.
+fn differing(base: &RgbaImage, head: &RgbaImage) -> (GrayImage, u64) {
+    let (width, height) = head.dimensions();
+    let (columns, rows) = fit(width, height);
+    let mut marks = GrayImage::new(columns, rows);
     let mut changed = 0;
-    for (shown, was) in tinted.pixels_mut().zip(base.pixels()) {
-        if *shown == *was {
-            continue;
+    for ((x, y, shown), was) in head.enumerate_pixels().zip(base.pixels()) {
+        if shown != was {
+            changed += 1;
+            let (column, row) = (part(x, width, columns), part(y, height, rows));
+            marks.put_pixel(column, row, Luma([u8::MAX]));
         }
-        changed += 1;
-        let [red, green, blue, alpha] = shown.0;
-        let [tint_red, tint_green, tint_blue, _] = TINT;
-        let weight = u16::from(TINT_WEIGHT);
-        let blend = |channel: u8, tint: u8| {
-            let mixed = (u16::from(channel) * (255 - weight) + u16::from(tint) * weight) / 255;
-            u8::try_from(mixed).unwrap_or(u8::MAX)
-        };
-        shown.0 = [
-            blend(red, tint_red),
-            blend(green, tint_green),
-            blend(blue, tint_blue),
-            alpha.max(TINT_WEIGHT),
-        ];
     }
-    (tinted, changed)
+    (marks, changed)
 }
 
-/// `image` scaled down to at most [`DISPLAY_EDGE`] pixels on its long side, or as it is.
-fn fit(image: RgbaImage) -> RgbaImage {
-    let (width, height) = image.dimensions();
+/// Which of `parts` parts, as equal as can be, of `whole` pixels the one at `at` falls in.
+fn part(at: u32, whole: u32, parts: u32) -> u32 {
+    let part = u64::from(at) * u64::from(parts) / u64::from(whole);
+    u32::try_from(part).unwrap_or(parts - 1)
+}
+
+/// `color` with [`TINT_WEIGHT`] of the tint, and at least the tint's weight in alpha, so a pixel
+/// that became transparent shows the tint too.
+fn tinted([red, green, blue, alpha]: [u8; 4]) -> [u8; 4] {
+    let [tint_red, tint_green, tint_blue, _] = TINT;
+    let weight = u16::from(TINT_WEIGHT);
+    let blend = |channel: u8, tint: u8| {
+        let mixed = (u16::from(channel) * (255 - weight) + u16::from(tint) * weight) / 255;
+        u8::try_from(mixed).unwrap_or(u8::MAX)
+    };
+    [
+        blend(red, tint_red),
+        blend(green, tint_green),
+        blend(blue, tint_blue),
+        alpha.max(TINT_WEIGHT),
+    ]
+}
+
+/// The size in which a `width` × `height` image is kept: at most [`DISPLAY_EDGE`] pixels on its
+/// long side.
+fn fit(width: u32, height: u32) -> (u32, u32) {
     let long = width.max(height);
     if long <= DISPLAY_EDGE {
-        return image;
+        return (width, height);
     }
     let scaled = |side: u32| {
         let side = u64::from(side) * u64::from(DISPLAY_EDGE) / u64::from(long);
         u32::try_from(side).unwrap_or(DISPLAY_EDGE).max(1)
     };
-    resized(&image, scaled(width), scaled(height)).unwrap_or(image)
+    (scaled(width), scaled(height))
 }
 
 /// `image` at `width` × `height` pixels: smoothed when either side shrinks, and else each the
@@ -472,8 +580,8 @@ mod tests {
         }
     }
 
-    /// Versions of one size count the pixels that changed, and the tinted head marks exactly
-    /// those, a pixel that became transparent included.
+    /// Versions of one size count the pixels that changed, and the head tints exactly those, a
+    /// pixel that became transparent included.
     #[test]
     fn same_sizes_count_and_tint_the_changed_pixels() {
         let base = filled(4, 3, [10, 20, 30, 255]);
@@ -486,7 +594,7 @@ mod tests {
         );
 
         let Changes::Pixels {
-            tinted,
+            marks,
             changed,
             total,
         } = &comparison.changes
@@ -494,10 +602,17 @@ mod tests {
             panic!("no pixels compared: {:?}", comparison.changes);
         };
         assert_eq!((*changed, *total), (2, 12));
+        let drawing = Drawing {
+            raster: Arc::clone(&picture(&comparison.head).raster),
+            marks: Some(Arc::clone(marks)),
+        };
+        // Large enough on screen, exactly the changed pixels are tinted.
+        let tinted = drawing.picture(drawing.spot(16, 12));
         // Unchanged pixels keep the head's color; changed ones lean to the tint, and the one
         // that became transparent shows it.
         assert_eq!(tinted.get_pixel(0, 0), head.get_pixel(0, 0));
         assert_ne!(tinted.get_pixel(1, 1), head.get_pixel(1, 1));
+        assert_eq!(tinted.get_pixel(2, 1), head.get_pixel(2, 1));
         assert!(
             tinted.get_pixel(3, 2).0[3] > 0,
             "a cleared pixel shows no tint"
@@ -729,6 +844,53 @@ mod tests {
                 height: 10.0
             }
         );
+    }
+
+    /// One changed pixel tints a spot that can be found at every size the image shows at, at its
+    /// place alone, on the picture's edges too.
+    #[test]
+    fn one_changed_pixel_shows_at_every_size() {
+        // Larger than a raster is kept, and thin, so the test stays fast.
+        let (from_width, from_height) = (3001, 200);
+        let base = filled(from_width, from_height, [250, 250, 250, 255]);
+        for (x, y) in [(0, 0), (1234, 101), (3000, 199)] {
+            let mut head = base.clone();
+            head.put_pixel(x, y, Rgba([249, 250, 250, 255]));
+            let comparison = Comparison::of(
+                encoded(&base, ImageFormat::Png),
+                encoded(&head, ImageFormat::Png),
+            );
+            let Changes::Pixels { marks, changed, .. } = &comparison.changes else {
+                panic!("no pixels compared: {:?}", comparison.changes);
+            };
+            assert_eq!(*changed, 1);
+            let drawing = Drawing {
+                raster: Arc::clone(&picture(&comparison.head).raster),
+                marks: Some(Arc::clone(marks)),
+            };
+            // The last as thin as whole cells of a terminal can make it
+            for (width, height) in [(2048, 136), (873, 58), (301, 20), (873, 20)] {
+                let tinted = drawing.picture(drawing.spot(width, height));
+                let shown = resized(&tinted, width, height).unwrap();
+                let mut pixels = 0;
+                for (at_x, at_y, pixel) in shown.enumerate_pixels() {
+                    // At least half of the tint
+                    if pixel[1] > 170 {
+                        continue;
+                    }
+                    pixels += 1;
+                    assert!(
+                        at_x.abs_diff(x * width / from_width) <= SPOT * 2
+                            && at_y.abs_diff(y * height / from_height) <= SPOT * 2,
+                        "{at_x}, {at_y} of {width} × {height} for {x}, {y}"
+                    );
+                }
+                assert!(
+                    pixels >= (SPOT - 1) * (SPOT - 1),
+                    "{pixels} pixels of {width} × {height} for {x}, {y}"
+                );
+            }
+        }
     }
 
     /// An image that grows shows its own pixels larger, never blends of them, and one that

@@ -43,7 +43,7 @@ pub fn draw(
 
 /// What shows in the middle of `room` in place of `version`'s image, when it has none.
 fn note(painter: &mut Painter<'_>, version: &VersionPaint, room: Rect, background: Rgba) {
-    let (None, Some(note)) = (&version.raster, &version.note) else {
+    let (None, Some(note)) = (&version.drawing, &version.note) else {
         return;
     };
     let cells = width(&note.text).min(room.width);
@@ -64,8 +64,8 @@ pub fn images(
         (&shown.head, panes.head, drawn.head.as_deref_mut()),
     ];
     for (version, room, preview) in versions {
-        if let (Some(raster), Some(preview)) = (&version.raster, preview) {
-            preview.render(placement(raster, room, drawn.cell), buffer);
+        if let (Some(drawing), Some(preview)) = (&version.drawing, preview) {
+            preview.render(placement(&drawing.raster, room, drawn.cell), buffer);
         }
     }
 }

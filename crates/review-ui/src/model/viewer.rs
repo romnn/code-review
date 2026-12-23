@@ -368,7 +368,7 @@ impl Kept {
         if !shown.contains(&compared.pair) {
             return;
         }
-        let cost = bytes(&compared.comparison);
+        let cost = compared.comparison.bytes();
         self.seen.insert(
             compared.pair.clone(),
             Seen {
@@ -397,17 +397,9 @@ fn room<'a>(renders: impl Iterator<Item = &'a Compared>, cost: usize) -> bool {
     let mut taken = 0;
     for kept in renders {
         count += 1;
-        taken += bytes(&kept.comparison);
+        taken += kept.comparison.bytes();
     }
     count < KEPT && taken + cost <= KEPT_BYTES
-}
-
-/// How many bytes `comparison`'s rasters take.
-fn bytes(comparison: &Comparison) -> usize {
-    comparison
-        .rasters()
-        .map(|raster| raster.as_raw().len())
-        .sum()
 }
 
 /// What the viewer shows, for its paint.
@@ -978,7 +970,7 @@ mod tests {
         let total = |kept: &Kept| -> usize {
             kept.renders
                 .iter()
-                .map(|kept| bytes(&kept.comparison))
+                .map(|kept| kept.comparison.bytes())
                 .sum()
         };
         // Four pairs in view, each a third of the bounds: three are kept and the fourth is
