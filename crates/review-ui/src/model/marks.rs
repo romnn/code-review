@@ -23,7 +23,20 @@ use crate::state::{self, Mark, MarkJob};
 
 /// The refusal of a mark on a revision older than the newest; the notice beside it names the
 /// newer revision and the key that switches to it.
-const NEWER_FIRST: &str = "Press R to switch to the newer revision before reviewing.";
+const NEWER_FIRST: &str = "Not marked: newer revision (R)";
+
+/// The refusal of a mark on a diff that does not show yet.
+const LOADING: &str = "Not marked: still loading";
+
+/// The refusal of a mark on the tree cursor's node while another's diff shows.
+const NOT_SHOWN: &str = "Not marked: its diff is not shown";
+
+/// What Space says when it first shows the change it is on, which was folded or shows only in
+/// the diff, instead of approving what the reviewer had not seen.
+const SHOWN_FIRST: &str = "Not marked yet: press again";
+
+/// Said where every hunk still to review is folded, which no key that goes to one finds.
+pub(super) const FOLDED_LEFT: &str = "Folded hunks left to review";
 
 /// What the save queue holds.
 pub(crate) enum Save {
@@ -42,24 +55,18 @@ pub(super) enum Marking {
     Committed,
 }
 
-/// How many hunks show, as a status line says it: `1 hunk shows` or `3 hunks show`.
-fn shows(count: usize) -> String {
-    let verb = if count == 1 { "shows" } else { "show" };
-    format!("{} {verb}", plural(count, "hunk"))
-}
-
 impl Model {
-    /// The units the current mode's review keys act on, and what to call them, resolved from
+    /// The units the current mode's review keys act on, resolved from
     /// what the screen shows, or why nothing there can be marked. Every mark goes through
     /// here, so a key never acts on something other than what the reviewer sees: the tree's
     /// file must be the file whose diff shows, the diff's rows must be that file's, or in a
     /// folder's diff the selected hunk's file one the tree shows of the folder, and the
     /// buffer must be that file's.
     /// Only a verified review has units to mark: the pending view has none.
-    pub(super) fn review_target(&self) -> Result<(Vec<UnitId>, String), String> {
+    pub(super) fn review_target(&self) -> Result<Vec<UnitId>, String> {
         use super::selected::InstalledTarget;
 
-        let nothing = || "Nothing here to review.".to_owned();
+        let nothing = || "Nothing here to review".to_owned();
         if self.view().is_none() {
             return Err(self
                 .checking
@@ -74,20 +81,13 @@ impl Model {
             if self.selected_layout.has_active()
                 && (self.folder.is_some() || self.diff_file().is_some())
             {
-                return Err(format!(
-                    "The {}'s diff is still loading; wait for it to show before marking it.",
-                    self.whole()
-                ));
+                return Err(LOADING.to_owned());
             }
             return Err(nothing());
         };
         if self.mode == Mode::Buffer {
             let hunk = self.buffer_hunk().ok_or_else(nothing)?;
-            let units = vec![self.rows.hunks.get(hunk).ok_or_else(nothing)?.unit];
-            return Ok((
-                units,
-                format!("hunk {} of {}", hunk + 1, self.rows.hunks.len()),
-            ));
+            return Ok(vec![self.rows.hunks.get(hunk).ok_or_else(nothing)?.unit]);
         }
         if self.shows_data() {
             return self.data_marks();
@@ -104,16 +104,7 @@ impl Model {
         if units.is_empty() {
             return Err(nothing());
         }
-        let what = if self.approves_pdf() {
-            "the PDF".to_owned()
-        } else {
-            format!(
-                "hunk {} of {}",
-                self.hunk().ok_or_else(nothing)? + 1,
-                self.rows.hunks.len()
-            )
-        };
-        Ok((units, what))
+        Ok(units)
     }
 
     /// Resolves the tree cursor's review target strictly from `installed`, never from a blank or
@@ -122,25 +113,20 @@ impl Model {
         &self,
         installed: Option<&super::selected::InstalledView>,
         selected: Option<&str>,
-    ) -> Result<(Vec<UnitId>, String), String> {
+    ) -> Result<Vec<UnitId>, String> {
         use super::selected::InstalledTarget;
 
-        let nothing = || "Nothing here to review.".to_owned();
+        let nothing = || "Nothing here to review".to_owned();
         let index = self.tree_index().ok_or_else(nothing)?;
         let node = self.tree.get(index).ok_or_else(nothing)?;
         if node.kind == review_core::tree::NodeKind::Directory {
             // A filtered folder shows only some of its files; marking it would mark the hidden
             // ones.
             if self.needs_review {
-                return Err("The tree hides approved files: mark files one by one, \
-                            or press O to show them and mark the whole folder."
-                    .to_owned());
+                return Err("Not marked: approved files are hidden (O)".to_owned());
             }
             if self.filter_query().is_some() {
-                return Err("The filter hides some of this folder's files: mark files \
-                            one by one, or clear the filter with Esc to mark the whole \
-                            folder."
-                    .to_owned());
+                return Err("Not marked: the filter hides files (Esc)".to_owned());
             }
             // A folder acts only on what the installed folder view actually shows.
             let files = state::folder_files(&self.tree, index);
@@ -152,20 +138,14 @@ impl Model {
                 if self.shows_data() {
                     return self.data_marks();
                 }
-                return Ok((view.units.clone(), node.path.clone()));
+                return Ok(view.units.clone());
             }
             if self.folder.as_ref().is_some_and(|folder| {
                 folder.path == node.path && folder.files.iter().eq(files.iter())
             }) {
-                return Err("The folder's diff is still loading; wait for it to show \
-                            before marking it."
-                    .to_owned());
+                return Err(LOADING.to_owned());
             }
-            return Err(
-                "The folder's diff is not the one shown; move the cursor to \
-                        show it first."
-                    .to_owned(),
-            );
+            return Err(NOT_SHOWN.to_owned());
         }
         if let Some(view) = installed
             && self.folder.is_none()
@@ -176,81 +156,53 @@ impl Model {
             if self.shows_data() {
                 return self.data_marks();
             }
-            return Ok((view.units.clone(), node.path.clone()));
+            return Ok(view.units.clone());
         }
         if self.folder.is_none()
             && selected == Some(node.path.as_str())
             && self.selected_layout.has_active()
         {
-            return Err(
-                "The file's diff is still loading; wait for it to show before \
-                        marking it."
-                    .to_owned(),
-            );
+            return Err(LOADING.to_owned());
         }
-        Err(
-            "The file under the cursor is not the one shown; move the cursor to show it \
-             first."
-                .to_owned(),
-        )
+        Err(NOT_SHOWN.to_owned())
     }
 
     /// The units a review key acts on in a data view, those it shows whole, or why there are
     /// none: a folded summary hides where its moves went, so nothing is marked until each is
     /// expanded.
-    fn data_marks(&self) -> Result<(Vec<UnitId>, String), String> {
+    fn data_marks(&self) -> Result<Vec<UnitId>, String> {
         let data = self
             .rows
             .data
             .as_ref()
-            .ok_or_else(|| "Nothing here to review.".to_owned())?;
-        match data.folded {
-            0 => {}
-            1 => {
-                return Err(
-                    "Not marked: a folded summary of moves hides where each value \
-                            went; Enter on it shows them."
-                        .to_owned(),
-                );
-            }
-            folded => {
-                return Err(format!(
-                    "Not marked: {folded} folded summaries of moves hide where each value \
-                     went; Enter on each shows them."
-                ));
-            }
+            .ok_or_else(|| "Nothing here to review".to_owned())?;
+        if data.folded > 0 {
+            return Err("Not marked: moves are folded (Enter)".to_owned());
         }
         if data.whole.is_empty() {
-            return Err(format!(
-                "Nothing here shows whole in the data view: {} only in the text view; Enter on \
-                 one shows its text.",
-                shows(data.text_only.len())
-            ));
+            return Err("Not marked: only the text shows it whole (Enter)".to_owned());
         }
-        Ok((data.whole.clone(), "what the data view shows".to_owned()))
+        Ok(data.whole.clone())
     }
 
     pub(super) fn review(&mut self, toward: MarkVerdict) {
         if self.quitting.waits() {
-            self.set_status(format!(
-                "Not marked while quitting. {}",
-                self.quitting_status()
-            ));
+            self.refuse("Not marked: quitting");
             return;
         }
         let frame = self.presented_frame.clone();
         let aim = frame.as_ref().and_then(|frame| frame.aim());
         if let Some(why) = self.held_refusal(aim) {
-            self.set_status(why);
+            self.refuse(why);
             return;
         }
         if let Some(why) = self.refusal() {
             self.revealed();
-            self.set_status(why);
+            self.refuse(why);
             return;
         }
         let Some(frame) = frame else {
-            self.set_status("Nothing here to review.");
+            self.refuse("Nothing here to review");
             return;
         };
         let target = match &frame.review {
@@ -268,7 +220,7 @@ impl Model {
                 if refusal.text {
                     self.refused_to_text(&frame);
                 }
-                self.set_status(&refusal.message);
+                self.refuse(&refusal.message);
                 return;
             }
         };
@@ -281,13 +233,7 @@ impl Model {
         if toward == MarkVerdict::Accepted {
             match &target.accept {
                 super::presented::Accept::Run(change) => {
-                    self.approve_change(
-                        snapshot,
-                        change.clone(),
-                        &target.what,
-                        frame.mode,
-                        still_selected,
-                    );
+                    self.approve_change(snapshot, change.clone(), frame.mode, still_selected);
                     return;
                 }
                 super::presented::Accept::Unfold(unit) => {
@@ -313,7 +259,7 @@ impl Model {
                 approved: units.clone(),
                 after: self.hunks_after(),
             });
-        if !self.queue_mark(snapshot, units, verdict, &target.what) {
+        if !self.queue_mark(snapshot, units, verdict) {
             return;
         }
         if let Some(advance) = advance {
@@ -325,10 +271,9 @@ impl Model {
             }
         }
         if target.text_only > 0 {
-            self.set_status(format!(
-                "{}; {} only in the text view.",
-                self.status.trim_end_matches('.'),
-                shows(target.text_only)
+            self.notice(format!(
+                "{} left in the text view",
+                plural(target.text_only, "hunk")
             ));
         }
     }
@@ -354,7 +299,7 @@ impl Model {
                 line: None,
             }));
         self.rebuild();
-        self.set_status("Unfolded: press Space to approve this change.");
+        self.refuse(SHOWN_FIRST);
     }
 
     /// Queues the approval of `change` as the shown revision has it, or in a review buffer,
@@ -368,7 +313,6 @@ impl Model {
         &mut self,
         snapshot: state::Snapshot,
         change: ShownRun,
-        what: &str,
         mode: Mode,
         still_selected: bool,
     ) {
@@ -377,44 +321,26 @@ impl Model {
             if still_selected {
                 self.leave_buffer();
             }
-            self.set_status(
-                "This change only removes lines, which only the diff shows; press Space to \
-                 approve it.",
-            );
+            self.refuse(SHOWN_FIRST);
             return;
         }
         if snapshot.newer().is_some() {
-            self.fail(NEWER_FIRST);
+            self.refuse(NEWER_FIRST);
             return;
         }
-        // A refusal, as the press it answers: true once the approval saved too.
+        // True once the approval saved too, as the answer may still stand then.
         if self.approving_change(&change) {
-            self.set_status(format!("Already approved: {what}."));
+            self.refuse("Already approved");
             return;
         }
         if self.quitting == Quitting::Stopped {
             self.quitting = Quitting::No;
         }
-        let unit = change.unit;
         self.saves.push_back(Save::Mark(MarkJob {
             mark: Mark::Run(change),
             revision: snapshot.revision,
             history: snapshot.history,
         }));
-        let left = self
-            .rows
-            .hunks
-            .iter()
-            .filter_map(|hunk| hunk.change.as_ref())
-            .filter(|change| change.unit == unit && !self.approving_change(change))
-            .count();
-        self.set_status(match left {
-            0 => "Approved the last change of this unit.".to_owned(),
-            left => format!(
-                "Approved the change; {} of this unit left.",
-                plural(left, "change")
-            ),
-        });
         self.next_save();
         if mode == Mode::Diff && still_selected {
             let after = self.hunks_after();
@@ -430,31 +356,28 @@ impl Model {
     /// that landed since changes nothing; the two keys are its confirmation.
     pub(super) fn approve_committed(&mut self) {
         if self.quitting.waits() {
-            self.set_status(format!(
-                "Not marked while quitting. {}",
-                self.quitting_status()
-            ));
+            self.refuse("Not marked: quitting");
             return;
         }
         // The batch acts on every file at once, so it takes a fresh press each time: no repeat
         // of its key acts, whatever it shows. It reads the held flag alone, since resolving
         // what the selection marks can scan a large folder.
         if self.input.is_some_and(|input| input.held) {
-            self.set_status("Not marked: the key is held down; press it again.");
+            self.refuse("Not marked: key held down");
             return;
         }
         if let Some(why) = self.refusal() {
-            self.set_status(why);
+            self.refuse(why);
             return;
         }
         let Some(frame) = self.presented_frame.clone() else {
-            self.set_status("Nothing here to review.");
+            self.refuse("Nothing here to review");
             return;
         };
         let mark = match &frame.committed {
             Ok(mark) => mark.clone(),
             Err(why) => {
-                self.set_status(why);
+                self.refuse(why);
                 return;
             }
         };
@@ -462,7 +385,7 @@ impl Model {
             return;
         };
         if snapshot.newer().is_some() {
-            self.fail(NEWER_FIRST);
+            self.refuse(NEWER_FIRST);
             return;
         }
         if self.quitting == Quitting::Stopped {
@@ -478,14 +401,14 @@ impl Model {
 
     pub(super) fn frame_committed(&self) -> Result<Mark, String> {
         if self.overlay.is_some() {
-            return Err("Nothing here to review.".to_owned());
+            return Err("Nothing here to review".to_owned());
         }
         if let Some(why) = self.data_refusal().or_else(|| self.committed_refusal()) {
             return Err(why);
         }
         if self.snapshot.is_none() {
             return Err(self.checking.as_ref().map_or_else(
-                || "Nothing here to review.".to_owned(),
+                || "Nothing here to review".to_owned(),
                 super::pending::Pending::refusal,
             ));
         }
@@ -494,13 +417,13 @@ impl Model {
             .as_ref()
             .is_some_and(|meta| matches!(meta.target, ReviewTarget::Checkout { .. }))
         {
-            return Err("Nothing approved: only the review of the checkout, which cr opens without a                 target, knows what is committed.".to_owned());
+            return Err("Not marked: only a checkout's review knows its commits".to_owned());
         }
         let Some(live) = &self.live else {
-            return Err("Nothing here to review.".to_owned());
+            return Err("Nothing here to review".to_owned());
         };
         let Some(subject) = live.subject() else {
-            return Err("Nothing approved: the last recorded revision shows until the checkout is                 captured; press gA again once it is.".to_owned());
+            return Err("Not marked: the checkout is still being read".to_owned());
         };
         Ok(Mark::Committed {
             subject: Box::new(subject.clone()),
@@ -569,8 +492,7 @@ impl Model {
     /// After approving a hunk, selects the next hunk that needs the reviewer, from the first
     /// hunk of `after`, the hunks that came after it, still there, as lazygit moves on after
     /// staging a hunk, coming around from the start of the file, or of the folder in a
-    /// folder's diff; or, when it has nothing left to review, keeps the hunk and says what is
-    /// next. It never leaves the diff by itself, so a held Space never approves code of a file
+    /// folder's diff; or, when it has nothing left to review, keeps the hunk. It never leaves the diff by itself, so a held Space never approves code of a file
     /// the reviewer has not seen.
     pub(super) fn after_approval(&mut self, after: &[(UnitId, Option<usize>)]) {
         // Each unit's hunks, found as [`rows::Layout::hunk_of`] finds them, in one pass.
@@ -601,17 +523,9 @@ impl Model {
         }
         // The approved hunk may have folded under the view; it stays in sight.
         self.reveal_hunk();
-        let status = match (self.folded_open_file(), self.next_open_file()) {
-            (Some(path), _) => format!("{path} still needs review; its hunks are folded."),
-            (None, Some(path)) if self.look().cross_files && self.diff_file().is_some() => {
-                format!("This file is done; ] goes on to {path}.")
-            }
-            (None, Some(path)) => {
-                format!("This {} is done; {path} is next to review.", self.whole())
-            }
-            (None, None) => format!("This {} is done, and so is every other file.", self.whole()),
-        };
-        self.set_view_status(status);
+        if self.folded_open_file().is_some() {
+            self.stands(FOLDED_LEFT);
+        }
     }
 
     /// Queues `verdict` for exactly `units` of the shown revision and shows it at once; returns
@@ -622,17 +536,15 @@ impl Model {
         snapshot: state::Snapshot,
         units: Vec<UnitId>,
         verdict: MarkVerdict,
-        what: &str,
     ) -> bool {
         if units.is_empty() {
-            self.set_status(format!("{what} has nothing to review."));
+            self.refuse("Nothing here to review");
             return false;
         }
         if snapshot.newer().is_some() {
-            self.fail(NEWER_FIRST);
+            self.refuse(NEWER_FIRST);
             return false;
         }
-        let count = units.len();
         let job = MarkJob {
             mark: Mark::Units { units, verdict },
             revision: snapshot.revision,
@@ -644,6 +556,7 @@ impl Model {
                 .iter()
                 .all(|unit| self.pending.get(unit) == Some(&verdict))
             {
+                self.refuse("Already marked");
                 return false;
             }
             if verdict != MarkVerdict::Accepted {
@@ -657,20 +570,15 @@ impl Model {
         if self.quitting == Quitting::Stopped {
             self.quitting = Quitting::No;
         }
+        let revision = job.revision;
         self.saves.push_back(Save::Mark(job));
         if !shows {
-            self.set_status(format!("Saving {what} on the revision that showed."));
+            self.notice(format!("Marked in revision {revision}"));
             self.next_save();
             return true;
         }
         self.refresh_tree();
         self.rebuild();
-        let done = match verdict {
-            MarkVerdict::Accepted | MarkVerdict::Seen => "Approved",
-            MarkVerdict::Flagged => "Flagged",
-            MarkVerdict::Unseen => "Reset",
-        };
-        self.set_status(format!("{done} {what} ({}).", plural(count, "unit")));
         self.next_save();
         true
     }
@@ -766,8 +674,7 @@ impl Model {
                     .and_then(|view| Some(view.file(run.unit).ok()?.display_path().to_owned()))
                     .unwrap_or_else(|| run.unit.to_string());
                 failures.push(format!(
-                    "Nothing approved at {path}:{}: the change was approved or changed since \
-                     it showed, and shows as it is now",
+                    "Not marked: {path}:{} changed since it showed",
                     run.new.start + 1
                 ));
                 true
@@ -776,25 +683,20 @@ impl Model {
                 let what = what(mark);
                 // The log keeps it for when the app quits before anyone reads the status line.
                 self.effect(Effect::Log(format!("could not record {what}: {err:#}")));
-                failures.push(format!("Could not record {what}: {err}"));
+                failures.push(format!("Not saved: {what}: {err}"));
                 true
             }
         };
         match history {
             Ok(history) => self.take_history(history),
-            Err(err) => failures.push(format!("Could not reread the review: {err}")),
+            Err(err) => failures.push(format!("Review not reread: {err}")),
         }
         match committed {
             Some(0) => {
-                self.set_status(
-                    "Nothing to approve: no unit still to review comes whole from the commits.",
-                );
+                self.refuse("Nothing committed left to approve");
             }
             Some(count) => {
-                self.set_status(format!(
-                    "Approved {} the commits hold.",
-                    plural(count, "unit")
-                ));
+                self.notice(format!("{} approved", plural(count, "unit")));
             }
             None => {}
         }
@@ -840,7 +742,6 @@ impl Model {
         match newer {
             Some(_) if self.following() => self.capture(false),
             Some(_) => {
-                self.set_status("A newer revision was recorded.");
                 // What shows is older than the code on disk now, which no lookup runs on, so
                 // the language servers stop as trust is read again.
                 if self.has_checkout() {
@@ -862,7 +763,7 @@ impl Model {
         let retrying = self.retry_moves();
         if let Some(checking) = &self.checking {
             if !retrying {
-                self.set_status(checking.refusal());
+                self.notice(checking.refusal());
             }
             return;
         }
@@ -892,7 +793,7 @@ impl Model {
             return;
         }
         if self.saving || !self.saves.is_empty() {
-            self.set_status("Saving marks; press R again in a moment.");
+            self.notice("Still saving marks");
             return;
         }
         self.sync.failed_at = None;
@@ -945,19 +846,18 @@ impl Model {
                         "could not store when the review synced: {err}"
                     )));
                 }
-                if recorded.created {
-                    self.set_status("Recorded a new revision.");
-                } else if self
-                    .snapshot
-                    .as_ref()
-                    .and_then(state::Snapshot::newer)
-                    .is_none()
+                if !recorded.created
+                    && self
+                        .snapshot
+                        .as_ref()
+                        .and_then(state::Snapshot::newer)
+                        .is_none()
                 {
-                    self.set_status("Up to date; no new revision.");
+                    self.notice("Up to date");
                 }
             }
             (Err(err), _) | (_, Err(err)) => {
-                self.fail(format!("Could not refresh: {err}"));
+                self.fail(format!("Not refreshed: {err}"));
                 self.sync_failed();
             }
         }
@@ -970,7 +870,7 @@ impl Model {
     /// revision, and a mode whose subject is gone falls back to one that has it.
     fn switch_revision(&mut self, revision: review_core::RevisionNumber) {
         if self.saving || !self.saves.is_empty() {
-            self.set_status("Saving marks; press R again in a moment.");
+            self.notice("Still saving marks");
             return;
         }
         let Some(snapshot) = &mut self.snapshot else {
@@ -1018,7 +918,6 @@ impl Model {
         // Lookups of the revision before end, and trust is read for the one that shows.
         self.next_epoch();
         self.read_trust();
-        self.set_status("Switched to the newer revision.");
     }
 }
 

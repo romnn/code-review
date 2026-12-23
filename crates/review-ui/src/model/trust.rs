@@ -139,10 +139,7 @@ impl Model {
     /// disk, or the checkout is another clone now.
     fn without_checkout(&self) -> Option<&'static str> {
         if !self.has_checkout() {
-            return Some(
-                "Language servers run only in a checkout, on the code on disk; check out the \
-                 branch and review it there with cr.",
-            );
+            return Some("Needs a checkout of this branch");
         }
         self.replaced.map(super::Replaced::message)
     }
@@ -153,15 +150,13 @@ impl Model {
     /// Whether the code on disk is what shows otherwise, the lookup finds out.
     pub(super) fn not_on_disk(&self) -> Option<String> {
         if let Some(why) = self.without_checkout() {
-            return Some(format!("Go to definition needs the code on disk. {why}"));
+            return Some(why.to_owned());
         }
         let newer = self
             .snapshot
             .as_ref()
             .and_then(crate::state::Snapshot::newer);
-        newer.map(|_| {
-            "Go to definition needs the code on disk, which the newer revision holds.".to_owned()
-        })
+        newer.map(|_| "Needs the newer revision (R)".to_owned())
     }
 
     /// Whether the window shows the code its checkout holds, as far as it knows: the newest
@@ -178,12 +173,12 @@ impl Model {
             return;
         }
         if let Some(why) = self.without_checkout() {
-            self.set_status(why);
+            self.notice(why);
             return;
         }
         match self.trust {
             Trust::Checking { .. } => {
-                self.set_status("Trust is being checked; press Ctrl+T again in a moment.");
+                self.notice("Still checking trust");
             }
             Trust::Granted => self.decide(false),
             Trust::Denied => self.set_overlay(Some(Overlay::Trust)),
@@ -206,10 +201,7 @@ impl Model {
     /// it, and only then is its record queued with them (see [`Self::revoked`]).
     fn decide(&mut self, trusted: bool) {
         if self.quitting.waits() {
-            self.set_status(format!(
-                "Trust is not changed while quitting. {}",
-                self.quitting_status()
-            ));
+            self.notice("Trust not changed: quitting");
             return;
         }
         self.next_epoch();
@@ -248,25 +240,19 @@ impl Model {
     pub(super) fn decided(&mut self, decided: Decided) {
         let Decided { decision, trust } = decided;
         match (&trust, decision.trusted) {
-            (Ok(Trust::Granted), true) => self.set_status(
-                "Trusted this checkout: language servers may run and build in it until Ctrl+T \
-                 revokes it.",
-            ),
-            (Ok(_), true) => self.fail("The grant was recorded but does not apply."),
+            (Ok(Trust::Granted), true) => self.notice("Checkout trusted"),
+            (Ok(_), true) => self.fail("Trust recorded, but does not apply"),
             (Ok(_), false) => {
-                self.set_status("Trust in this checkout revoked; its language servers stopped.");
+                self.notice("Trust revoked");
             }
-            (Err(err), true) => self.fail(format!("Cannot record trust: {err}")),
+            (Err(err), true) => self.fail(format!("Trust not saved: {err}")),
             (Err(err), false) => {
                 self.effect(Effect::Log(format!(
                     "could not record a revocation of trust: {err:#}"
                 )));
-                let mut failure = format!(
-                    "Could not revoke trust: {err}. The language servers stopped, but the stored \
-                     grant may still apply when the review opens again."
-                );
+                let mut failure = format!("Trust revoked only until cr closes: {err}");
                 if let Some(hint) = self.stop_quitting() {
-                    failure = format!("{failure} {hint}");
+                    failure = format!("{failure}. {hint}");
                 }
                 self.fail(failure);
             }
@@ -340,10 +326,7 @@ impl Model {
         match guarded {
             Guarded::Closed => return,
             Guarded::Read(reading) if !reading.trust.granted() && self.take_reading(reading) => {
-                self.fail(
-                    "Trust in this checkout no longer applies, as when another window revoked it \
-                     or another clone took its place, so its language servers stopped.",
-                );
+                self.fail("Trust no longer applies");
             }
             Guarded::Idle | Guarded::Read(_) => {}
         }

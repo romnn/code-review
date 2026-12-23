@@ -448,6 +448,7 @@ impl App {
 
     /// A key press, normalized.
     fn key_down(&mut self, key: &KeyDown) {
+        self.update(Model::answer_frame);
         let now = Instant::now();
         let focus = self.model().presented_focus();
         let typing = self.model().presented_field();
@@ -537,7 +538,7 @@ impl App {
             }
             None => {
                 self.update(|model| {
-                    model.notice("Pasted text ignored: only a / field takes text.");
+                    model.notice("Paste ignored");
                 });
             }
         }
@@ -1309,6 +1310,7 @@ impl App {
                 diff: drawn.diff,
                 buffer,
                 picker,
+                said: drawn.said,
             });
         self.panes = Some(panes);
         let dropped = self.update(|model| {
@@ -1602,7 +1604,7 @@ mod tests {
                 Ok(Loaded {
                     review,
                     initial: InitialReview::Verified(history),
-                    found: None,
+                    unrecorded: None,
                 })
             }),
             Rect::new(0, 0, 160, 50),
@@ -1628,6 +1630,14 @@ mod tests {
                 Err(RecvTimeoutError::Disconnected) => panic!("the jobs' channel closed"),
             }
         }
+    }
+
+    /// The messages on the status line, without what work does.
+    fn said(app: &App) -> Vec<String> {
+        app.model()
+            .said()
+            .map(|said| said.text().to_owned())
+            .collect()
     }
 
     fn press(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
@@ -1733,11 +1743,45 @@ mod tests {
         app.paste(" ");
         settle(&mut app, &receiver, &mut terminal);
         assert_eq!(app.model().totals(), before);
-        assert!(app.model().status.starts_with("Pasted text ignored"));
+        assert_eq!(said(&app), ["Paste ignored"]);
 
         press(&mut app, KeyCode::Char(' '), KeyModifiers::NONE);
         settle(&mut app, &receiver, &mut terminal);
         assert_ne!(app.model().totals(), before, "a typed space approves");
+    }
+
+    /// A key a text field takes, such as one that moves its caret, ends a message as any other.
+    #[test]
+    fn a_key_in_a_field_ends_a_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let _registry = crate::graphics::alone();
+        let (mut app, receiver) = demo(dir.path());
+        let mut terminal = Terminal::new(TestBackend::new(160, 50)).unwrap();
+        settle(&mut app, &receiver, &mut terminal);
+        press(&mut app, KeyCode::Char('/'), KeyModifiers::NONE);
+        app.render(&mut terminal).unwrap();
+        app.update(|model| model.notice("Copied 1 line"));
+        app.render(&mut terminal).unwrap();
+        press(&mut app, KeyCode::Left, KeyModifiers::NONE);
+        assert_eq!(said(&app), Vec::<String>::new());
+    }
+
+    /// A message that Help covers is still to be seen once Help closes; beside Help, on a wide
+    /// terminal, it was seen.
+    #[test]
+    fn help_hides_only_the_messages_it_covers() {
+        let dir = tempfile::tempdir().unwrap();
+        let _registry = crate::graphics::alone();
+        for (width, left) in [(100, vec!["Copied 1 line".to_owned()]), (260, Vec::new())] {
+            let (mut app, receiver) = demo(dir.path());
+            let mut terminal = Terminal::new(TestBackend::new(width, 30)).unwrap();
+            settle(&mut app, &receiver, &mut terminal);
+            app.dispatch(Action::ToggleHelp);
+            app.update(|model| model.notice("Copied 1 line"));
+            app.render(&mut terminal).unwrap();
+            press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
+            assert_eq!(said(&app), left, "{width} cells wide");
+        }
     }
 
     /// Once the model asked to quit, a key after it in the same batch does nothing, as the
@@ -2560,11 +2604,11 @@ mod tests {
         let (x, y) = find_cell(&terminal, 0, "self.balances.iter()");
         let word = x + 5;
         select_cells(&mut app, &receiver, &mut terminal, (word, y), (word + 7, y));
-        let status = app.model().status.clone();
+        let status = said(&app);
         for miss in [word - 1, word + 8] {
             assert_eq!(right_copy(&mut app, miss, y), None, "beside it, at {miss}");
         }
-        assert_eq!(app.model().status, status, "a miss says nothing");
+        assert_eq!(said(&app), status, "a miss says nothing");
         app.dispatch(Action::Copy);
         let by_y = app.take_outgoing();
         for hit in [word, word + 7] {
@@ -2797,7 +2841,7 @@ mod tests {
         app.update(|model| model.show_file("src/engine.rs"));
         settle(&mut app, &receiver, &mut terminal);
         app.dispatch(Action::FocusDiff);
-        app.update(|model| model.notice("Copied 1 line."));
+        app.update(|model| model.notice("Copied 1 line"));
         settle(&mut app, &receiver, &mut terminal);
         let panes = app.panes.unwrap();
         let (place, _) = review_ui::paint::bars::hunk_place(app.model()).unwrap();
@@ -2812,7 +2856,7 @@ mod tests {
         let model = app.model();
         let palette = review_ui::paint::Palette::of(model);
         let status = review_ui::paint::bars::status_text(model, &palette, Instant::now());
-        assert!(status.starts_with("Copied 1 line."), "{status}");
+        assert!(status.starts_with("Copied 1 line"), "{status}");
         assert!(line.trim_end().ends_with(&status), "{line}");
         assert_eq!(line.chars().count() - line.trim_end().chars().count(), 1);
         let hints = screen(&terminal).swap_remove(usize::from(panes.hints.y));
@@ -2863,21 +2907,21 @@ mod tests {
         };
         let notice = " revision 2 available · R switches ";
 
-        // Too narrow for both, the newer revision makes way for the refusal, which is cut at
-        // its end a cell short of the row's end; the place stays whole at the code's edge.
+        // Too narrow for both, the newer revision makes way for the refusal; the place stays
+        // whole at the code's edge.
         let line = row(&terminal);
         assert_eq!(cell_of(&terminal, panes.status.y, &place), panes.main.x + 1);
         assert!(
-            line.contains(&format!("{place}  Press R to switch to the newer revisi")),
+            line.ends_with("  Not marked: newer revision (R) "),
             "{line}"
         );
         assert!(!line.contains("R switches"), "{line}");
-        assert!(line.ends_with("… "), "{line}");
 
         // A message other than a refusal makes way for the newer revision instead, a wide
-        // character cut whole.
+        // character cut whole; the key before it answers the frame that showed the refusal.
         // A fresh screen, as a terminal shows a wide character over both its cells, which a
         // test backend's diff leaves as they were.
+        app.dispatch(Action::FocusDiff);
         app.update(|model| model.notice("漢字".repeat(30)));
         let mut terminal = Terminal::new(TestBackend::new(76, 20)).unwrap();
         settle(&mut app, &receiver, &mut terminal);
@@ -2897,9 +2941,7 @@ mod tests {
         let panes = app.panes.unwrap();
         let line = screen(&terminal).swap_remove(usize::from(panes.status.y));
         assert!(
-            line.contains(&format!(
-                "Press R to switch to the newer revision before reviewing.  {notice}"
-            )),
+            line.contains(&format!("Not marked: newer revision (R)  {notice}")),
             "{line}"
         );
     }
@@ -3838,7 +3880,7 @@ mod tests {
         );
         let (x, y) = find_cell(&terminal, 0, "Ctrl+P");
         assert_eq!(double_click(&mut app, x + 1, y).as_deref(), Some("Ctrl+P"));
-        assert_eq!(app.model().status, "Copied 1 line.");
+        assert_eq!(said(&app), ["Copied 1 line"]);
         press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
 
         // The list takes the keys, so `y` copies rather than types.
@@ -3906,7 +3948,7 @@ mod tests {
         app.dispatch(Action::OpenSettings);
         settle(&mut app, &receiver, &mut terminal);
         let (x, y) = find_cell(&terminal, 0, "compact");
-        let status = app.model().status.clone();
+        let status = said(&app);
 
         mouse_at(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
         mouse_at(&mut app, MouseEventKind::ScrollDown, x, y);
@@ -3917,12 +3959,15 @@ mod tests {
             "the list scrolled"
         );
         mouse_at(&mut app, MouseEventKind::Up(MouseButton::Left), x, y);
-        assert_eq!(app.model().status, status, "nothing applied");
+        assert_eq!(said(&app), status, "nothing applied");
 
         let (x, y) = find_cell(&terminal, 0, "compact");
         mouse_at(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
         mouse_at(&mut app, MouseEventKind::Up(MouseButton::Left), x, y);
-        assert_eq!(app.model().status, "Density compact.");
+        assert_eq!(
+            app.model().look().density,
+            review_ui::config::Density::Compact
+        );
     }
 
     /// With `[keys] Copy = ["alt-y"]`, Alt+Y in the picker's query copies what is selected in

@@ -50,12 +50,11 @@ use crate::state::Snapshot;
 use crate::text::TextPos;
 
 /// What a key that would record something answers while the review state is checked.
-pub(super) const CHECKING: &str =
-    "The review state is still being checked; marks work once it shows.";
+pub(super) const CHECKING: &str = "Not marked: still checking";
 
 /// What the overview, the pickers and go to definition answer while the review state is
 /// checked, since they read the verified review.
-pub(super) const WAITS: &str = "The review state is still being checked; this works once it shows.";
+pub(super) const WAITS: &str = "Still checking";
 
 /// How many times the opening capture is taken again when git moved while it was taken.
 const ATTEMPTS: u32 = 5;
@@ -102,6 +101,9 @@ pub(super) struct Pending {
     /// The newest confirmed capture asked for, by the count of those asked for so far: only
     /// its outcome lands.
     request: u64,
+    /// What the opening waits for, as the status line says it, once the checkout could not be
+    /// captured: it is tried again until it can.
+    waits: Option<String>,
     /// Where the reviewer was, for a review with no recorded revision to restore it in: it is
     /// restored once the verified review shows.
     view_state: Option<ViewState>,
@@ -293,6 +295,7 @@ impl Pending {
                 replayed: true,
                 comparing: None,
                 request: 0,
+                waits: None,
                 view_state: None,
             });
         };
@@ -327,6 +330,7 @@ impl Pending {
             replayed: false,
             comparing: None,
             request: 0,
+            waits: None,
             view_state: None,
         })
     }
@@ -339,7 +343,7 @@ impl Pending {
     /// What a key that would record something answers.
     pub(super) fn refusal(&self) -> String {
         match &self.failed {
-            Some(why) => format!("Not marked: the review state could not be checked: {why}"),
+            Some(why) => format!("Not marked: {why}"),
             None => CHECKING.to_owned(),
         }
     }
@@ -442,7 +446,7 @@ fn confirm(
         let history = review
             .history_for_display(&|_| {})
             .map_err(|err| Unverified::of(&err))?;
-        let opening = Opening::read(review, &history, None, Vec::new(), busy, false);
+        let opening = Opening::read(review, None, Vec::new(), busy, false);
         Ok((history, opening))
     };
     let (history, opening) = loop {
@@ -458,14 +462,7 @@ fn confirm(
                     subject,
                     filtered,
                 } = *captured;
-                let opening = Opening::read(
-                    review,
-                    &history,
-                    Some(subject),
-                    filtered,
-                    None,
-                    given.unknown(),
-                );
+                let opening = Opening::read(review, Some(subject), filtered, None, given.unknown());
                 if opening.association.as_ref() != given.asked() {
                     return Err(Unverified::Moved(opening.association));
                 }
@@ -500,12 +497,7 @@ impl Model {
     /// when the cache did not hold them; without a recorded revision, shows empty panes and
     /// restores the selection once the verified review shows.
     #[tracing::instrument(skip_all)]
-    pub(super) fn show_pending(
-        &mut self,
-        mut first: Pending,
-        view_state: ViewState,
-        found: Option<&str>,
-    ) {
+    pub(super) fn show_pending(&mut self, mut first: Pending, view_state: ViewState) {
         let analyzed = first.analysis.is_some();
         let record = first.record.clone();
         self.blobs.texts.extend(std::mem::take(&mut first.texts));
@@ -519,12 +511,10 @@ impl Model {
         self.request_texts();
         self.refresh_tree();
         let Some(record) = record else {
-            self.say_opened(found);
             self.confirm_opening();
             return;
         };
         self.restore_view_state(view_state);
-        self.say_opened(found);
         self.request_syntax();
         if analyzed {
             self.replay_history();
@@ -718,11 +708,10 @@ impl Model {
                 self.confirm_opening();
             }
             Err(Unverified::Retry(busy)) => {
-                let message = busy.map_or_else(
-                    || "Waiting for the checkout to settle…".to_owned(),
-                    |busy| format!("Waiting for Git ({busy})…"),
-                );
-                self.set_status(message);
+                checking.waits = Some(busy.map_or_else(
+                    || "Waiting for the checkout…".to_owned(),
+                    |busy| format!("Waiting for git: {busy}…"),
+                ));
                 self.after(
                     RETRY_DELAY,
                     Subject::Always(Because::Clock),
@@ -743,6 +732,11 @@ impl Model {
         };
         checking.comparing = None;
         self.confirm_opening();
+    }
+
+    /// What the opening waits for, while the checkout cannot be captured.
+    pub(crate) fn opening_waits(&self) -> Option<&str> {
+        self.checking.as_ref()?.waits.as_deref()
     }
 
     /// Whether what a job brought for the pending view waits for the next frame.
@@ -778,7 +772,7 @@ impl Model {
                     .checking
                     .as_mut()
                     .and_then(|checking| checking.view_state.take());
-                return self.show_verified(*verified, view_state, None);
+                return self.show_verified(*verified, view_state);
             }
             Arrived::Verified(Err(unverified)) => unverified,
         };
@@ -794,7 +788,7 @@ impl Model {
                 self.effect(Effect::Log(format!(
                     "could not check the review state: {why}"
                 )));
-                self.fail(format!("Could not check the review state: {why}"));
+                self.fail(format!("Not checked: {why}"));
                 why
             }
         };
@@ -831,14 +825,9 @@ impl Model {
 
     /// Shows `verified`, as the review opens with `view_state`, the folded folders and the
     /// place saved with the review, or in place of the pending view, keeping the file it
-    /// showed; `found` is how the review was found, when its capture says nothing.
+    /// showed.
     #[tracing::instrument(skip_all)]
-    pub(super) fn show_verified(
-        &mut self,
-        verified: Verified,
-        view_state: Option<ViewState>,
-        found: Option<String>,
-    ) {
+    pub(super) fn show_verified(&mut self, verified: Verified, view_state: Option<ViewState>) {
         let Verified {
             history,
             revision,
@@ -885,11 +874,6 @@ impl Model {
         if self.mode == Mode::Buffer {
             self.reopen_buffer(buffer);
         }
-        let found = match &opening {
-            Some(opening) => opening.describe(self.view().and_then(|view| view.record())),
-            None => found,
-        };
-        self.say_opened(found.as_deref());
         self.request_syntax();
         self.start_live(follows, opening);
     }

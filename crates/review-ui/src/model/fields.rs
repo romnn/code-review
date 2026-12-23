@@ -131,51 +131,44 @@ impl Model {
     /// Nothing happens when the text is what the field holds already, so a front end that
     /// echoes the model's text back never searches again.
     pub fn edit_field(&mut self, field: Field, text: &str) {
+        let held = match field {
+            Field::Filter => self.filter.as_ref().map(|filter| &filter.query),
+            Field::Find => self.find.as_ref().map(|find| &find.query),
+            Field::PickerQuery => self.picker.as_ref().map(|picker| &picker.query),
+            Field::SettingsSearch => self.settings_panel.as_ref().map(|panel| &panel.query),
+        };
+        if held.is_none_or(|held| held == text) {
+            return;
+        }
+        self.answer_frame();
         match field {
-            Field::Filter => {
-                if self
-                    .filter
-                    .as_ref()
-                    .is_none_or(|filter| filter.query == text)
-                {
-                    return;
+            // The tree narrows to the query, keeping the cursor on its node when it still
+            // shows and otherwise moving it to the nearest file that matches.
+            Field::Filter => self.reproject(|model| {
+                if let Some(filter) = &mut model.filter {
+                    text.clone_into(&mut filter.query);
                 }
-                // The tree narrows to the query, keeping the cursor on its node when it still
-                // shows and otherwise moving it to the nearest file that matches.
-                self.reproject(|model| {
-                    if let Some(filter) = &mut model.filter {
-                        text.clone_into(&mut filter.query);
-                    }
-                });
-            }
+            }),
             Field::Find => {
-                let Some(find) = self.find.as_mut().filter(|find| find.query != text) else {
-                    return;
-                };
-                text.clone_into(&mut find.query);
-                let target = find.target;
-                self.refresh_find(target);
-                self.find_step(true, true);
+                if let Some(find) = &mut self.find {
+                    text.clone_into(&mut find.query);
+                    let target = find.target;
+                    self.refresh_find(target);
+                    self.find_step(true, true);
+                }
             }
             Field::PickerQuery => {
-                let Some(picker) = self.picker.as_mut().filter(|picker| picker.query != text)
-                else {
-                    return;
-                };
-                text.clone_into(&mut picker.query);
-                let delay = picker.kind.debounce();
-                self.run_picker(delay);
+                if let Some(picker) = &mut self.picker {
+                    text.clone_into(&mut picker.query);
+                    let delay = picker.kind.debounce();
+                    self.run_picker(delay);
+                }
             }
             Field::SettingsSearch => {
-                let Some(panel) = self
-                    .settings_panel
-                    .as_mut()
-                    .filter(|panel| panel.query != text)
-                else {
-                    return;
-                };
-                text.clone_into(&mut panel.query);
-                self.settings_cursor_moved();
+                if let Some(panel) = &mut self.settings_panel {
+                    text.clone_into(&mut panel.query);
+                    self.settings_cursor_moved();
+                }
             }
         }
     }

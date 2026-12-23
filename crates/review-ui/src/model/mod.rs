@@ -70,6 +70,7 @@ mod preview;
 mod pulls;
 mod quit;
 mod remember;
+mod said;
 #[cfg(test)]
 mod scenarios;
 mod search;
@@ -88,12 +89,13 @@ pub use data::{DataRead, DataState};
 use effects::{Because, Highlighted, Outcome, Subject, TextsRead};
 pub use effects::{Completion, Driver, Effect, Job, SheetStep, Updated};
 pub use fields::{Field, FieldState};
-pub use live::{Replaced, abbreviated, base_note, branch_and_base};
+pub use live::{BaseNote, Replaced, abbreviated, base_note, branch_and_base};
 pub use pending::{Checking, Step};
 use pool::Lane;
 pub use presented::{FrameCoverage, KeyFocus, PresentedFrame};
 pub use pulls::Found;
 pub use quit::{QuitKind, Quitting};
+pub use said::Message;
 pub use select::{Clickable, DrawnRow, DrawnText, Hit, Pointer, Reach, TextPress, list_of};
 pub use sync::{Sync, SyncStep};
 pub use trust::Trust;
@@ -178,9 +180,9 @@ pub struct Loaded {
     pub review: Review,
     /// What the window shows first.
     pub initial: InitialReview,
-    /// How the review was found, such as following the checkout's working tree, which the
-    /// status line says when the review opens.
-    pub found: Option<String>,
+    /// Why the target's latest state was not recorded, as `cr`'s data is at its limit, so the
+    /// last recorded revision shows.
+    pub unrecorded: Option<String>,
 }
 
 /// How the opened review starts.
@@ -681,24 +683,16 @@ pub struct Model {
     pub sync: Sync,
     /// Whether the app was asked to quit, and whether it may.
     pub quitting: Quitting,
-    /// What the status line last said about quitting, so a note about a refused mark stays
-    /// until what quitting waits for changes.
-    quit_said: String,
     /// The pane widths and whether the files show.
     pub layout: PaneLayout,
-    /// The status line.
-    pub status: String,
+    /// What the status line says of what happened.
+    said: said::Said,
     /// The displays' loading states, which show only once their work lasts.
     pub(crate) loading: loading::Loadings,
-    /// Whether the status line says how the snapshot on screen stands, such as that a file is
-    /// done, which no longer holds once another capture shows; an action's outcome stays.
-    about_view: bool,
     /// Whether the diff is in scroll mode, where the hunk keys scroll a line.
     pub scroll_mode: bool,
     /// The place scroll mode began at, which Esc goes back to.
     scrolled_from: Option<cursor::On>,
-    /// When the status line last reported a failure, for tinting it.
-    pub failed_at: Option<Instant>,
     /// What the definition lookup that runs does.
     pub(crate) looking_up: Option<buffer::Looking>,
     /// Background reads of file text still running.
@@ -821,14 +815,11 @@ impl Model {
             pending: HashMap::new(),
             sync: Sync::default(),
             quitting: Quitting::No,
-            quit_said: String::new(),
             layout: settings.layout,
-            status: String::new(),
+            said: said::Said::default(),
             loading: loading::Loadings::default(),
             scroll_mode: false,
             scrolled_from: None,
-            failed_at: None,
-            about_view: false,
             looking_up: None,
             highlighting: 0,
             opening_unchanged: None,
@@ -883,7 +874,6 @@ impl Model {
             Ok(opened) => *opened,
             Err(err) => {
                 self.effect(Effect::Log(err.clone()));
-                self.set_status("The review could not be opened.");
                 self.phase = Phase::Failed(err);
                 return;
             }
@@ -893,7 +883,7 @@ impl Model {
             meta,
             view_state,
             ignored,
-            found,
+            unrecorded,
             trust,
             info,
             synced,
@@ -916,28 +906,24 @@ impl Model {
         self.phase = Phase::Ready;
         self.start_clock();
         self.associate(association);
+        // Said where the reviewer looks, rather than only on stderr.
+        if let Some(problem) = config_problem(&self.settings.problems) {
+            self.fail(problem);
+        }
+        if let Some(why) = unrecorded {
+            self.fail(why);
+        }
         match shows {
             pending::Shows::Verified(verified) => {
-                self.show_verified(*verified, Some(view_state), found);
+                self.show_verified(*verified, Some(view_state));
             }
             pending::Shows::SavedPullRequest(verified) => {
-                self.show_verified(*verified, Some(view_state), found);
+                self.show_verified(*verified, Some(view_state));
                 self.fetch_review();
             }
             pending::Shows::Pending(first) => {
-                self.show_pending(*first, view_state, found.as_deref());
+                self.show_pending(*first, view_state);
             }
-        }
-    }
-
-    /// Says on the status line how the review opened: a configuration problem first, as a
-    /// failure, then how it was `found`; see [`opening_status`].
-    fn say_opened(&mut self, found: Option<&str>) {
-        let (status, failed) = opening_status(found, &self.settings.problems);
-        if failed {
-            self.fail(status);
-        } else {
-            self.set_status(status);
         }
     }
 
@@ -1034,9 +1020,20 @@ impl Model {
             });
         let unknown = self.live.as_ref().is_some_and(live::Live::unknown);
         Some(match live::base_note(subject, unknown) {
-            Some(note) => format!("{directory} · {head}{number} · {note}"),
+            Some(note) => format!("{directory} · {head}{number} · {}", note.full),
             None => format!("{directory} · {head}{number}"),
         })
+    }
+
+    /// The last recorded revision, while it shows because no capture of the checkout could be
+    /// taken, as when git was busy as the review opened, or cr's data full.
+    #[must_use]
+    pub fn last_recorded(&self) -> Option<&review_core::RevisionRecord> {
+        let live = self.live.as_ref().filter(|_| self.is_checkout())?;
+        if live.subject().is_some() {
+            return None;
+        }
+        self.view()?.record()
     }
 
     /// Whether the review is of the checkout, whatever it holds.
@@ -1109,34 +1106,59 @@ impl Model {
             .map(|node| &node.counts)
     }
 
-    fn set_status(&mut self, status: impl Into<String>) {
-        self.status = status.into();
-        self.failed_at = None;
-        // A failure replaced no longer keeps the work's progress from showing.
-        self.loading.failed = false;
-        self.about_view = false;
-        self.answered();
+    /// How many messages the status line ever said.
+    pub(crate) fn said_count(&self) -> u64 {
+        self.said.count()
     }
 
-    /// Says how the snapshot on screen stands, such as which file is next to review: the status
-    /// clears once another capture shows, as it may no longer hold there.
-    fn set_view_status(&mut self, status: impl Into<String>) {
-        self.set_status(status);
-        self.about_view = true;
+    /// What the status line says of what happened, in the order it was said; see the `said`
+    /// module.
+    pub fn said(&self) -> impl Iterator<Item = &Message> {
+        self.said.of(self.shown)
     }
 
-    /// Says `status` in the status line, as the front end's own news: input it could not
-    /// take, for example.
-    pub fn notice(&mut self, status: impl Into<String>) {
-        self.set_status(status);
+    /// Says `news` in the status line, such as what was copied or, from the front end, input
+    /// it could not take.
+    pub fn notice(&mut self, news: impl Into<String>) {
+        self.said.say(news.into(), said::Kind::News);
     }
 
-    fn fail(&mut self, status: impl Into<String>) {
-        self.status = status.into();
-        self.failed_at = Some(Instant::now());
-        self.about_view = false;
-        self.loading.failed = true;
-        self.answered();
+    /// Says how the capture on screen stands, such as that all of it is reviewed, which the
+    /// reviewer's next input or another capture may change.
+    fn stands(&mut self, how: impl Into<String>) {
+        self.said.say(how.into(), said::Kind::Stands(self.shown));
+    }
+
+    /// Says why a review key marked nothing, which the reviewer must get to see.
+    fn refuse(&mut self, why: impl Into<String>) {
+        self.said.say(why.into(), said::Kind::Refusal);
+    }
+
+    /// Says what failed, which the reviewer must get to see.
+    fn fail(&mut self, failure: impl Into<String>) {
+        self.said
+            .say(failure.into(), said::Kind::Failure(Instant::now()));
+    }
+
+    /// Takes in input of the reviewer: it answers what the last frame showed, so the messages
+    /// that frame showed and a copy's flash end, and it may change how the capture stands and
+    /// move other text into the flash's range.
+    ///
+    /// An action, a press on text and text entered in a field do so themselves; a front end
+    /// calls it for every key, as one may do none of them, such as move a field's caret.
+    pub fn answer_frame(&mut self) {
+        self.selecting.copied = None;
+        let shown = self.presented_frame.as_ref().map_or(0, |frame| frame.said);
+        self.said.answer(shown);
+    }
+
+    /// The messages on the status line as one text, without what work does.
+    #[cfg(test)]
+    pub(crate) fn status(&self) -> String {
+        self.said()
+            .map(Message::text)
+            .collect::<Vec<_>>()
+            .join(" · ")
     }
 
     /// The look on screen: the preview of the settings list, or the applied look.
@@ -1320,7 +1342,7 @@ impl Model {
     /// `i`: opens the overview, which reads the verified review.
     fn open_overview(&mut self) {
         if self.checking.is_some() {
-            self.set_status(pending::WAITS);
+            self.notice(pending::WAITS);
             return;
         }
         self.open_overlay(Overlay::Overview);
@@ -1384,10 +1406,7 @@ impl Model {
             key: "comparison",
             value: height.into(),
         }];
-        self.save_config(
-            values,
-            "Could not remember the comparison's height".to_owned(),
-        );
+        self.save_config(values, "Height not saved".to_owned());
     }
 
     /// The cells the tree's widest row takes from its start to the end of its name, with every
@@ -1424,7 +1443,7 @@ impl Model {
                 value: layout.sidebar_visible.into(),
             },
         ];
-        self.save_config(values, "Could not remember the pane width".to_owned());
+        self.save_config(values, "Width not saved".to_owned());
     }
 
     /// Reads, in the background, the head text of the shown revision's files that are not
@@ -1779,7 +1798,7 @@ pub(super) struct Opened {
     view_state: crate::folders::ViewState,
     /// Why the saved view state was ignored, for the developer's log.
     ignored: Option<String>,
-    found: Option<String>,
+    unrecorded: Option<String>,
     /// Whether tools may run in the checkout.
     trust: Trust,
     info: Option<review_core::ReviewInfo>,
@@ -1802,7 +1821,7 @@ fn open(opener: Opener, live: bool, generation: Arc<AtomicU64>) -> Result<Opened
     let Loaded {
         review,
         initial,
-        found,
+        unrecorded,
     } = opener()?;
     let checkout = review.checkout_review().map_err(|err| live::causes(&err))?;
     let trust = tracing::info_span!("read_trust").in_scope(|| trust::trust_of(checkout.as_ref()));
@@ -1860,7 +1879,7 @@ fn open(opener: Opener, live: bool, generation: Arc<AtomicU64>) -> Result<Opened
         meta,
         view_state,
         ignored,
-        found,
+        unrecorded,
         trust,
         info,
         synced,
@@ -1883,27 +1902,15 @@ fn association(
     }
 }
 
-/// The status line when a review opens, and whether it reports a failure: a configuration
-/// problem first, where the reviewer looks rather than only on stderr; then how the review was
-/// found, as for the current branch's pull request.
-fn opening_status(found: Option<&str>, problems: &[String]) -> (String, bool) {
-    let mut parts = Vec::new();
-    if let Some(problem) = problems.first() {
-        let more = match problems.len() - 1 {
-            0 => String::new(),
-            more => format!(" ({} on stderr)", plural(more, "more problem")),
-        };
-        parts.push(format!("Configuration: {problem}{more}"));
-    }
-    if let Some(found) = found {
-        let mut letters = found.chars();
-        parts.extend(
-            letters
-                .next()
-                .map(|first| first.to_uppercase().chain(letters).collect::<String>()),
-        );
-    }
-    (parts.join(" · "), !problems.is_empty())
+/// The first of the configuration's `problems` as the status line says it when a review
+/// opens, with how many more stderr has.
+fn config_problem(problems: &[String]) -> Option<String> {
+    let (problem, others) = problems.split_first()?;
+    let more = match others.len() {
+        0 => String::new(),
+        more => format!(" (+{more} on stderr)"),
+    };
+    Some(format!("config.toml: {problem}{more}"))
 }
 
 /// The head text of the regular files of `analysis` that `wanted` picks, by blob, for context

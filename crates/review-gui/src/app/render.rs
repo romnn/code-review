@@ -1493,12 +1493,16 @@ impl ReviewApp {
     /// bottom-left corner and the status at its right end, then the version and which revision
     /// shows and how fresh it is at the left and the keys of this mode at the right, `? keys`
     /// last at the edge.
-    fn render_bars(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_bars(
+        &self,
+        status: bars::Status,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let colors = self.palette();
         let small = self.sizes().ui_size();
         let bars::BottomBar { label, hints } = self.bottom_bar(window, &colors);
         let status_left = self.code_left(window) + STATUS_PADDING;
-        let status = self.status_line(window, &colors);
         let divided = !hints.is_empty();
         let last = label.len().saturating_sub(1);
         let piece = |row, piece| self.around_piece(Pane::Bars, row, piece);
@@ -1919,6 +1923,7 @@ impl ReviewApp {
         diff: Rc<FrameCell<Range<usize>>>,
         buffer: Rc<FrameCell<Range<usize>>>,
         picker: Rc<FrameCell<Range<usize>>>,
+        said: u64,
         platform_draw: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -1955,6 +1960,7 @@ impl ReviewApp {
                                 diff,
                                 buffer: buffer.take(),
                                 picker: picker.take(),
+                                said,
                             });
                             if let Some((field, id, text)) = this.field_selection(cx) {
                                 frame.field_selection(field, id, text);
@@ -2029,7 +2035,13 @@ impl Render for ReviewApp {
                 .child(self.render_diff(RowCoverage(Rc::clone(&diff)), cx))
                 .into_any_element()
         };
-        let bars = self.render_bars(window, cx);
+        let status = self.status_line(window, &colors);
+        let said = match self.overlay {
+            // Either can be as high as the window, over the status line.
+            Some(Overlay::Help | Overlay::Overview) => 0,
+            _ => status.said,
+        };
+        let bars = self.render_bars(status, window, cx);
         let find_bar = self.render_find_bar();
         let overlay = match self.overlay {
             Some(Overlay::Help) => Some(self.render_help(window).into_any_element()),
@@ -2115,7 +2127,7 @@ impl Render for ReviewApp {
                     }),
             )
             .children(self.render_settings(window, cx))
-            .child(self.relayout_check(diff, buffer, picker, platform_draw, cx))
+            .child(self.relayout_check(diff, buffer, picker, said, platform_draw, cx))
             .child(Self::around_check(cx))
             .child(Self::focus_follower(cx));
         window_border().child(content)

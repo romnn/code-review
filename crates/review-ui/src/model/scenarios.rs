@@ -1145,7 +1145,7 @@ fn assert_space_takes(host: &mut Host, marked: &[usize]) {
     let changed: Vec<usize> = (0..before.len())
         .filter(|&screen| before[screen] != after[screen])
         .collect();
-    assert_eq!(changed, marked, "{}", host.model().status);
+    assert_eq!(changed, marked, "{}", host.model().status());
 }
 
 /// Stepping with `j` across a block that reads as one change, each selected hunk's bar is heavy
@@ -1388,8 +1388,8 @@ fn a_hunk_shows_by_its_code_not_its_header_or_context() {
         );
         host.dispatch(Action::ToggleApprove);
         let model = host.model();
-        assert!(model.pending.is_empty(), "{}", model.status);
-        assert!(model.status.contains("off screen"), "{}", model.status);
+        assert!(model.pending.is_empty(), "{}", model.status());
+        assert!(model.status().contains("off screen"), "{}", model.status());
         // Space showed its code, and the next one approves it.
         host.review_frame();
         let model = host.model();
@@ -1410,5 +1410,5 @@ fn a_hunk_shows_by_its_code_not_its_header_or_context() {
     host.review_frame();
     assert_eq!(host.model().hunk(), None);
     host.dispatch(Action::ToggleApprove);
-    assert!(host.model().pending.is_empty(), "{}", host.model().status);
+    assert!(host.model().pending.is_empty(), "{}", host.model().status());
 }

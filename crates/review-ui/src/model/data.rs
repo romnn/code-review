@@ -40,7 +40,9 @@ use review_core::structure::{
     diff_yaml,
 };
 use review_core::syntax::Language;
-use review_core::{Changes, Collapse, LineBytes, Review, Side, Standing, UnitId, UnitsShown};
+use review_core::{
+    Changes, Collapse, LineBytes, Review, RevisionView, Side, Standing, UnitId, UnitsShown,
+};
 
 use super::compare::{Pair, Running, read};
 use super::effects::{Because, Outcome, Subject};
@@ -295,6 +297,16 @@ impl Model {
         }
     }
 
+    /// Whether `unit` still needs the reviewer: a mark still saving decides, and otherwise
+    /// where it stands as `view` has it saved.
+    pub(super) fn unit_open(&self, view: Option<&RevisionView<'_>>, unit: UnitId) -> bool {
+        self.pending
+            .get(&unit)
+            .map(|&verdict| crate::state::pending_standing(verdict))
+            .or_else(|| view?.standing(unit).ok())
+            .is_none_or(Standing::needs_review)
+    }
+
     /// How many units the data view leaves to the text, while it shows.
     fn text_only_count(&self) -> usize {
         self.rows
@@ -450,13 +462,7 @@ impl Model {
                                 }
                             },
                         ),
-                        // A mark still saving decides before the saved standing.
-                        open: self
-                            .pending
-                            .get(&unit)
-                            .map(|&verdict| crate::state::pending_standing(verdict))
-                            .or_else(|| view.review().and_then(|review| review.standing(unit).ok()))
-                            .is_none_or(Standing::needs_review),
+                        open: self.unit_open(view.review(), unit),
                     })
                     .collect();
                 let hidden = self.data.orders_hidden.contains(path).then(|| {
@@ -527,7 +533,7 @@ impl Model {
             .filter(|_| self.shows_data())
             .map(str::to_owned)
         else {
-            self.set_status("Only a data view shows key reorders.");
+            self.notice("Only for a data view");
             return;
         };
         let hidden = if self.data.orders_hidden.remove(&path) {
@@ -543,11 +549,9 @@ impl Model {
         } else {
             self.data.select_first_entry(&self.rows);
         }
-        self.set_status(if hidden {
-            "Key reorders hidden: the hunks that make them show only in the text view."
-        } else {
-            "Key reorders show."
-        });
+        if hidden {
+            self.stands("Key reorders hidden");
+        }
     }
 
     /// `d`: shows the selected JSON, TOML or YAML file's changes by path in place of its text,
@@ -556,7 +560,7 @@ impl Model {
         let path = match self.data_target() {
             Ok(path) => path,
             Err(why) => {
-                self.set_status(why);
+                self.notice(why);
                 return;
             }
         };
@@ -596,9 +600,7 @@ impl Model {
     /// The file `d` turns the data view on or off for: the shown file, when it has one.
     fn data_target(&self) -> Result<String, &'static str> {
         if self.folder.is_some() && self.diff_file().is_none() {
-            return Err(
-                "A folder's diff has no data view: open one of its JSON, TOML or YAML files.",
-            );
+            return Err("No data view for a folder");
         }
         let path = self.diff_file().ok_or(NOT_DATA)?;
         let laid = self.laid_out().ok_or(NOT_DATA)?;
@@ -622,17 +624,8 @@ impl Model {
         } else {
             here.checked_sub(1).and_then(|before| stops.get(before))
         };
-        let (next, none) = (next.map(|stop| stop.entry), stops.is_empty());
-        match next {
-            Some(next) => self.select_entry(next),
-            None if none => {
-                self.set_status("The data is the same: there is no entry.");
-            }
-            None => self.set_status(if forward {
-                "This is the last entry."
-            } else {
-                "This is the first entry."
-            }),
+        if let Some(next) = next.map(|stop| stop.entry) {
+            self.select_entry(next);
         }
     }
 
@@ -783,7 +776,7 @@ impl Model {
                     .and_then(|data| data.text_only.get(index).copied())
             });
             if let Some(unit) = text_only {
-                self.show_text_at(&path, unit, None, "this hunk");
+                self.show_text_at(&path, unit, None);
             }
             return;
         };
@@ -823,10 +816,10 @@ impl Model {
             Some((unit, (side, line)))
         });
         let Some((unit, at)) = target else {
-            self.set_status("No hunk shows this entry's text.");
+            self.notice("No hunk shows its text");
             return;
         };
-        self.show_text_at(&path, unit, Some(at), &entry.title());
+        self.show_text_at(&path, unit, Some(at));
     }
 
     /// Shows the text of the lockfile at `path` at the first hunk that changes a line of what
@@ -841,7 +834,7 @@ impl Model {
                 .as_ref()
                 .and_then(|data| data.text_only.first().copied());
             if let Some(unit) = outside {
-                self.show_text_at(path, unit, None, "the hunks outside the packages");
+                self.show_text_at(path, unit, None);
             }
             return;
         };
@@ -856,24 +849,18 @@ impl Model {
                 })
         });
         let Some((unit, at)) = target else {
-            self.set_status("No hunk shows this package's text.");
+            self.notice("No hunk shows its text");
             return;
         };
-        self.show_text_at(path, unit, Some(at), change.name());
+        self.show_text_at(path, unit, Some(at));
     }
 
-    /// Shows the text of the data file at `path` at the hunk of `unit`, and says it shows
-    /// `what`: with `at`, its hunk that holds that line of that version, the line in view, and
-    /// else its first hunk.
+    /// Shows the text of the data file at `path` at the hunk of `unit`: with `at`, its hunk that
+    /// holds that line of that version, the line in view, and else its first hunk.
     ///
     /// The hunk shows its code: unfolded where the reviewer folded it or it folds as approved,
     /// and a noise file's change expanded from its rule.
-    fn show_text_at(&mut self, path: &str, unit: UnitId, at: Option<(Side, usize)>, what: &str) {
-        let view = if self.shows_packages() {
-            "packages"
-        } else {
-            "data"
-        };
+    fn show_text_at(&mut self, path: &str, unit: UnitId, at: Option<(Side, usize)>) {
         self.data.chosen.insert(path.to_owned(), false);
         self.open_unit(unit);
         let noise = self
@@ -889,10 +876,6 @@ impl Model {
         self.pending_nav.set_destination(Some(destination));
         self.request_layout();
         self.revealed();
-        self.set_status(format!(
-            "Showing the text of {what} · {} shows the {view} again",
-            self.data_key()
-        ));
     }
 
     /// Why the review keys mark nothing on a lockfile's packages, which leave every package's
@@ -900,8 +883,7 @@ impl Model {
     /// mark.
     pub(super) fn packages_refusal(&self) -> Option<Refusal> {
         self.shows_packages().then(|| Refusal {
-            message: "Not marked: packages mark nothing; their text shows, where the keys mark."
-                .to_owned(),
+            message: "Not marked: review the text".to_owned(),
             reveal: None,
             text: true,
         })
@@ -926,30 +908,23 @@ impl Model {
     /// Why no mark is taken in a review buffer while its file's diff shows the data: the
     /// buffer then shows no hunks, and the data view approves only what it shows.
     pub(super) fn data_refusal(&self) -> Option<String> {
-        (self.shows_data() && self.mode == Mode::Buffer).then(|| {
-            "The diff shows the data view: leave the file to mark from it, or press d there to \
-             show the text."
-                .to_owned()
-        })
+        (self.shows_data() && self.mode == Mode::Buffer)
+            .then(|| "Not marked: its diff shows data".to_owned())
     }
 
     /// Why `gA` approves nothing while a data view shows: it would approve the units the view
     /// lists as needing the text.
     pub(super) fn committed_refusal(&self) -> Option<String> {
-        self.shows_data().then(|| {
-            format!(
-                "Not approved: the data view shows; press {} to show the text, then gA.",
-                self.data_key()
-            )
-        })
+        self.shows_data()
+            .then(|| "Not marked: review the text".to_owned())
     }
 }
 
 /// What a file without a data view is told.
-const NOT_DATA: &str = "Only a JSON, TOML or YAML file has a data view.";
+const NOT_DATA: &str = "No data view for this file";
 
 /// What a template named as YAML is told.
-const TEMPLATE: &str = "A template has no data view: its text is YAML only once it is rendered.";
+const TEMPLATE: &str = "No data view for a template";
 
 /// How `path`'s data view compares its versions, by its name, or why it has none.
 fn compares(path: &str) -> Result<Compares, &'static str> {
@@ -982,14 +957,13 @@ fn data_pair(view: &rows::Source<'_>, path: &str) -> Result<DataPair, &'static s
         .first()
         .and_then(|&unit| view.file(unit).ok())
         .ok_or(NOT_DATA)?;
-    let both = "Only a JSON, TOML or YAML file changed on both sides has a data view.";
     let (old, new) = match (&file.old, &file.new) {
         (Some(old), Some(new)) => (Some(old), Some(new)),
         (old, new) if compares == Compares::Packages => (old.as_ref(), new.as_ref()),
-        _ => return Err(both),
+        _ => return Err(NOT_DATA),
     };
     if ![old, new].into_iter().flatten().all(super::is_regular) {
-        return Err(both);
+        return Err(NOT_DATA);
     }
     Ok(DataPair {
         blobs: Pair {

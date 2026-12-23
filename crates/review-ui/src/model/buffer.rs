@@ -185,11 +185,11 @@ impl Model {
             .and_then(|&unit| view.file(unit).ok())
             .and_then(|file| file.new.clone())
         else {
-            self.set_status("This file was deleted; only its diff shows it.");
+            self.notice("The file is deleted");
             return;
         };
         let Some(lines) = self.blobs.texts.get(&head.oid).cloned() else {
-            self.set_status("This file is binary or not read yet.");
+            self.notice("Binary, or not read yet");
             return;
         };
         // A data view's selected entry opens at its first line in the new version.
@@ -498,26 +498,22 @@ impl Model {
     /// past it.
     pub(super) fn definition_at(&mut self, cursor: TextPos) {
         if !self.settings.language_servers {
-            self.set_status(
-                "Go to definition is off: language servers never start while [lsp] enabled = \
-                 false in config.toml.",
-            );
+            self.notice("Language servers are off in config.toml");
             return;
         }
         if self.checking.is_some() {
-            self.set_status(super::pending::WAITS);
+            self.notice(super::pending::WAITS);
             return;
         }
         if let Some(why) = self.not_on_disk() {
-            self.set_status(why);
+            self.notice(why);
             return;
         }
         if self.trust.deciding() {
-            self.set_status("Trust is being checked; press g d again in a moment.");
+            self.notice("Still checking trust");
             return;
         }
         if self.looking_up.is_some() {
-            self.set_status("A definition lookup is still running.");
             return;
         }
         let Some(buffer) = &self.buffer else {
@@ -531,7 +527,7 @@ impl Model {
             .iter()
             .all(|word| !(word.start <= col && col < word.end))
         {
-            self.set_status("Put the cursor on a name to go to its definition.");
+            self.notice("No name under the cursor");
             return;
         }
         let Some(head) = self
@@ -583,7 +579,6 @@ impl Model {
             // Another key came first, which went on to something else.
             Ok(()) if self.trust_resumes.is_none() => {}
             Ok(()) if self.trust == Trust::Denied => {
-                self.set_status("");
                 self.set_overlay(Some(super::Overlay::Trust));
             }
             Ok(()) => {
@@ -606,20 +601,14 @@ impl Model {
                     generation,
                 };
                 if self.take_reading(reading) {
-                    self.fail(
-                        "Go to definition: trust in this checkout no longer applies, as when \
-                         another window revoked it, so its language servers stopped.",
-                    );
+                    self.fail("Trust no longer applies");
                 }
             }
             // Only a lookup that the end of the review refused lands so, and the end says why.
             Err(Unanswered::Stale) => {}
             Err(Unanswered::Replaced(replaced)) => self.stop(replaced, false),
-            Err(Unanswered::Moved) => self.fail(
-                "Go to definition needs the code on disk, which no longer matches what shows; \
-                 press r, then g d again.",
-            ),
-            Err(Unanswered::Failed(err)) => self.fail(format!("Go to definition: {err}")),
+            Err(Unanswered::Moved) => self.fail("The code on disk changed (r)"),
+            Err(Unanswered::Failed(err)) => self.fail(format!("No definition: {err}")),
         }
     }
 
@@ -635,11 +624,7 @@ impl Model {
         let same = current.title() == found.path;
         if same && current.lines.lines != found.lines.lines {
             self.buffer = Some(current);
-            self.fail(format!(
-                "Go to definition: {} on disk is not what shows, so the definition is not shown \
-                 there.",
-                found.path
-            ));
+            self.fail("The code on disk changed (r)");
             return;
         }
         let mut next = if same {
@@ -667,7 +652,6 @@ impl Model {
             self.set_buffer(Some(next));
         }
         self.reveal_buffer_cursor();
-        self.set_status(format!("{}:{}", found.path, found.line + 1));
     }
 
     /// `Ctrl+O`: back to the buffer a definition jump left.
@@ -832,9 +816,9 @@ fn on_disk(parts: &Parts, shown: &review_core::ObjectId) -> Result<(), Unanswere
     match checkout_of(parts)?.tree_on_disk() {
         Ok(tree) if tree == *shown => Ok(()),
         Ok(_) => Err(Unanswered::Moved),
-        Err(review_core::Error::GitBusy(busy)) => Err(Unanswered::Failed(format!(
-            "git is busy ({busy}); press g d again once it finishes"
-        ))),
+        Err(review_core::Error::GitBusy(busy)) => {
+            Err(Unanswered::Failed(format!("git is busy ({busy})")))
+        }
         Err(err) => Err(super::live::replaced(&err)
             .map_or_else(|| Unanswered::Failed(err.to_string()), Unanswered::Replaced)),
     }

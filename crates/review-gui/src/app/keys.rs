@@ -38,7 +38,7 @@ use review_ui::keymap::Binding;
 use review_ui::keys::{
     KeyDown, Keystroke, Matcher, Modifiers, Outcome, Replay, Resolution, Target,
 };
-use review_ui::model::{Action, Field, KeyFocus};
+use review_ui::model::{Action, Field, KeyFocus, Model};
 
 use super::ReviewApp;
 
@@ -161,6 +161,7 @@ impl ReviewApp {
             };
             return self.resolve_key(&key, None, window, cx);
         }
+        self.update_model(window, cx, Model::answer_frame);
         let focus = self.presented_focus();
         if focus.field().is_none() {
             return false;

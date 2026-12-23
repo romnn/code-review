@@ -1145,9 +1145,12 @@ mod tests {
             frame(cx, handle);
             std::thread::sleep(Duration::from_millis(5));
         }
+        // The next key answers the frame that showed the mark's failure, which ends it.
+        frame(cx, handle);
         cx.update(|cx| {
             window
                 .update(cx, |app, window, cx| {
+                    app.dispatch(Action::FocusDiff, window, cx);
                     app.update_model(window, cx, |model| model.notice("漢字".repeat(30)));
                 })
                 .unwrap();

@@ -283,15 +283,6 @@ pub(super) struct Highlighted {
     pub(super) syntax: HashMap<SyntaxKey, Arc<SideSyntax>>,
 }
 
-/// Whether an outcome's subject still shows.
-enum Freshness {
-    /// It shows: the outcome lands.
-    Current,
-    /// It no longer shows: the outcome is dropped, and the note, when there is one, says so on
-    /// the status line, where the reviewer waits for it.
-    Stale(Option<&'static str>),
-}
-
 /// One thing the model asks of its front end.
 pub enum Effect {
     /// Runs the job in the background and hands its completion to [`Driver::complete`] on the
@@ -466,13 +457,8 @@ impl Model {
     pub(super) fn complete(&mut self, completion: Completion) {
         let Completion { subject, outcome } = completion;
         self.ended(&outcome);
-        match self.freshness(subject, &outcome) {
-            Freshness::Current => self.land(*outcome),
-            Freshness::Stale(note) => {
-                if let Some(note) = note {
-                    self.set_status(note);
-                }
-            }
+        if self.still_shows(subject, &outcome) {
+            self.land(*outcome);
         }
     }
 
@@ -537,20 +523,18 @@ impl Model {
 
     /// Whether `subject` still shows for `outcome`; an outcome that ends the review lands
     /// whatever shows.
-    fn freshness(&self, subject: Subject, outcome: &Outcome) -> Freshness {
+    fn still_shows(&self, subject: Subject, outcome: &Outcome) -> bool {
         if outcome.replaced().is_some() {
-            return Freshness::Current;
+            return true;
         }
-        let current = match subject {
+        match subject {
             Subject::Always(_) => true,
             Subject::Search(generation) => self.picker_generation() == Some(generation),
             Subject::Picker(id) => self.picker.as_ref().is_some_and(|picker| picker.id == id),
             Subject::Lookup(lookup) => {
                 let shown = self.buffer.as_ref().map(|buffer| (buffer.id, self.shown));
                 if shown != Some((lookup.buffer, lookup.shown)) {
-                    return Freshness::Stale(Some(
-                        "The definition lookup finished for a file no longer shown.",
-                    ));
+                    return false;
                 }
                 // Trust was decided or denied during the lookup, even if granted again since:
                 // its answer says nothing, unless it is the denial the lookup found itself,
@@ -560,11 +544,6 @@ impl Model {
             }
             Subject::Shown(generation) => self.snapshot.is_some() && self.shown == generation,
             Subject::Watch => self.replaced.is_none() && !self.quitting.over(),
-        };
-        if current {
-            Freshness::Current
-        } else {
-            Freshness::Stale(None)
         }
     }
 

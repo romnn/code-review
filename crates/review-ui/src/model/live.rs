@@ -57,7 +57,7 @@ use super::pool::Lane;
 use super::present::{Anchor, RowKey, diff_anchor};
 use super::selected::BufferRestore;
 use super::sync::Tick;
-use super::{Effect, Mode, Model, Phase, Quitting};
+use super::{Effect, Mode, Model, Phase, plural};
 use crate::rows::FullText;
 use crate::state::{self, Snapshot};
 use crate::watch::Waited;
@@ -341,8 +341,6 @@ pub(crate) struct Live {
     subject: Option<review_core::Subject>,
     /// The paths the capture on screen kept at their staged version, under a filter driver.
     pub(super) filtered: Arc<[String]>,
-    /// The tree of the capture on screen, which tells a capture of the same code.
-    tree: Option<ObjectId>,
     /// The base and head the review's commits were last listed between.
     listed: Option<(Option<ObjectId>, Option<ObjectId>)>,
     /// Whether the reviewer asked for a capture with `r`, so its landing says so.
@@ -412,7 +410,6 @@ pub(super) struct Opening {
     filtered: Vec<String>,
     /// What git was busy with when the review opened, if it was.
     busy: Option<Busy>,
-    tree: Option<ObjectId>,
     /// The branch and upstream the capture saw.
     pub(super) association: Option<review_core::BranchIdentity>,
     commits: Option<Vec<Commit>>,
@@ -422,20 +419,18 @@ pub(super) struct Opening {
 }
 
 impl Opening {
-    /// Reads what the window needs about the opening capture `history` ends in, of `subject`,
-    /// which kept `filtered` at their staged version and was compared without the branch's
-    /// pull request when it is `unknown`, or about its last recorded revision when git was
-    /// `busy` or cr's data full: its tree, the branch and upstream, and the commits.
+    /// Reads what the window needs about the opening capture, of `subject`, which kept
+    /// `filtered` at their staged version and was compared without the branch's pull request
+    /// when it is `unknown`, or about the last recorded revision when git was `busy` or cr's
+    /// data full: the branch and upstream, and the commits.
     #[tracing::instrument(name = "read_opening", skip_all)]
     pub(super) fn read(
         review: &review_core::Review,
-        history: &History,
         subject: Option<review_core::Subject>,
         filtered: Vec<String>,
         busy: Option<Busy>,
         unknown: bool,
     ) -> Self {
-        let tree = provisional_or_tip_tree(review, history);
         let checkout = matches!(review.target(), ReviewTarget::Checkout { .. });
         let observed = subject.as_ref().filter(|_| checkout);
         let (association, unreadable) =
@@ -445,29 +440,10 @@ impl Opening {
             subject,
             filtered,
             busy,
-            tree,
             association,
             commits,
             unknown: unknown || unreadable,
         }
-    }
-}
-
-impl Opening {
-    /// How the review opened, for the status line: what it follows, or while git is busy, which
-    /// the bottom bar says, that the last revision recorded shows.
-    pub(super) fn describe(&self, record: Option<&review_core::RevisionRecord>) -> Option<String> {
-        if self.busy.is_some() {
-            return match &record?.branch {
-                Some(branch) => Some(format!("showing the last revision recorded, on {branch}")),
-                None => Some("showing the last revision recorded".to_owned()),
-            };
-        }
-        let subject = self.subject.as_ref()?;
-        Some(format!(
-            "following {}",
-            branch_and_base(subject, self.unknown)
-        ))
     }
 }
 
@@ -482,27 +458,50 @@ pub fn branch_and_base(subject: &review_core::Subject, unknown: bool) -> String 
         (None, None) => "detached".to_owned(),
     };
     match base_note(subject, unknown) {
-        Some(note) => format!("{head} · {note}"),
+        Some(note) => format!("{head} · {}", note.full),
         None => format!("{head} → {}", subject.base.name().unwrap_or("empty tree")),
     }
 }
 
-/// What the header says of the base when it is not what the branch's pull request names:
+/// What the header says of the base when it is not the one the branch should be compared with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BaseNote {
+    /// With room for all of it, such as `PR base unavailable · using origin/main`.
+    pub full: String,
+    /// In a narrow header, where it stands alone, such as `PR base unavailable`.
+    pub short: String,
+}
+
+/// What the header says of the base when it is not the one the branch should be compared with:
 /// `against origin/main · PR targets feat/a` when the checkout holds newer history of the
-/// default branch than the pull request's base has, or `PR base unavailable · using
-/// origin/main` when the capture was compared without the pull request, `unknown` as `gh`
-/// could not look it up.
+/// default branch than the pull request's base has, `PR base unavailable · using origin/main`
+/// when the capture was compared without the pull request, `unknown` as `gh` could not look it
+/// up, or without its base, which the checkout lacks, and `history too shallow for origin/main`
+/// when the clone's history does not reach it.
 #[must_use]
-pub fn base_note(subject: &review_core::Subject, unknown: bool) -> Option<String> {
+pub fn base_note(subject: &review_core::Subject, unknown: bool) -> Option<BaseNote> {
+    if let review_core::BaseRef::Shallow { name } = &subject.base {
+        return Some(BaseNote {
+            full: format!("history too shallow for {name}"),
+            short: "history too shallow".to_owned(),
+        });
+    }
     let base = subject.base.name().unwrap_or("the empty tree");
-    if unknown {
-        return Some(format!("PR base unavailable · using {base}"));
+    if unknown || subject.missing_base.is_some() {
+        return Some(BaseNote {
+            full: format!("PR base unavailable · using {base}"),
+            short: "PR base unavailable".to_owned(),
+        });
     }
     match (&subject.ancestry, &subject.pull_request) {
-        (Some(review_core::Ancestry::Newer { .. }), Some(pull_request)) => Some(format!(
-            "against {base} · PR targets {}",
-            pull_request.base_branch
-        )),
+        (Some(review_core::Ancestry::Newer { .. }), Some(pull_request)) => {
+            let target = &pull_request.base_branch;
+            let branch = base.split_once('/').map_or(base, |(_, branch)| branch);
+            Some(BaseNote {
+                full: format!("against {base} · PR targets {target}"),
+                short: format!("→ {branch}, not {target}"),
+            })
+        }
         _ => None,
     }
 }
@@ -532,13 +531,6 @@ pub fn abbreviated(commit: &ObjectId) -> &str {
     commit.as_str().get(..7).unwrap_or(commit.as_str())
 }
 
-/// The tree of the head of `history`'s current revision.
-fn provisional_or_tip_tree(review: &review_core::Review, history: &History) -> Option<ObjectId> {
-    let tip = history.current()?;
-    let head = history.view(tip).ok()?.record()?.head.clone();
-    review.snapshots().tree_of(&head).ok()
-}
-
 /// What a wait for the working tree saw, with what waits on for the next wait.
 pub(super) struct WaitedFor {
     pub(super) waited: Waited,
@@ -560,8 +552,6 @@ pub(super) struct Captured {
     subject: Option<review_core::Subject>,
     /// The paths it kept at their staged version.
     filtered: Vec<String>,
-    /// Its tree.
-    tree: Option<ObjectId>,
     /// Its branch and upstream, for a review of a checkout on a branch.
     association: Option<review_core::BranchIdentity>,
     /// The commits between its base and head, when they are not the ones listed already.
@@ -610,20 +600,16 @@ impl Replaced {
     #[must_use]
     pub fn message(self) -> &'static str {
         match self {
-            Self::Clone => "This checkout was replaced by another clone; reopen cr to review it.",
-            Self::Log => "This review's event log was replaced; reopen cr to review it.",
+            Self::Clone => "The checkout was replaced: reopen cr",
+            Self::Log => "The review log was replaced: reopen cr",
         }
     }
 
     /// Says why a review key marked nothing.
     fn refusal(self) -> &'static str {
         match self {
-            Self::Clone => {
-                "Not marked: this checkout was replaced by another clone; reopen cr to review it."
-            }
-            Self::Log => {
-                "Not marked: this review's event log was replaced; reopen cr to review it."
-            }
+            Self::Clone => "Not marked: the checkout was replaced, reopen cr",
+            Self::Log => "Not marked: the review log was replaced, reopen cr",
         }
     }
 }
@@ -651,7 +637,6 @@ impl Model {
             subject,
             filtered,
             busy,
-            tree,
             association: found,
             commits,
             unknown,
@@ -666,7 +651,6 @@ impl Model {
             live.subject = subject;
             live.filtered = filtered.into();
             live.busy = busy;
-            live.tree = tree;
             live.unknown = unknown;
             if let Some(commits) = commits {
                 self.info = Some(ReviewInfo::Commits { commits });
@@ -892,14 +876,6 @@ impl Model {
         self.capture(false);
     }
 
-    /// Notes that the status line says something newer than the answer to a capture the
-    /// reviewer asked for, which then says nothing over it.
-    pub(super) fn answered(&mut self) {
-        if let Some(live) = &mut self.live {
-            live.asked = false;
-        }
-    }
-
     /// `r` on a review that follows the working tree: captures it again now, and looks up the
     /// branch's pull request; nothing is recorded.
     pub(super) fn recapture(&mut self) {
@@ -924,7 +900,7 @@ impl Model {
     /// which the engine records as shown, and checks under the review's lock.
     pub(super) fn refusal(&self) -> Option<&'static str> {
         if self.sync.step().is_some() {
-            return Some("Not marked while syncing the review. Try again when it finishes.");
+            return Some("Not marked: syncing");
         }
         self.replaced.map(Replaced::refusal)
     }
@@ -969,12 +945,12 @@ impl Model {
         }
         let mut status = vec![replaced.message()];
         if unsaved {
-            status.push("Marks not saved yet are lost.");
+            status.push("Unsaved marks are lost");
             if let Some(hint) = self.stop_quitting() {
                 status.push(hint);
             }
         }
-        self.fail(status.join(" "));
+        self.fail(status.join(". "));
     }
 
     /// Takes in a capture: keeps it to show with the next frame, and starts the capture asked
@@ -1034,9 +1010,12 @@ impl Model {
             }
             // The overview says what git is doing; what shows stays, and takes marks.
             Err(Missed::Busy(busy)) => live.busy = Some(busy),
-            // What shows stays, and the status line says why nothing new does, once.
+            // What shows stays, and the status line says why nothing new does, once and whenever
+            // the reviewer asks.
             Err(Missed::Full(full)) => {
-                if !std::mem::replace(&mut live.full, true) {
+                // The capture the reviewer asked for may still follow this one.
+                let asked = again.is_none() && std::mem::take(&mut live.asked);
+                if !std::mem::replace(&mut live.full, true) || asked {
                     self.fail(full);
                 }
             }
@@ -1045,6 +1024,7 @@ impl Model {
                 self.stop(replaced, false);
             }
             Err(Missed::Failed(err)) => {
+                live.asked &= again.is_some();
                 self.effect(Effect::Log(format!(
                     "could not capture the working tree: {err}"
                 )));
@@ -1165,7 +1145,6 @@ impl Model {
             texts,
             subject,
             filtered,
-            tree,
             association,
             commits,
             unknown,
@@ -1174,15 +1153,9 @@ impl Model {
         let (Some(old), Some(tip)) = (self.snapshot.clone(), history.current()) else {
             return;
         };
-        let old_tree = self.live.as_ref().and_then(|live| live.tree.as_ref());
-        let same_code = same_code(&old, old_tree, &history, tip, tree.as_ref());
-        let moved_to = subject
-            .as_ref()
-            .and_then(|subject| Some((subject.branch.clone()?, subject.head.clone()?)));
         let news = self.observe(Observation {
             subject,
             filtered,
-            tree,
             commits,
             unknown,
         });
@@ -1205,15 +1178,7 @@ impl Model {
                 self.refresh_tree();
                 self.rebuild();
             }
-            match news {
-                // Nothing replaces a failure that stopped the quitting.
-                _ if self.quitting == Quitting::Stopped => {}
-                Some(news) => self.set_status(news),
-                None if asked => {
-                    self.set_view_status("Up to date.");
-                }
-                None => {}
-            }
+            self.announce_capture(news, asked.then_some("Up to date"));
             return;
         }
         let Ok(view) = history.view_under(tip, old.policy) else {
@@ -1249,72 +1214,27 @@ impl Model {
         self.next_epoch();
         self.read_trust();
         self.request_syntax();
-        let changed = if same_code && news.is_some() {
-            None
-        } else {
-            self.what_changed(&view, moved_to.filter(|_| same_code))
-        };
-        self.announce_capture(news, changed, asked);
+        self.announce_capture(news, asked.then_some("Updated"));
     }
 
-    /// Says on the status line what the capture that shows now brought: `news` about its
-    /// subject and what `changed` about it.
+    /// Says on the status line what the capture that shows now brought: its `news`, or else the
+    /// `answer` to the reviewer who asked for it, since the edits may be out of view.
     ///
-    /// A capture that only brings edits says nothing, so the status line keeps the outcome of
-    /// the reviewer's last action; what it said about the snapshot before, such as that a file
-    /// is done, clears, since the header's progress tells how this one stands. A refresh the
-    /// reviewer `asked` for answers.
-    /// Nothing replaces a failure that stopped the quitting, which the reviewer must see.
-    fn announce_capture(&mut self, news: Option<String>, changed: Option<String>, asked: bool) {
-        if self.quitting == Quitting::Stopped {
-            return;
-        }
-        let status = match (news, changed) {
-            (Some(news), Some(changed)) => Some(format!("{news} {changed}")),
-            (news, changed) => news.or(changed),
-        };
-        match status {
-            Some(status) => self.set_status(status),
-            None if asked => {
-                self.set_view_status("Updated.");
-            }
-            None if self.about_view => self.set_status(""),
-            None => {}
-        }
-    }
-
-    /// What the status line says about the capture `view` that shows now: why there is nothing
-    /// to review in it, or that the branch only moved to `moved_to` with the code the same.
-    fn what_changed(
-        &self,
-        view: &RevisionView<'_>,
-        moved_to: Option<(String, ObjectId)>,
-    ) -> Option<String> {
-        let nothing = self
-            .live
-            .as_ref()
-            .and_then(|live| live.subject.as_ref())
-            .zip(view.record())
-            .filter(|_| view.unit_ids().is_empty())
-            .map(|(subject, record)| subject.nothing_to_review(&record.base, &record.head));
-        match (nothing, moved_to) {
-            (Some(nothing), _) => Some(nothing),
-            (None, Some((branch, head))) => Some(format!(
-                "{branch} is at {} now; the code is the same.",
-                abbreviated(&head)
-            )),
-            (None, None) => None,
+    /// A capture that only brings edits says nothing, as the window shows them.
+    fn announce_capture(&mut self, news: Option<String>, answer: Option<&str>) {
+        match (news, answer) {
+            (Some(news), _) => self.notice(news),
+            (None, Some(answer)) => self.stands(answer),
+            (None, None) => {}
         }
     }
 
     /// Takes in what the capture about to show was of: the subject, which the header and the
-    /// title show, the filtered paths, the tree and the commits; returns what changed about the
-    /// subject, for the status line.
+    /// title show, the filtered paths and the commits; returns what the status line says of it.
     fn observe(&mut self, observation: Observation) -> Option<String> {
         let Observation {
             subject,
             filtered,
-            tree,
             commits,
             unknown,
         } = observation;
@@ -1326,29 +1246,25 @@ impl Model {
         // A checkpoint published mid-burst keeps "updating…" visible until the final quiet
         // capture lands.
         live.updating = live.stirring;
-        live.tree = tree;
         live.unknown = unknown;
-        let filtered_news = (filtered.len() > live.filtered.len())
-            .then(|| review_core::filtered_note(filtered.len()))
-            .flatten()
-            .map(|note| format!("{note}."));
+        let news = (filtered.len() > live.filtered.len()).then(|| {
+            format!(
+                "{} not captured until staged",
+                plural(filtered.len(), "file")
+            )
+        });
         live.filtered = filtered.into();
-        let subject = subject?;
+        let Some(subject) = subject else {
+            return news;
+        };
         live.listed = Some((subject.base.commit().cloned(), subject.head.clone()));
-        let news = live
-            .subject
-            .as_ref()
-            .and_then(|before| subject_news(before, &subject));
         live.subject = Some(subject);
         // The title names the branch and the pull request the capture used.
         let title = self.title();
         if title != title_before {
             self.effect(Effect::Title(title));
         }
-        match (news, filtered_news) {
-            (Some(news), Some(filtered)) => Some(format!("{news} {filtered}")),
-            (news, filtered) => news.or(filtered),
-        }
+        news
     }
 
     /// Where the reviewer is in the snapshot on screen.
@@ -1577,63 +1493,8 @@ struct TreeSpot {
 struct Observation {
     subject: Option<review_core::Subject>,
     filtered: Vec<String>,
-    tree: Option<ObjectId>,
     commits: Option<Vec<Commit>>,
     unknown: bool,
-}
-
-/// What changed from the subject `before` to `now` that the status line says: another branch,
-/// a detached `HEAD`, or else the branch's pull request, with another base or a shallow
-/// history that keeps the base out of reach; `None` when only the commits moved.
-fn subject_news(before: &review_core::Subject, now: &review_core::Subject) -> Option<String> {
-    if before.branch != now.branch {
-        return Some(match (&now.branch, &now.head) {
-            (Some(branch), _) => format!("Now on {branch}."),
-            (None, Some(head)) => format!("HEAD is detached at {}.", abbreviated(head)),
-            (None, None) => "HEAD is detached.".to_owned(),
-        });
-    }
-    let pull_request = now.branch.as_deref().and_then(|branch| {
-        super::pulls::news(
-            branch,
-            before.pull_request.as_ref(),
-            now.pull_request.as_ref(),
-        )
-    });
-    match (pull_request, base_news(before, now)) {
-        (Some(pull_request), Some(base)) => Some(format!("{pull_request} {base}")),
-        (pull_request, base) => pull_request.or(base),
-    }
-}
-
-/// What changed about the base from the subject `before` to `now` of the same branch.
-fn base_news(before: &review_core::Subject, now: &review_core::Subject) -> Option<String> {
-    if before.missing_base != now.missing_base
-        && let Some(missing) = &now.missing_base
-    {
-        return Some(format!(
-            "The pull request's base {missing} is not available locally; comparing with {}.",
-            now.base.name().unwrap_or("the empty tree")
-        ));
-    }
-    if let review_core::BaseRef::Shallow { name } = &now.base
-        && before.base != now.base
-    {
-        return Some(format!(
-            "The history is shallow; fetch more to compare with {name}."
-        ));
-    }
-    if before.base.name() != now.base.name() {
-        return Some(match (now.base.name(), &now.ancestry) {
-            (Some(name), Some(review_core::Ancestry::Newer { target })) => format!(
-                "The base is now {name}: the branch is built on newer history of it than \
-                 {target}, which its pull request targets."
-            ),
-            (Some(name), _) => format!("The base is now {name}."),
-            (None, _) => "The base is now the empty tree.".to_owned(),
-        });
-    }
-    None
 }
 
 /// What a capture job needs besides the engine.
@@ -1710,7 +1571,6 @@ fn capture(parts: &Parts, input: &CaptureInput<'_>) -> Result<Box<Captured>, Mis
         return Err(Missed::Superseded);
     }
     let texts = read_new_texts(review, &history, tip, input.known);
-    let tree = provisional_or_tip_tree(review, &history);
     let checkout = matches!(review.target(), ReviewTarget::Checkout { .. });
     let (association, unreadable, commits) = if checkout {
         let (association, unreadable) = association_of(review, &subject);
@@ -1728,7 +1588,6 @@ fn capture(parts: &Parts, input: &CaptureInput<'_>) -> Result<Box<Captured>, Mis
         checkpoint: input.checkpoint,
         subject: checkout.then_some(subject),
         filtered,
-        tree,
         association,
         commits,
         unknown: input.unknown || unreadable,
@@ -1797,21 +1656,6 @@ pub(super) fn read_new_texts(
             })
         },
     )
-}
-
-/// Whether revision `tip` of `history`, whose tree is `tree`, holds the same code as the
-/// snapshot `old`, whose tree is `old_tree`: the same tree against the same base, as after a
-/// commit.
-fn same_code(
-    old: &Snapshot,
-    old_tree: Option<&ObjectId>,
-    history: &History,
-    tip: review_core::RevisionNumber,
-    tree: Option<&ObjectId>,
-) -> bool {
-    let base =
-        |view: Option<RevisionView<'_>>| view.and_then(|view| Some(view.record()?.base.clone()));
-    tree.is_some() && tree == old_tree && base(old.view()) == base(history.view(tip).ok())
 }
 
 /// Carries an actionable cursor only where the new snapshot proves the same place.

@@ -275,11 +275,7 @@ impl Model {
         };
         let Some(index) = find::next_from(&find.matches, from, forward) else {
             if !find.query.is_empty() {
-                self.set_status(if target == Mode::Diff {
-                    "No matches in this diff."
-                } else {
-                    "No matches in this file."
-                });
+                self.notice("No matches");
             }
             return;
         };
@@ -317,7 +313,7 @@ impl Model {
             }
             Mode::Tree => return,
         }
-        self.set_status(format!("Match {} of {total}", index + 1));
+        self.stands(format!("Match {}/{total}", index + 1));
     }
 
     fn match_screen(&self, found: &Match) -> std::ops::Range<usize> {

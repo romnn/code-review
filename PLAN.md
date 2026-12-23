@@ -767,9 +767,8 @@ This keeps the overriding safety rule:
   directives tools read line by line, and doc comments inside a Rust macro, which reads them
   line by line, keep their lines and show both versions.
 - It shows apart from a human approval: the hunk's header says `(reformatted only ·
-  auto-approved)`, its `✓` is quieter, each of its rows shows `A` beside its bar, the status
-  line counts them (`Up to date. 6 auto-approved (A)`) and the hunks bar fills their share in a
-  quieter tone of its fill, so a complete bar still reads full. Reopening such a unit takes
+  auto-approved)`, its `✓` is quieter, each of its rows shows `A` beside its bar, and the hunks
+  bar fills their share in a quieter tone of its fill, so a complete bar still reads full. Reopening such a unit takes
   its `A` away; its lines keep the `≈` the proof gives them, which says what kind of change
   they are, never that they are approved.
 
@@ -1381,11 +1380,13 @@ header names the branch and its base (`feat/x → origin/main`, `#12 feat/x → 
 (`code-review · feat/x #12`), and the overview the branch, the pull request with its address, the
 base and why it is that one, filtered files and the trust. A base other than the one the pull
 request names says so in the header and the title too: `#7 feat/b · against origin/main · PR
-targets feat/a` when the checkout holds newer history of the default branch, and `feat/b · PR
-base unavailable · using origin/main` when `gh` could not look the pull request up. A change
-of branch or base, and of
-the pull request, says so once on the status line (`Now on feat/y.`, `Pull request #12 opened.`,
-`#12 merged.`, `The base is now origin/develop.`); the file list moves only when the code did. A
+targets feat/a` when the checkout holds newer history of the default branch, `feat/b · PR base
+unavailable · using origin/main` when `gh` could not look the pull request up or the checkout
+lacks its base, and `feat/b · history too shallow for origin/main` when the clone's history does
+not reach the base. While no capture can be taken, as when git is busy as the review opens, the
+header says `Last recorded revision` and the bottom bar names its branch (`rev 3 · feat/x`). These
+are states, so what shows them is derived from what is on screen, and the status line never says
+them. The file list moves only when the code did. A
 view without files says why, in the words `cr show` uses (`Subject::nothing_to_review`). The watch
 also sees the refs that decide the subject: branches and remote-tracking branches in the common
 git directory, loose or in `packed-refs` (whose rewrites count only when those refs changed),
@@ -1721,7 +1722,7 @@ it, muted, so it never reads as code.
   4m ago`), or `live` for a review that follows the working tree; while a fetch runs it says what it does (`syncing…`, `analyzing rev 4…`, `carrying
   marks…`) with a spinner, and a failed fetch says so for five seconds before the last good
   sync shows again. Like every loading state in both apps (the picker's `searching…`, the
-  status line's `Fetching the latest changes…`, the files pane's `checking…`, an image's
+  status line's `Fetching…`, the files pane's `checking…`, an image's
   `decoding…`, `Opening <file>…`), it shows only once its work has run 300 ms, keeping what
   showed before until then, and the result replaces whatever shows the moment it is ready;
   review-ui's `loading` module is that one rule, with the model waking itself at each
@@ -1733,15 +1734,28 @@ it, muted, so it never reads as code.
   narrow window drops whole hints from the highest rank down, so the bar never shifts as the
   selection changes. The status line above it shows the selected hunk's place (`hunk 4/9`,
   in its review state's color) at the code view's bottom-left corner, under the code it
-  counts, and the last thing that happened at its right end, then the newer revision's notice.
+  counts, and what happened at its right end, then the newer revision's notice.
   review-ui fits the row once to the room the front end passes, as it fits the header's second
-  row, and where it runs short, where the review stands makes way first, then a message, then
-  the notice, whole, then a failure such as a refusal; the place never does. The message never repeats what the window shows: not the revision, which the bar
-  and the newer revision's notice name. A message holds only its news; the status line follows
-  it with where the review stands, worked out as it draws from what shows then: the reviewed
-  hunks only while the files pane, whose meters count them, is hidden, the hunks approved
-  automatically, and nothing before the review state is verified. A failure, work in progress
-  and what the app waits for to quit show alone.
+  row, and where it runs short, what follows the messages makes way first, then a message that
+  is neither a refusal nor a failure, then the notice, whole, then a refusal or a failure, the
+  last said first; the place never does.
+  **The status line is quiet:** it says only what matters and shows nowhere else, in a few words
+  and never a sentence. An action whose result is on screen says nothing: a mark, a step to
+  another hunk or file, a finished file, a switched view or setting; neither does a key at the
+  end of what it steps through, which the place beside it counts. It speaks when a key did not do
+  what it is for, saying first what did not happen (`Not marked: still checking`), so a mark that
+  was not taken always says so; when something failed, with its error; while work runs
+  (`Fetching…`); and for news nothing else shows (`Copied 3 lines`). A message is said once, and
+  the first key or press after a frame showed it ends it
+  ([ADR 13](adr/0013-a-capture-shows-with-the-next-frame-and-keys-act-on-the-last.md)). Until then
+  a refused mark and a failure stay whatever is said meanwhile, one after the other (`Not marked:
+  key held down · Not saved: …`), also when the row had no room for one or an overlay hid it; any
+  other message shows only while it is the last thing said. What lasts longer is a state, which
+  the row, the header or the bottom bar reads from what it is now: running work follows the
+  messages (`Not marked: still checking · Checking…`), and so does what the app waits for to quit
+  or to open (`Saving 2 changes…`, `Waiting for git: rebase in progress…`), or else, while the
+  files pane, whose meters count them, is hidden, the reviewed hunks do (`20/302 hunks`), once the
+  review state is verified.
 - **Views.** `[diff] view` says how much of a file its diff shows, and `f`, `v` or the settings list
   switches it. `file`, the default, is the whole file with its changes in place, as an editor
   shows it: no hunk headers, no gaps of unchanged lines, and approved hunks and reviewed files
@@ -2456,7 +2470,7 @@ tools copy through XWayland with a window that never shows.
   no recorded revision opens as before, its panes empty while its first capture runs, and a
   verification that fails says why over the pending view, which stays.
 - **First frame.** The first frame shows before the review opens: the files pane and the diff
-  pane with their headers, empty, the status line saying "Opening the review…" and the key
+  pane with their headers, empty, the status line saying "Opening…" and the key
   that quits, without the review keys, which do nothing yet; an overlay opened meanwhile, such
   as the settings, shows its own keys. The tree and then the diff fill the panes as they land,
   with no card in their place. Keys typed meanwhile act on it, and the review shows with the

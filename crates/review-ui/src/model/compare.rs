@@ -335,8 +335,8 @@ impl Model {
                 self.flip_changed_pixels();
                 return;
             }
-            Some(Changes::Pixels { .. }) => "The compared images show no pixel differences.",
-            Some(Changes::Sizes) => "The versions differ in size, so no pixels are compared.",
+            Some(Changes::Pixels { .. }) => "No pixels changed",
+            Some(Changes::Sizes) => "Different sizes: pixels not compared",
             Some(Changes::None)
                 if self
                     .images
@@ -344,15 +344,13 @@ impl Model {
                     .as_ref()
                     .is_some_and(|pair| pair.page.is_some()) =>
             {
-                "The page is in one version only, so no pixels are compared."
+                "Only one version has this page"
             }
-            Some(Changes::None) => "Only one version is an image, so no pixels are compared.",
-            None if !self.images.shown => {
-                "This terminal shows no images, so a changed image shows as a binary file."
-            }
-            None => "Only a changed image has changed pixels to show.",
+            Some(Changes::None) => "Only one version is an image",
+            None if !self.images.shown => "This terminal shows no images",
+            None => "Only for a changed image",
         };
-        self.set_status(refusal);
+        self.notice(refusal);
     }
 }
 

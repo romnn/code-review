@@ -59,7 +59,7 @@ read no unit may show as reviewed.
   another branch or upstream than the lookup was for is dropped, that branch is looked up, and
   the capture is taken again. While git is busy in the checkout or cr's data is full, the
   capture verifies the last recorded revision, which then takes marks. During a Git operation
-  the status line names that revision and its recorded branch. With nothing recorded yet, an
+  the header says that the last recorded revision shows, and the bottom bar names its branch. With nothing recorded yet, an
   opening that finds Git busy or the checkout changing waits and retries until it can capture
   the checkout. Other failures say why over the pending view, which stays.
   The replay and the capture run behind what the reviewer looks
@@ -135,7 +135,7 @@ read no unit may show as reviewed.
   The file tree fills in when the review opens, then the diff; no card stands in for them,
   neither while the review opens nor while the pending view waits for its analysis, since
   opening is quick enough that a card only flashes. What goes on is on the status line,
-  "Opening the review…" and then the pending view's "checking the review state…", and on the
+  "Opening…" and then the pending view's "Checking…", and on the
   bottom bar in text of one width, "opening…" beside a spinner, then the count of the
   revisions replayed and what the confirmed capture waits for. Only the key that quits shows
   before the review does, as review keys do nothing yet; an overlay opened meanwhile, such as
@@ -152,12 +152,19 @@ read no unit may show as reviewed.
   that changed since shows as still to review. The busy checks around a capture stay, and the
   overview says what git is doing; a checkout replaced by another clone, or a review's log
   replaced, still stops marks.
-- **The status line keeps the outcome of the reviewer's last action through captures,** and
-  what it said about how the snapshot stood, such as that a file is done or which file is next,
-  clears once another capture shows, since it may no longer hold; the header's progress, derived
-  from what shows, tells how the new one stands. A capture that only brings edits says nothing.
-  A branch or base that moved and a capture with nothing to review still say so, and a refresh
-  the reviewer asked for answers while its request still shows.
+- **A key answers the messages the last frame showed, as it acts on what that frame showed.**
+  The status line keeps the outcome of the reviewer's last action through captures, until
+  their first input after a frame showed it. Until then a refused mark and a failure stay
+  whatever else is said, so neither the keys of one batch nor a capture or a save that lands
+  before the next frame hides one. A frame records which messages its row showed, as it records
+  which code it drew: one that the row had no room for, or that an overlay hid, is still to be
+  seen.
+  What the row said about how the capture stood, such as that more is left to review above,
+  ends with the next key and once another capture shows, since it may no longer hold; the
+  header's progress, derived from what shows, tells how the new one stands. A capture says
+  nothing of what the window shows itself: edits, another branch, base or pull request, a base
+  out of reach, or nothing to review. A refresh the reviewer asked for always answers,
+  `Updated` or `Up to date`, since what changed may be out of view.
 
 ## Consequences
 
@@ -215,6 +222,8 @@ read no unit may show as reviewed.
 ## References
 
 - `crates/review-ui/src/model/live.rs` (`offer`, `publish`, `publishes`, `live_refusal`)
+- `crates/review-ui/src/model/said.rs` (`Said`, `Kind`), `crates/review-ui/src/model/mod.rs`
+  (`Model::answer_frame`)
 - `crates/review-ui/src/model/mod.rs` (`Model::offer_opened`, `Model::show_opened`,
   `Model::sidebar_shown`)
 - `crates/review-ui/src/model/pending.rs` (`Pending`, `Progress`, `replay`, `confirm`,

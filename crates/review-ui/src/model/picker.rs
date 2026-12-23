@@ -250,10 +250,10 @@ impl Model {
     pub(super) fn open_picker(&mut self, kind: Kind) {
         let (Some(snapshot), Some(record)) = (self.snapshot.as_ref(), self.revision_record())
         else {
-            self.set_status(if self.checking.is_some() {
+            self.notice(if self.checking.is_some() {
                 super::pending::WAITS
             } else {
-                "The review is not open yet."
+                "Still opening"
             });
             return;
         };
@@ -557,7 +557,7 @@ impl Model {
             .and_then(|listing| listing.oids.get(&entry.path).cloned());
         if current != Some(picker.revision) {
             self.close_picker();
-            self.set_status("The review moved to another revision; search again.");
+            self.notice("New revision: search again");
             return;
         }
         // Everything an entry needs is checked before the picker closes.
@@ -569,10 +569,7 @@ impl Model {
             self.close_picker();
             self.open_unchanged(entry.path, oid, entry.line.unwrap_or(0), column);
         } else {
-            self.fail(format!(
-                "{} is not in the head snapshot's listing.",
-                entry.path
-            ));
+            self.fail(format!("{} is not in this revision", entry.path));
         }
     }
 
@@ -580,10 +577,6 @@ impl Model {
     /// else opens it as a buffer at that line.
     fn open_changed(&mut self, path: &str, line: Option<usize>, column: usize) {
         self.show_file(path);
-        self.set_status(match line {
-            Some(line) => format!("{path}:{}", line + 1),
-            None => path.to_owned(),
-        });
         self.enter_mode(Mode::Diff);
         let Some(line) = line else {
             self.reveal_hunk();
@@ -654,10 +647,7 @@ impl Model {
                 // never a buffer of another file.
                 self.enter_mode(Mode::Diff);
                 self.reveal_hunk();
-                self.set_status(format!(
-                    "{path}:{} is outside the diff, and the file cannot show in full.",
-                    line + 1
-                ));
+                self.notice(format!("Line {} cannot show", line + 1));
             }
         }
     }
@@ -704,7 +694,7 @@ impl Model {
             syntax,
         } = unchanged;
         let Some(text) = text else {
-            self.fail(format!("{path} is binary or could not be read."));
+            self.fail(format!("{path} is binary or unreadable"));
             return;
         };
         let buffer = buffer::Buffer {
@@ -721,7 +711,6 @@ impl Model {
         self.buffer_scroll.stop();
         self.enter_mode(Mode::Buffer);
         self.set_buffer_cursor(line, column);
-        self.set_status(format!("{path}:{} · not changed in this review", line + 1));
     }
 }
 

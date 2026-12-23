@@ -25,7 +25,9 @@ use crate::color::Hsla;
 use crate::keymap::{self, Area, Section};
 use crate::model::loading::{Activity, Progress};
 use crate::model::sync::ago;
-use crate::model::{Field, Mode, Model, Phase, Quitting, Replaced, Step, SyncStep, Trust, plural};
+use crate::model::{
+    Field, Message, Mode, Model, Phase, Quitting, Replaced, Step, SyncStep, Trust, plural,
+};
 use crate::scroll::{self, ease_out};
 use crate::state;
 
@@ -270,6 +272,14 @@ fn sync_parts(model: &Model, palette: &Palette, now: SystemTime) -> Vec<SyncPart
             Piece::new(format!("rev {}", snapshot.revision), palette.text),
             0,
         ));
+        // Another branch may be checked out by now, and nothing else names this one; what git
+        // is busy with matters more where there is no room for both.
+        if let Some(branch) = model
+            .last_recorded()
+            .and_then(|record| record.branch.as_ref())
+        {
+            parts.push(part(Piece::new(branch.clone(), palette.text), 1));
+        }
         if let Some(record) = snapshot.view().and_then(|view| view.record()) {
             let head = crate::model::abbreviated(&record.head);
             parts.push(part(Piece::new(head, palette.faint), 3));
@@ -588,16 +598,17 @@ fn version() -> String {
 /// then the newer revision.
 /// Where the row runs short, its parts make way by one list of ranks, the last first:
 ///
-/// 1. where the review stands, cut at its end;
-/// 2. any message but a failure, cut at its end;
+/// 1. what work does or where the review stands, cut at its end;
+/// 2. any message but a refusal or a failure, cut at its end;
 /// 3. the newer revision, dropped whole, so its number and key never show cut;
-/// 4. a failure, such as a refusal, cut at its end;
+/// 4. a refusal or a failure, which the reviewer must see, the last said first, cut at its end;
 /// 5. the selected hunk's place, never cut: what follows it is dropped instead.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Status {
     /// The selected hunk's place, at the row's start, if it shows.
     pub place: Option<Piece>,
-    /// The status and where the review stands, in the error color after a failure.
+    /// The messages, a failure in the error color, and what follows them, with a separator
+    /// between each two.
     pub text: Vec<Piece>,
     /// Where [`Self::text`] starts, from the row's start, so it ends at the newer revision or
     /// at the row's end.
@@ -606,6 +617,9 @@ pub struct Status {
     pub background: Hsla,
     /// A newer revision, such as `revision 3 available · R switches`, on the accent.
     pub newer: Option<Notice>,
+    /// How far the row shows the messages: how many were said before the first refusal or
+    /// failure that it leaves out or cuts behind another, which the reviewer has yet to see.
+    pub said: u64,
 }
 
 /// A label on a solid background, at its place in its row.
@@ -645,14 +659,14 @@ impl StatusRoom {
 enum Rank {
     /// The selected hunk's place.
     Place,
-    /// A failure, such as a refusal.
-    Failure,
+    /// A refusal or a failure, which the reviewer must see.
+    Owed,
     /// The newer revision.
     Notice,
     /// Any other message.
     Message,
-    /// Where the review stands.
-    Standing,
+    /// What work does, or where the review stands, after the messages.
+    After,
 }
 
 /// A part of the status line, and its rank.
@@ -661,10 +675,10 @@ type Part = super::fit::Part<Rank>;
 /// The status line at `now` fitted to `room`, each of its pieces measured by `width` as the
 /// front end draws it; see [`Status`].
 ///
-/// The status is what the work the reviewer started does once it lasts (see the `loading`
-/// module), unless the app waits to quit or a failure came since; else the message, alone
-/// while the app waits to quit or after a failure, and otherwise followed by where the review
-/// stands (see [`standing`]).
+/// The status is what was said of what happened ([`Model::said`]), followed by a state, which
+/// is read from the model as it is now: what the app waits for to quit, or else what the work
+/// the reviewer started does once it lasts (see the `loading` module), or without work and a
+/// failure where the review stands (see [`standing`]).
 #[must_use]
 pub fn status(
     model: &Model,
@@ -674,35 +688,33 @@ pub fn status(
     width: impl Fn(&Piece) -> f32,
 ) -> Status {
     let width: &dyn Fn(&Piece) -> f32 = &width;
-    let progress = model.shown_progress();
-    let failing = model
-        .failed_at
-        .filter(|_| progress.is_none())
+    let failed_at = last_failure(model);
+    let failing = failed_at
         .map(|at| 1.0 - ease_out(now.duration_since(at).as_secs_f32() / FLASH.as_secs_f32()));
     let part = |text: String, color, rank| Part::new(Piece::new(text, color), rank, width);
     let mut parts: Vec<Part> = place_piece(model, palette)
         .map(|place| Part::new(place, Rank::Place, width))
         .into_iter()
         .collect();
-    match progress {
-        Some(progress) => parts.push(part(
-            progress_label(model, progress),
-            palette.dim,
-            Rank::Message,
-        )),
-        None if model.failed_at.is_some() => {
-            parts.push(part(model.status.clone(), palette.error, Rank::Failure));
-        }
-        None => {
-            parts.push(part(model.status.clone(), palette.dim, Rank::Message));
-            if model.quitting == Quitting::No
-                && let Some(standing) = standing(model)
-            {
-                parts.push(part(standing, palette.dim, Rank::Standing));
-            }
-        }
-    }
-    parts.retain(|part| !part.piece.text.is_empty());
+    parts.extend(model.said().map(|said| {
+        let color = match said.failed_at() {
+            Some(_) => palette.error,
+            None => palette.dim,
+        };
+        let rank = if said.owed() {
+            Rank::Owed
+        } else {
+            Rank::Message
+        };
+        part(said.text().to_owned(), color, rank)
+    }));
+    let after = match (model.quitting_for(), model.shown_progress()) {
+        (Some(waits), _) => Some(waits),
+        (None, Some(progress)) => Some(progress_label(model, progress)),
+        (None, None) if failed_at.is_some() || model.quitting != Quitting::No => None,
+        (None, None) => standing(model),
+    };
+    parts.extend(after.map(|after| part(after, palette.dim, Rank::After)));
     if let Some(newer) = model.snapshot.as_ref().and_then(state::Snapshot::newer) {
         parts.push(part(
             format!("revision {newer} available · R switches"),
@@ -710,23 +722,36 @@ pub fn status(
             Rank::Notice,
         ));
     }
-    let separators = Separators::measured(palette, width);
+    let separator = Piece::new(SEPARATOR, palette.faint);
+    let apart = width(&separator);
     fit(
         &mut parts,
         width,
         |rank| match rank {
             Rank::Place | Rank::Notice => Cut::Drop,
-            Rank::Failure | Rank::Message | Rank::Standing => Cut::End,
+            Rank::Owed | Rank::Message | Rank::After => Cut::End,
         },
-        |parts| status_widths(parts, room, &separators).total - room.budget,
+        |parts| status_widths(parts, room, apart).total - room.budget,
     );
-    let Widths { text, notice, .. } = status_widths(&parts, room, &separators);
+    let Widths { text, notice, .. } = status_widths(&parts, room, apart);
     let notice_at = room.budget - notice;
     let text_end = if notice > 0.0 {
         notice_at - room.gap
     } else {
         room.budget
     };
+    let mut owed = parts.iter().filter(|part| part.rank == Rank::Owed);
+    let unseen =
+        model
+            .said()
+            .filter(|said| said.owed())
+            .enumerate()
+            .find(|(index, said)| match owed.next() {
+                // The first may be longer than any row, so its start has to do.
+                Some(part) => *index > 0 && part.piece.text != said.text(),
+                None => true,
+            });
+    let said = unseen.map_or(model.said_count(), |(_, said)| said.nth());
     let mut pieces: Vec<Piece> = Vec::new();
     let mut newer = None;
     // The place shows whole or, on a row too narrow even for it, not at all.
@@ -741,13 +766,12 @@ pub fn status(
                     at: notice_at,
                 });
             }
-            Rank::Standing => {
-                if let Some(message) = pieces.last() {
-                    pieces.push(separators.after(message).piece.clone());
+            Rank::Owed | Rank::Message | Rank::After => {
+                if !pieces.is_empty() {
+                    pieces.push(separator.clone());
                 }
                 pieces.push(piece);
             }
-            Rank::Failure | Rank::Message => pieces.push(piece),
         }
     }
     Status {
@@ -759,6 +783,7 @@ pub fn status(
             None => palette.surface,
         },
         newer,
+        said,
     }
 }
 
@@ -777,68 +802,24 @@ pub fn status_text(model: &Model, palette: &Palette, now: Instant) -> String {
 struct Widths {
     /// The whole row's, with the gaps between its sides.
     total: f32,
-    /// The status's, with the separator before where the review stands.
+    /// The status's, with the separators between its parts.
     text: f32,
     /// The newer revision's, with its padding, or zero.
     notice: f32,
 }
 
-/// A separator in the status line, faint, and its width as the front end draws it.
-struct Separator {
-    piece: Piece,
-    width: f32,
-}
-
-/// What separates where the review stands from the message before it, each measured once per
-/// row: a space after a sentence, ` · ` otherwise.
-struct Separators {
-    sentence: Separator,
-    other: Separator,
-}
-
-impl Separators {
-    /// The separators in `palette`'s faint color, measured by `width`.
-    fn measured(palette: &Palette, width: &dyn Fn(&Piece) -> f32) -> Self {
-        let separator = |text| {
-            let piece = Piece::new(text, palette.faint);
-            Separator {
-                width: width(&piece),
-                piece,
-            }
-        };
-        Self {
-            sentence: separator(" "),
-            other: separator(" · "),
-        }
-    }
-
-    /// The separator after `message`.
-    fn after(&self, message: &Piece) -> &Separator {
-        if message.text.ends_with('.') {
-            &self.sentence
-        } else {
-            &self.other
-        }
-    }
-}
-
 /// The widths `parts` take in `room`: the place, the status and the newer revision, with a gap
-/// between each two that show, and one of `separators` before where the review stands.
-fn status_widths(parts: &[Part], room: StatusRoom, separators: &Separators) -> Widths {
+/// between each two that show, and a separator `apart` wide between the parts of the status.
+fn status_widths(parts: &[Part], room: StatusRoom, apart: f32) -> Widths {
     let mut place = 0.0;
     let mut text = 0.0;
     let mut notice = 0.0;
-    let mut message: Option<&Piece> = None;
     for part in parts {
         match part.rank {
             Rank::Place => place = part.width,
             Rank::Notice => notice = part.width + room.notice,
-            Rank::Failure | Rank::Message => {
-                message = Some(&part.piece);
-                text += part.width;
-            }
-            Rank::Standing => {
-                let gap = message.map_or(0.0, |message| separators.after(message).width);
+            Rank::Owed | Rank::Message | Rank::After => {
+                let gap = if text > 0.0 { apart } else { 0.0 };
                 text += gap + part.width;
             }
         }
@@ -854,48 +835,35 @@ fn status_widths(parts: &[Part], room: StatusRoom, separators: &Separators) -> W
     }
 }
 
-/// Where the review stands as the window shows it nowhere else, worked out from what shows
-/// now: the hunks reviewed while the files pane, whose meters count them, is hidden, and how
-/// many were approved automatically as proven formatting-only, with the `A` that marks their
-/// rows beside their bars, such as `3 of 12 hunks reviewed · 2 auto-approved (A)`.
-///
-/// It never names the revision, which the bottom bar shows, and says nothing until the review
-/// state is verified, as no count is known before.
+/// How many hunks are reviewed, such as `20/302 hunks`, while the files pane, whose meters count
+/// them, is hidden; nothing until the review state is verified, as no count is known before.
 fn standing(model: &Model) -> Option<String> {
     model.view()?;
-    let reviewed = (!model.sidebar_shown()).then(|| {
+    (!model.sidebar_shown()).then(|| {
         let (reviewed, total) = model.totals();
-        format!("{reviewed} of {} reviewed", plural(total, "hunk"))
-    });
-    let auto = match model.auto_approved() {
-        0 => None,
-        auto => Some(format!("{auto} auto-approved (A)")),
-    };
-    let parts: Vec<String> = reviewed.into_iter().chain(auto).collect();
-    (!parts.is_empty()).then(|| parts.join(" · "))
+        format!("{reviewed}/{}", plural(total, "hunk"))
+    })
 }
 
 /// What the status line says the work the reviewer started does.
 fn progress_label(model: &Model, progress: Progress) -> String {
     let label = match progress {
-        Progress::Opening => "Opening the review…",
-        Progress::Checking => "Checking the review state…",
-        Progress::Fetching => "Fetching the latest changes…",
-        Progress::ApprovingCommitted => "Approving what the commits hold…",
+        Progress::Opening => "Opening…",
+        Progress::Checking => model.opening_waits().unwrap_or("Checking…"),
+        Progress::Fetching => "Fetching…",
+        Progress::ApprovingCommitted => "Approving…",
         Progress::Deciding { granting: true } => "Granting trust…",
         Progress::Deciding { granting: false } => "Revoking trust…",
-        Progress::CheckingDisk => "Checking the code on disk…",
-        Progress::LookingUpDefinition => {
-            "Looking up the definition; the language server may need to index first…"
-        }
-        Progress::Capturing => "Capturing the working tree again…",
+        Progress::CheckingDisk => "Checking the disk…",
+        Progress::LookingUpDefinition => "Finding the definition…",
+        Progress::Capturing => "Refreshing…",
         Progress::OpeningFile(_) => {
             return format!("Opening {}…", model.opening_path().unwrap_or_default());
         }
         Progress::ReadingData => {
             let path = model.selected.as_deref().unwrap_or_default();
             let name = path.rsplit('/').next().unwrap_or(path);
-            return format!("Reading the data of {name}…");
+            return format!("Reading {name}…");
         }
     };
     label.to_owned()
@@ -905,9 +873,12 @@ fn progress_label(model: &Model, progress: Progress) -> String {
 /// drawing frames.
 #[must_use]
 pub fn flashing(model: &Model, now: Instant) -> bool {
-    model
-        .failed_at
-        .is_some_and(|at| now.duration_since(at) < FLASH)
+    last_failure(model).is_some_and(|at| now.duration_since(at) < FLASH)
+}
+
+/// When the last failure the status line shows was reported.
+fn last_failure(model: &Model) -> Option<Instant> {
+    model.said().filter_map(Message::failed_at).max()
 }
 
 /// The `/` bar of the current mode while it takes typing: the tree's filter, or the diff's or

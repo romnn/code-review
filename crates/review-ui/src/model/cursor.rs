@@ -294,13 +294,9 @@ impl Model {
     }
 
     fn set_cursor(&mut self, on: On) {
-        let had_match = self.current_match().is_some();
         self.cursor.on = on;
         self.cursor
             .resolve(&self.rows, &self.hunk_rows, self.find.as_mut());
-        if had_match && self.current_match().is_none() && self.status.starts_with("Match ") {
-            self.set_status("");
-        }
     }
 
     /// The place a click, a search or QA names in a displayed row.
@@ -431,14 +427,7 @@ impl Model {
     }
 
     pub(super) fn say_no_hunk(&mut self) {
-        self.set_status(self.no_hunk_message());
-    }
-
-    pub(super) fn no_hunk_message(&self) -> String {
-        self.hunk_section().map_or_else(
-            || "No hunk is selected.".to_owned(),
-            |section| format!("No hunk is selected in {}.", section.path),
-        )
+        self.notice("No hunk selected");
     }
 }
 

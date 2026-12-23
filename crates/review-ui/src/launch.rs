@@ -245,8 +245,7 @@ enum OpenError {
 /// A window's commands prompt where they would, over nothing of the window's.
 ///
 /// With neither a target nor a worktree, the review is the checkout's, opened as
-/// [`open_checkout`] does, which records nothing, and `say` is told so as soon as it opens; it
-/// is also in [`Loaded::found`].
+/// [`open_checkout`] does, which records nothing, and `say` is told so as soon as it opens.
 ///
 /// # Errors
 ///
@@ -263,16 +262,16 @@ pub fn open(options: &Options, say: &dyn Fn(&str), front_end: FrontEnd) -> Resul
 ///
 /// Returns why the review could not be opened, with every cause.
 pub fn open_checkout(data_dir: &Path, repo: Repo) -> Result<Loaded, String> {
-    checkout(data_dir, repo, None).map_err(|err| chain(&err))
+    checkout(data_dir, repo).map_err(|err| chain(&err))
 }
 
-/// See [`open_checkout`]; `found` is how the review was found, for the status line.
+/// See [`open_checkout`].
 #[tracing::instrument(skip_all)]
-fn checkout(data_dir: &Path, repo: Repo, found: Option<String>) -> Result<Loaded, OpenError> {
+fn checkout(data_dir: &Path, repo: Repo) -> Result<Loaded, OpenError> {
     Ok(Loaded {
         review: Review::open_checkout(data_dir, repo)?,
         initial: InitialReview::Checkout,
-        found,
+        unrecorded: None,
     })
 }
 
@@ -320,9 +319,8 @@ fn open_review(
         repo.forbid_prompts();
     }
     if options.target.is_none() && options.worktree.is_none() {
-        let found = "following this checkout's working tree".to_owned();
-        say(&found);
-        return checkout(&data_dir, repo, Some(found));
+        say("following this checkout's working tree");
+        return checkout(&data_dir, repo);
     }
     let target = ReviewTarget::from_arguments(
         options.target.as_deref(),
@@ -336,28 +334,28 @@ fn open_review(
             return Ok(Loaded {
                 review,
                 initial: InitialReview::SavedPullRequest(history),
-                found: Some("showing the last synced revision".to_owned()),
+                unrecorded: None,
             });
         }
     }
     // At its limit, cr's data takes no new revision, and the review opens on its last recorded
     // one, saying why.
-    let found = match review.refresh_for_display(&mut |_| {}) {
+    let unrecorded = match review.refresh_for_display(&mut |_| {}) {
         Ok(_) => None,
         Err(err @ review_core::Error::StorageFull { .. }) => Some(err.to_string()),
         Err(err) => return Err(err.into()),
     };
-    loaded(review, found)
+    loaded(review, unrecorded)
 }
 
 /// The review with its history, for a review that is not of the checkout.
 #[tracing::instrument(skip_all)]
-fn loaded(review: Review, found: Option<String>) -> Result<Loaded, OpenError> {
+fn loaded(review: Review, unrecorded: Option<String>) -> Result<Loaded, OpenError> {
     let history = review.history_for_display(&|_| {})?;
     Ok(Loaded {
         review,
         initial: InitialReview::Verified(history),
-        found,
+        unrecorded,
     })
 }
 

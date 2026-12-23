@@ -55,7 +55,7 @@ impl Model {
 
     /// Does what the key `input` does; a key of another action ends a review key's press, a key
     /// other than a grant of trust the wait of a definition for that grant, before or while its
-    /// trust question shows, and every key a copy's flash.
+    /// trust question shows, and every key what the last frame showed of the input before.
     pub(super) fn act(&mut self, input: KeyInput) {
         if self
             .press
@@ -68,8 +68,7 @@ impl Model {
         if input.action != Action::TrustCheckout {
             self.trust_resumes = None;
         }
-        // A copy's flash ends with the next input, which may move other text into its range.
-        self.selecting.copied = None;
+        self.answer_frame();
         self.input = Some(input);
         self.perform(input.action);
     }
@@ -78,12 +77,7 @@ impl Model {
     /// its press began on; says why it does not otherwise. Every review key passes here first.
     pub(super) fn held_refusal(&mut self, target: Option<(u64, Aim)>) -> Option<String> {
         let KeyInput { action, held } = self.input?;
-        let refusal = || {
-            Some(
-                "Not marked: the key is held down from before this showed; press it again."
-                    .to_owned(),
-            )
-        };
+        let refusal = || Some("Not marked: key held down".to_owned());
         match self.press.as_mut().filter(|_| held) {
             Some(press) => {
                 if press.target.is_none() || press.target != target {

@@ -15,7 +15,7 @@ use crate::rows::{Fold, Hunk, Layout, Link};
 use crate::state::{self, Mark, Snapshot};
 use crate::text::{Selection, TextPos};
 
-/// The rows a front end drew in the code panes and the picker.
+/// What a front end drew: the rows of the code panes and the picker, and the messages.
 #[derive(Default)]
 pub struct FrameCoverage {
     /// Screen rows of the diff, including wrapped pieces.
@@ -24,6 +24,9 @@ pub struct FrameCoverage {
     pub buffer: Range<usize>,
     /// Picker result rows.
     pub picker: Range<usize>,
+    /// How far the status line showed the messages, as [`crate::paint::bars::Status::said`]
+    /// says, or 0 when an overlay covered them.
+    pub said: u64,
 }
 
 /// The focus shown by a frame. A reopened text field receives a new identity.
@@ -62,6 +65,8 @@ pub struct PresentedFrame {
     pub(super) review: Result<ReviewTarget, Refusal>,
     pub(super) committed: Result<Mark, String>,
     pub(super) focus: KeyFocus,
+    /// How far the frame showed the messages, which the next input answers.
+    pub(super) said: u64,
     pub(super) folder: Option<String>,
     pub(super) file: Option<String>,
     pub(super) scroll_mode: bool,
@@ -136,7 +141,6 @@ pub(super) enum Accept {
 
 pub(super) struct ReviewTarget {
     pub(super) units: Vec<UnitId>,
-    pub(super) what: String,
     pub(super) accept: Accept,
     pub(super) approve: MarkVerdict,
     pub(super) flag: MarkVerdict,
@@ -289,6 +293,7 @@ impl Model {
             review: self.frame_review(coverage),
             committed: self.frame_committed(),
             focus: self.frame_focus(),
+            said: coverage.said,
             folder: self.folder().map(str::to_owned),
             file: self.diff_file().map(str::to_owned),
             scroll_mode: self.scroll_mode,
@@ -379,7 +384,7 @@ impl Model {
 
     fn frame_review(&self, coverage: &FrameCoverage) -> Result<ReviewTarget, Refusal> {
         if self.overlay.is_some() {
-            return Err("Nothing here to review.".to_owned().into());
+            return Err("Nothing here to review".to_owned().into());
         }
         if let Some(why) = self.data_refusal() {
             return Err(why.into());
@@ -393,9 +398,9 @@ impl Model {
             && self.installed_view().is_some()
             && self.hunk().is_none()
         {
-            return Err(self.no_hunk_message().into());
+            return Err("Not marked: no hunk selected".to_owned().into());
         }
-        let (units, what) = self.review_target()?;
+        let units = self.review_target()?;
         let hunk = self.frame_hunk();
         if self.mode == Mode::Diff
             && !self.shows_data()
@@ -405,11 +410,7 @@ impl Model {
                 .is_some_and(|index| self.hunk_intersects(index, &coverage.diff))
         {
             return Err(Refusal {
-                message: format!(
-                    "Hunk {} of {} was off screen; press again once it shows.",
-                    self.hunk().map_or(0, |index| index + 1),
-                    self.rows.hunks.len(),
-                ),
+                message: "Not marked: it was off screen".to_owned(),
                 reveal: Some(hunk.clone()),
                 text: false,
             });
@@ -420,10 +421,10 @@ impl Model {
                 .as_ref()
                 .is_some_and(|buffer| coverage.buffer.contains(&buffer.cursor.row))
         {
-            return Err("The buffer cursor is off screen.".to_owned().into());
+            return Err("Not marked: the cursor is off screen".to_owned().into());
         }
         let Some(view) = self.view() else {
-            return Err("Nothing here to review.".to_owned().into());
+            return Err("Nothing here to review".to_owned().into());
         };
         let accept = hunk.map_or(Accept::Units, |hunk| {
             if let Some(change) = &hunk.change {
@@ -437,16 +438,17 @@ impl Model {
         let badges = state::badges(&view, &units, &self.pending);
         Ok(ReviewTarget {
             units,
-            what,
             accept,
             approve: state::toggled(&badges, MarkVerdict::Accepted),
             flag: state::toggled(&badges, MarkVerdict::Flagged),
             data: self.shows_data(),
-            text_only: self
-                .rows
-                .data
-                .as_ref()
-                .map_or(0, |data| data.text_only.len()),
+            text_only: self.rows.data.as_ref().map_or(0, |data| {
+                let open = data
+                    .text_only
+                    .iter()
+                    .filter(|&&unit| self.unit_open(Some(&view), unit));
+                open.count()
+            }),
         })
     }
 
@@ -493,7 +495,7 @@ impl Model {
         {
             return Ok(BufferAction::Folder(opening));
         }
-        Err(self.no_hunk_message())
+        Err("No hunk selected".to_owned())
     }
 
     pub(super) fn toggle_buffer(&mut self) {
@@ -524,7 +526,7 @@ impl Model {
                 }
                 self.open_review_buffer(&path, hunk.as_ref(), entry_line);
             }
-            Err(why) if !why.is_empty() => self.set_status(why),
+            Err(why) if !why.is_empty() => self.notice(why),
             Err(_) => {}
         }
     }

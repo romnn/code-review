@@ -146,9 +146,7 @@ impl Model {
             )));
             if !self.folders.failed && self.quitting == super::Quitting::No {
                 self.folders.failed = true;
-                self.fail(format!(
-                    "Could not save the folded folders and place: {err}"
-                ));
+                self.fail(format!("Place not saved: {err}"));
             }
         }
     }

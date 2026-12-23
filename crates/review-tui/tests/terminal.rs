@@ -780,11 +780,18 @@ fn recorded_counts(dir: &Path, path: &str) -> eyre::Result<Counts> {
 /// `outputs` says.
 fn approval_waiting(dir: &Path, outputs: Outputs) -> eyre::Result<(Session, File)> {
     let mut session = Session::start_with(dir, dir, &["--demo"], &[], outputs)?;
-    session.wait_for("20/302");
+    // The whole first frame, so the wait for the next one starts after it.
+    session.wait_for_frame_with("20/302");
     let lock = File::open(review_lock(dir)?)?;
     lock.lock()?;
+    let before = session.written.lock().len();
     session.send(b" ")?;
-    session.wait_for("units).");
+    // Approved, the file's name is drawn again in the color of its new state.
+    session.wait_for_output("the approved file", |written| {
+        written
+            .get(before..)
+            .is_some_and(|after| contains(after, b"ci.yaml"))
+    });
     Ok((session, lock))
 }
 

@@ -139,9 +139,6 @@ pub(crate) struct Loadings {
     /// The work the reviewer started that runs, each piece waiting from its own start,
     /// whichever of them the status line says.
     pub(crate) progress: Vec<Loading<Progress>>,
-    /// Whether a failure came since that work started, which the status line then shows
-    /// instead.
-    pub(crate) failed: bool,
     /// The deadline of the timer queued last, until it fires: every deadline is its work's
     /// start plus [`DELAY`], so a later wait never needs an earlier one.
     wake: Option<Instant>,
@@ -231,11 +228,10 @@ impl Model {
             .map(|opening| opening.path.as_str())
     }
 
-    /// The progress the status line shows: the first piece of running work that lasted,
-    /// unless the app waits to quit or a failure came since the work started, which the status
-    /// line says instead.
+    /// The progress the status line shows after its message: the first piece of running work
+    /// that lasted, unless the app waits to quit, which it says instead.
     pub(crate) fn shown_progress(&self) -> Option<Progress> {
-        if self.loading.failed || self.quitting != Quitting::No {
+        if self.quitting != Quitting::No {
             return None;
         }
         self.running_work().into_iter().find(|progress| {
@@ -274,9 +270,6 @@ impl Model {
         pass.follow(&mut loading.trust, deciding);
         pass.follow(&mut loading.decoding, awaited);
         pass.follow(&mut loading.lookup, lookup);
-        if running.is_empty() {
-            loading.failed = false;
-        }
         // Each piece of work waits from its own start, whichever the status line says; work
         // that ended drops out.
         let mut waits = std::mem::take(&mut loading.progress);

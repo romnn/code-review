@@ -25,7 +25,6 @@ use std::sync::Arc;
 use super::{Model, ZOOM_RANGE};
 use crate::config::{Approved, DiffLayout, DiffView};
 use crate::frame::{self, Geometry, Grid, Metrics, Scale, Viewports};
-use crate::look;
 use crate::rows::{Layout, Presentation, Row, RowKind};
 use crate::scroll;
 use crate::text::Pane;
@@ -539,10 +538,6 @@ impl Model {
         self.transition(|this| {
             this.code_size = size.clamp(ZOOM_RANGE.start, ZOOM_RANGE.end);
         });
-        self.set_status(format!(
-            "Code size {:.0} pt.",
-            look::points_of(self.code_size)
-        ));
     }
 }
 

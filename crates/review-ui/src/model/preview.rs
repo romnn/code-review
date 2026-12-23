@@ -208,7 +208,7 @@ impl Model {
     /// out; see [`Self::land_opening`].
     pub(super) fn open_from_folder(&mut self, buffer: bool) {
         if self.layout_pending_initial() {
-            self.set_status("The folder's diff is still loading.");
+            self.notice("Still loading");
             return;
         }
         let Some(opening) = self.folder_opening(buffer) else {

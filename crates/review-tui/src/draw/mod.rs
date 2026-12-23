@@ -134,6 +134,8 @@ pub struct Scene<'a> {
 pub struct DrawnFrame {
     pub text: Vec<(Pane, DrawnText)>,
     pub diff: Range<usize>,
+    /// How far the frame shows the messages on the status line.
+    pub said: u64,
 }
 
 /// Draws `model` as `scene` lays it out into `buffer` at `now`, in `colors`, and returns the
@@ -188,7 +190,7 @@ pub fn frame(
     if let Some(find) = panes.find {
         bars::find_bar(&mut painter, model, &palette, find, editor);
     }
-    bars::status(
+    let said = bars::status(
         &mut painter,
         model,
         &palette,
@@ -198,7 +200,7 @@ pub fn frame(
     );
     bars::hints(&mut painter, model, &palette, panes.hints);
     let framed = [Pane::Tree, Pane::Files, Pane::Header, Pane::Bars];
-    let mut shown: Vec<(Pane, DrawnText)> = framed
+    let mut text: Vec<(Pane, DrawnText)> = framed
         .into_iter()
         .map(|pane| {
             let area = panes.around(pane);
@@ -212,43 +214,57 @@ pub fn frame(
         .chain([(Pane::Diff, notes)])
         .collect();
     clickables.clear();
-    panes.overlay = match model.overlay {
-        Some(Overlay::Help) => Some(sheet::draw(
-            &mut painter,
-            model,
-            &palette,
-            panes.area,
-            sheet,
-        )),
-        Some(Overlay::Overview) => {
-            overview::draw(&mut painter, model, &palette, panes.area, sheet);
-            Some(panes.area)
-        }
-        Some(Overlay::Picker) => {
-            picker::draw(&mut painter, model, &palette, panes, editor, clickables)
-        }
-        Some(Overlay::Settings) => {
-            settings::draw(&mut painter, model, &palette, panes, editor, clickables)
-        }
-        Some(Overlay::Trust) => trust::draw(&mut painter, model, &palette, panes.area),
-        None => None,
-    };
-    let overlay = panes.around(Pane::Overlay);
-    shown.push(around(
+    panes.overlay = overlay(
+        &mut painter,
+        model,
+        &palette,
+        panes,
+        editor,
+        sheet,
+        clickables,
+    );
+    let area = panes.around(Pane::Overlay);
+    text.push(around(
         &mut painter,
         model,
         &palette,
         Pane::Overlay,
-        overlay,
+        area,
         &[],
     ));
+    let said = said.shown(&painter);
     *painted = painter.finish();
     // Over the finished frame, whose colors no longer change, since an image's cells name it
     // by their color; and only while nothing lies over the pane.
     if let (Some((shown, placed)), Some(mut images), None) = (compared, images, model.overlay) {
         compare::images(buffer, shown, &placed, &mut images);
     }
-    DrawnFrame { text: shown, diff }
+    DrawnFrame { text, diff, said }
+}
+
+/// Draws the overlay that is open over the panes, and returns where its text is.
+fn overlay(
+    painter: &mut Painter<'_>,
+    model: &Model,
+    palette: &Palette,
+    panes: &Panes,
+    editor: &LineEdit,
+    sheet: &mut SheetScroll,
+    clickables: &mut Vec<(Rect, Clickable)>,
+) -> Option<Rect> {
+    match model.overlay {
+        Some(Overlay::Help) => Some(sheet::draw(painter, model, palette, panes.area, sheet)),
+        Some(Overlay::Overview) => {
+            overview::draw(painter, model, palette, panes.area, sheet);
+            Some(panes.area)
+        }
+        Some(Overlay::Picker) => picker::draw(painter, model, palette, panes, editor, clickables),
+        Some(Overlay::Settings) => {
+            settings::draw(painter, model, palette, panes, editor, clickables)
+        }
+        Some(Overlay::Trust) => trust::draw(painter, model, palette, panes.area),
+        None => None,
+    }
 }
 
 /// The text drawn in `pane` in `area`, one of the panes around the lists or the overlay, row
