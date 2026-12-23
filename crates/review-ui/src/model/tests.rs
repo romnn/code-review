@@ -1588,7 +1588,8 @@ fn data_dir(host: &Host) -> std::path::PathBuf {
 }
 
 /// A mark that cannot be saved stops the quitting, so the failure stays on screen; quitting
-/// again leaves.
+/// again leaves, but not before a frame showed the failure: until then it closes the sheet
+/// that covers it.
 #[cfg(unix)]
 #[test]
 fn a_failed_mark_stops_quitting() {
@@ -1617,7 +1618,13 @@ fn a_failed_mark_stops_quitting() {
         "{}",
         host.model().status()
     );
-    host.dispatch(Action::Quit);
+    host.dispatch(Action::ToggleHelp);
+    host.dispatch(Action::CloseWindow);
+    host.settle();
+    assert_eq!(host.quits, 0, "no frame has shown the failure");
+    assert_eq!(host.model().overlay, None);
+    host.present_current();
+    host.dispatch(Action::CloseWindow);
     host.settle();
     assert_eq!(host.quits, 1, "a second quit leaves");
 }
@@ -1676,6 +1683,7 @@ fn failing_queued_marks_need_exactly_two_quits() {
     set_writable(&data, true);
     assert_eq!(host.quits, 0);
     assert_eq!(host.model().quitting, Quitting::Stopped);
+    host.present_current();
     host.dispatch(Action::Quit);
     host.settle();
     assert_eq!(host.quits, 1);
@@ -1703,6 +1711,7 @@ fn failing_queued_marks_need_exactly_two_quits() {
         "{}",
         host.model().status()
     );
+    host.present_current();
     host.dispatch(Action::Quit);
     assert_eq!(
         host.model().quitting,
@@ -11987,7 +11996,8 @@ fn the_status_line_progress_follows_the_message() {
 
     host.dispatch(Action::Refresh);
     host.pass_loading();
-    host.update(|model| model.quit(QuitKind::Interactive));
+    host.present_current();
+    host.dispatch(Action::Quit);
     assert!(!status_line(&host).contains("Fetching…"));
 }
 

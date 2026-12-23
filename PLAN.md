@@ -2287,7 +2287,9 @@ belongs in `review-core`, so that the engine stays usable on its own.
   status line, so a mark that fails to save, or a revocation of trust that fails to record,
   stops the quitting and its failure stays in view. Nothing the
   reviewer marked is ever dropped: asking again while the app waits changes nothing, so a held
-  `q` or a double click on the close button cannot lose an approval just made. Asking again
+  `q` or a double click on the close button cannot lose an approval just made. Nor does it
+  leave over a failure no frame has shown yet, as keys can come faster than frames over a slow
+  connection: it closes the sheet that covers the status line, if one does. Asking again
   after a failure stopped the quitting, which the status line offers, waits for the marks still
   queued as an unattended quit does, so however many marks fail, two quits leave. A shorter
   wait is not worth a mark lost to a key pressed twice, and a save is never cut short anyway,

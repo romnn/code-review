@@ -16,6 +16,8 @@
 //!   view.
 //!   Asking again while the app waits changes nothing, so a held key or a double click cannot
 //!   lose a mark.
+//!   Nor does it leave over a failure no frame has shown yet, as keys can come faster than
+//!   frames: it closes what covers the status line instead, so the next frame shows it.
 //!   Asking again after a failure stopped it waits for the marks still queued as an unattended
 //!   quit does, so however many marks fail, two quits leave.
 //! - Nobody ([`QuitKind::Unattended`]), as after a hang-up, a termination or input that ended,
@@ -80,6 +82,12 @@ impl Model {
     /// The update that takes in the engine's end queues [`Effect::Quit`], and the status line
     /// says what the app waits for meanwhile.
     pub fn quit(&mut self, kind: QuitKind) {
+        // Asking is input, which ended the failures that a frame showed.
+        let unseen = self.said().any(|said| said.failed_at().is_some());
+        if kind == QuitKind::Interactive && unseen {
+            self.close_overlay();
+            return;
+        }
         self.quitting = match (self.quitting, kind) {
             (Quitting::Closing | Quitting::Done, _) => return,
             (Quitting::No, kind) => Quitting::Waiting(kind),
