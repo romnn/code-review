@@ -1,5 +1,5 @@
 //! Whether the terminal shows images, decided from what it says about itself without being
-//! asked, and the kitty graphics protocol's escape sequences that review-tui writes.
+//! asked, and the graphics escape sequences that review-tui writes.
 //!
 //! Nothing here writes a question to the terminal or reads its input, which crossterm's input
 //! thread alone reads (ADR 12).
@@ -20,6 +20,7 @@
 //! [`Uploads`] keeps the kitty images the terminal may hold, so every way out of the app, a
 //! panic and a second signal included, has the terminal drop them.
 
+use std::fmt::Write as _;
 use std::io::Read as _;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
@@ -27,6 +28,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
+use ratatui::layout::Size;
 
 /// How long the call that reads tmux's client and pane may take before it is given up.
 const TMUX_DEADLINE: Duration = Duration::from_secs(2);
@@ -313,6 +315,76 @@ fn drop_sequence(upload: Upload) -> String {
     delete(id, tmux)
 }
 
+/// The most base64 bytes one kitty graphics protocol chunk carries.
+pub const KITTY_CHUNK_BASE64: usize = 4096;
+
+/// Raw bytes per kitty chunk: 3072 bytes encode to [`KITTY_CHUNK_BASE64`] base64 bytes, a
+/// multiple of 4 with no padding on intermediate chunks.
+const KITTY_CHUNK_RAW: usize = (KITTY_CHUNK_BASE64 / 4) * 3;
+
+/// The escape sequences that transmit a PNG `png` as kitty image `id` with a virtual placement
+/// covering `cells`, in chunks of at most [`KITTY_CHUNK_BASE64`] base64 bytes, wrapped for
+/// tmux's passthrough when `tmux`; it asks for no answer.
+#[must_use]
+pub fn transmit(png: &[u8], cells: Size, id: u32, tmux: bool) -> String {
+    let (start, escape, end) = if tmux {
+        ("\x1bPtmux;", "\x1b\x1b", "\x1b\x1b\\\x1b\\")
+    } else {
+        ("", "\x1b", "\x1b\\")
+    };
+    let chunks = png.chunks(KITTY_CHUNK_RAW);
+    let total = chunks.len();
+    let encoded = base64_simd::STANDARD.encoded_length(png.len());
+    let mut sequence = String::with_capacity(encoded + total * 32 + 64);
+    for (index, chunk) in chunks.enumerate() {
+        sequence.push_str(start);
+        write!(sequence, "{escape}_Gq=2,").ok();
+        if index == 0 {
+            write!(
+                sequence,
+                "i={id},a=T,U=1,f=100,t=d,c={},r={},",
+                cells.width, cells.height
+            )
+            .ok();
+        }
+        let more = u8::from(index + 1 < total);
+        write!(sequence, "m={more};").ok();
+        base64_simd::STANDARD.encode_append(chunk, &mut sequence);
+        sequence.push_str(end);
+    }
+    sequence
+}
+
+/// The escape sequence that draws a PNG `png` as an iTerm2 inline image covering `cells`, as
+/// WezTerm shows it outside tmux: erases stale characters under transparent pixels, then sends
+/// the PNG scaled to exactly `cells`, whatever its own aspect, without moving the cursor.
+#[must_use]
+pub fn iterm2(png: &[u8], cells: Size) -> String {
+    let encoded = base64_simd::STANDARD.encoded_length(png.len());
+    let mut sequence = String::with_capacity(usize::from(cells.height) * 16 + 96 + encoded);
+    // Erase stale characters behind transparent pixels: ECH per row, CUD down, then CUU back.
+    for row in 0..cells.height {
+        if row > 0 {
+            sequence.push_str("\x1b[1B");
+        }
+        write!(sequence, "\x1b[{}X", cells.width).ok();
+    }
+    if cells.height > 1 {
+        write!(sequence, "\x1b[{}A", cells.height - 1).ok();
+    }
+    write!(
+        sequence,
+        "\x1b]1337;File=inline=1;size={};width={};height={};preserveAspectRatio=0;doNotMoveCursor=1:",
+        png.len(),
+        cells.width,
+        cells.height,
+    )
+    .ok();
+    base64_simd::STANDARD.encode_append(png, &mut sequence);
+    sequence.push('\x07');
+    sequence
+}
+
 /// The escape sequence that tells the terminal to drop image `id` and its data, wrapped for
 /// tmux when `tmux`; it asks for no answer.
 #[must_use]
@@ -451,5 +523,56 @@ mod tests {
             run_bounded(Command::new("echo").arg("on"), Duration::MAX).as_deref(),
             Some("on\n")
         );
+    }
+
+    /// Kitty PNG transmissions split into chunks of at most 4096 base64 bytes, keep the
+    /// placement's cell counts and `f=100`, wrap cleanly for tmux passthrough, and reassemble
+    /// to the exact PNG bytes.
+    #[test]
+    fn kitty_transmission_chunks_reassemble_with_and_without_tmux() {
+        let single: Vec<u8> = (0..120_u8).collect();
+        let multi: Vec<u8> = (0..10_000_usize)
+            .map(|i| u8::try_from((i * 37 + 13) % 256).unwrap())
+            .collect();
+
+        for (payload, expected_chunks) in [(&single, 1_usize), (&multi, 4_usize)] {
+            let plain = transmit(payload, Size::new(58, 18), 42, false);
+            let wrapped = transmit(payload, Size::new(58, 18), 42, true);
+
+            let mut unwrapped = String::new();
+            let mut tmux_chunks = 0;
+            for part in wrapped.split("\x1bPtmux;").skip(1) {
+                let inner = part.strip_suffix("\x1b\\").expect("tmux chunk ST");
+                assert_eq!(inner.replace("\x1b\x1b", "").matches('\x1b').count(), 0);
+                unwrapped.push_str(&inner.replace("\x1b\x1b", "\x1b"));
+                tmux_chunks += 1;
+            }
+            assert_eq!(tmux_chunks, expected_chunks);
+            assert_eq!(unwrapped, plain);
+
+            let chunks: Vec<&str> = plain.split("\x1b_G").skip(1).collect();
+            assert_eq!(chunks.len(), expected_chunks);
+            let mut b64 = String::new();
+            for (index, chunk) in chunks.iter().enumerate() {
+                let body = chunk.strip_suffix("\x1b\\").expect("kitty chunk ST");
+                let (params, data) = body.split_once(';').expect("chunk payload");
+                let last = index + 1 == expected_chunks;
+                let more = if last { "m=0" } else { "m=1" };
+                if index == 0 {
+                    assert_eq!(
+                        params,
+                        format!("q=2,i=42,a=T,U=1,f=100,t=d,c=58,r=18,{more}")
+                    );
+                } else {
+                    assert_eq!(params, format!("q=2,{more}"));
+                }
+                assert!(data.len() <= KITTY_CHUNK_BASE64);
+                if !last {
+                    assert_eq!(data.len(), KITTY_CHUNK_BASE64);
+                }
+                b64.push_str(data);
+            }
+            assert_eq!(base64_simd::STANDARD.decode_to_vec(&b64).unwrap(), *payload);
+        }
     }
 }

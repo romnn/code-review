@@ -2149,6 +2149,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "fast_image_resize"
+version = "6.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f056f6b866ac980e0ebf973c6579170fa03285cb79d448435bd4d8fa2a74b511"
+dependencies = [
+ "bytemuck",
+ "cfg-if",
+ "document-features",
+ "image",
+ "num-traits",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6881,6 +6895,7 @@ dependencies = [
 name = "review-tui"
 version = "0.4.0"
 dependencies = [
+ "base64-simd",
  "clap",
  "color-eyre",
  "crossterm",
@@ -6888,6 +6903,7 @@ dependencies = [
  "indoc",
  "nix 0.32.0",
  "parking_lot 0.13.0",
+ "png",
  "ratatui",
  "ratatui-image",
  "review-core",
@@ -6907,6 +6923,7 @@ version = "0.4.0"
 dependencies = [
  "clap",
  "color-eyre",
+ "fast_image_resize",
  "illumine",
  "image",
  "indoc",

@@ -41,7 +41,7 @@ whatever waits for it.
   When another client attaches, its terminal gets every image afresh, or none. The cells' size
   in pixels comes from the system's window size, which asks the terminal nothing. Unknown,
   ambiguous or missing, the file shows its binary line. review-tui builds each protocol's
-  images itself from `ratatui-image`'s kitty and iTerm2 backends, never through its picker,
+  images itself, with `ratatui-image` drawing kitty's placeholders and never through its picker,
   and every kitty image it sends asks for no answer (`q=2`).
 
 ## Consequences
@@ -54,7 +54,8 @@ whatever waits for it.
   more than one client shows a changed image as the binary line, as does a terminal that
   reports no pixel size. WezTerm draws kitty placeholders as missing glyphs, hence iTerm2's
   inline images there; passed through tmux, they land wherever tmux left the cursor.
-- Images cannot use compression, which only a question would tell a terminal takes.
+- An image goes out as a small PNG, which every terminal that speaks either protocol takes, so none
+  is asked what compression it knows.
 - A terminal that speaks the protocol sends keys such as Ctrl+I and Tab apart from the moment
   the terminal is taken over, before the first frame; Windows' console API, which crossterm uses
   there, takes no flags, so none are pushed there.

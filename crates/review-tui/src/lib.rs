@@ -21,6 +21,7 @@ mod images;
 mod keys;
 mod log;
 mod measure;
+mod preview;
 mod qa;
 mod terminal;
 #[cfg(feature = "trace")]

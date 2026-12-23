@@ -245,8 +245,8 @@ pub fn frame(
     *painted = painter.finish();
     // Over the finished frame, whose colors no longer change, since an image's cells name it
     // by their color; and only while nothing lies over the pane.
-    if let (Some((shown, placed)), Some(images), None) = (compared, images, model.overlay) {
-        compare::images(buffer, shown, &placed, &images);
+    if let (Some((shown, placed)), Some(mut images), None) = (compared, images, model.overlay) {
+        compare::images(buffer, shown, &placed, &mut images);
     }
     DrawnFrame { text: shown, diff }
 }

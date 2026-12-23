@@ -6,8 +6,8 @@
 //! cells the version has now, so an image prepared late never lands in another file's place,
 //! in place of the other head, or at a size the pane no longer has; showing the changed pixels
 //! prepares the head again, never the base.
-//! An image takes at most [`MAX_PIXELS`] of the terminal's pixels, which bounds what is resized
-//! and what each frame that first draws it sends.
+//! What goes to the terminal is a small PNG of the version, whatever the version's size, which
+//! the terminal scales to the version's cells; see [`preview`].
 //! One preparation runs at a time; what shows when it ends is prepared next.
 //! An image's placeholders go as soon as anything draws over their cells, and the terminal
 //! drops its data once another image replaces it, nothing shows it, or the app ends; see
@@ -17,9 +17,11 @@ use std::hash::{BuildHasher as _, Hasher as _};
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
 
-use image::DynamicImage;
-use image::imageops::FilterType;
+use image::{DynamicImage, RgbaImage};
+use ratatui::buffer::Buffer;
 use ratatui::layout::{Rect, Size};
+use ratatui::widgets::Widget as _;
+use ratatui_image::Image;
 use ratatui_image::protocol::Protocol;
 use ratatui_image::protocol::iterm2::Iterm2;
 use ratatui_image::protocol::kitty::Kitty;
@@ -27,15 +29,15 @@ use review_ui::images::{Extent, Raster, fitted};
 use review_ui::paint::images::{ComparisonPaint, VersionPaint};
 
 use crate::app::Message;
-use crate::graphics::{Graphics, Upload, Uploads};
+use crate::graphics::{self, Graphics, Upload, Uploads};
 use crate::measure::Panes;
+use crate::preview;
 
 /// The most of the list's rows the comparison takes, in percent.
 const SHARE: u16 = 45;
 
-/// The most pixels one version's image takes in the terminal: 4 bytes each, a third more in
-/// base64, sent by the frame that first draws it.
-pub const MAX_PIXELS: u32 = 512 * 1024;
+/// The most pixels of the terminal one version covers, which bounds what is resized.
+const MAX_PIXELS: u32 = 512 * 1024;
 
 /// The size of a terminal cell in pixels, as the terminal reports it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -176,10 +178,34 @@ impl Want {
     }
 }
 
+/// One version's prepared preview, ready to draw into a frame's buffer.
+pub struct Preview {
+    /// Unicode placeholders for kitty (already primed so ratatui-image emits no pixels of its
+    /// own), or an iTerm2 inline image for WezTerm.
+    protocol: Protocol,
+    /// Kitty PNG transmission, emitted once in the top-left cell on the first frame that draws
+    /// this preview.
+    transmit: Option<String>,
+}
+
+impl Preview {
+    /// Draws the preview into `area` of `buffer`, emitting any pending kitty PNG transmission
+    /// in the top-left cell once.
+    pub fn render(&mut self, area: Rect, buffer: &mut Buffer) {
+        Image::new(&self.protocol).render(area, buffer);
+        if let Some(mut transmit) = self.transmit.take()
+            && let Some(cell) = buffer.cell_mut((area.left(), area.top()))
+        {
+            transmit.push_str(cell.symbol());
+            cell.set_symbol(&transmit);
+        }
+    }
+}
+
 /// A version's image, ready to draw.
 pub struct Placed {
     want: Want,
-    protocol: Protocol,
+    preview: Preview,
     /// The kitty image the terminal holds once a frame draws it, which it must drop.
     upload: Option<Upload>,
 }
@@ -192,18 +218,23 @@ struct Side {
 }
 
 impl Side {
-    /// The image to draw: the one prepared, while it was prepared for what shows.
-    fn drawn(&self) -> Option<&Protocol> {
-        let placed = self.placed.as_ref()?;
+    /// The preview to draw: the one prepared, while it was prepared for what shows.
+    fn drawn(&mut self) -> Option<&mut Preview> {
+        let placed = self.placed.as_mut()?;
         self.wanted
             .as_ref()
             .is_some_and(|wanted| wanted.same(&placed.want))
-            .then_some(&placed.protocol)
+            .then_some(&mut placed.preview)
     }
 
     /// What still needs preparing.
     fn missing(&self) -> Option<&Want> {
-        self.wanted.as_ref().filter(|_| self.drawn().is_none())
+        let wanted = self.wanted.as_ref()?;
+        let ready = self
+            .placed
+            .as_ref()
+            .is_some_and(|placed| wanted.same(&placed.want));
+        (!ready).then_some(wanted)
     }
 
     /// Takes `landed` in while it was prepared for what shows, retiring the image before it;
@@ -241,10 +272,10 @@ pub struct Prepared {
 
 /// What a frame draws of a comparison's images, prepared for its cells.
 pub struct Drawn<'a> {
-    /// The base's image.
-    pub base: Option<&'a Protocol>,
-    /// The head's image.
-    pub head: Option<&'a Protocol>,
+    /// The base's preview.
+    pub base: Option<&'a mut Preview>,
+    /// The head's preview.
+    pub head: Option<&'a mut Preview>,
     /// The size of the cells they were prepared for.
     pub cell: CellSize,
 }
@@ -379,16 +410,13 @@ impl Images {
 
     /// The images a frame draws: each version's prepared for what shows, once it is.
     #[must_use]
-    pub fn drawn(&self) -> Option<Drawn<'_>> {
+    pub fn drawn(&mut self) -> Option<Drawn<'_>> {
+        let cell = self.cell?;
         let (base, head) = (self.base.drawn(), self.head.drawn());
         if base.is_none() && head.is_none() {
             return None;
         }
-        Some(Drawn {
-            base,
-            head,
-            cell: self.cell?,
-        })
+        Some(Drawn { base, head, cell })
     }
 
     /// A new image identity: never 0, and never 0 in the 24 bits a placeholder's color holds.
@@ -416,8 +444,7 @@ struct Order {
 }
 
 impl Order {
-    /// Resizes each raster to the pixels of its cells, within [`MAX_PIXELS`], and encodes it
-    /// for the terminal; runs on a thread of its own.
+    /// Makes each version's image for the terminal; runs on a thread of its own.
     fn prepare(self) -> Prepared {
         let Self { base, head } = self;
         Prepared {
@@ -427,41 +454,56 @@ impl Order {
     }
 }
 
-/// `part`'s image, resized to the pixels of its cells and encoded as its terminal shows it.
+/// `part`'s image, as large as its cells and encoded for its terminal.
 fn place(part: Part) -> Option<Placed> {
     let Part { want, id } = part;
-    let width = u32::from(want.cells.width) * u32::from(want.cell.width);
-    let height = u32::from(want.cells.height) * u32::from(want.cell.height);
-    // Pixels grown larger keep their edges, so a small icon's changes stay sharp.
-    let filter = if width > want.raster.width() {
-        FilterType::Nearest
-    } else {
-        FilterType::Triangle
-    };
-    let resized = DynamicImage::ImageRgba8(image::imageops::resize(
-        &*want.raster,
-        width,
-        height,
-        filter,
-    ));
-    let (protocol, upload) = match want.graphics {
+    let png = preview::encode(
+        &want.raster,
+        u32::from(want.cells.width) * u32::from(want.cell.width),
+        u32::from(want.cells.height) * u32::from(want.cell.height),
+    )?;
+    let (preview, upload) = match want.graphics {
         // Sent in the escape sequence, not through shared memory, which only a query of the
         // terminal could tell it reads.
         Graphics::Kitty { tmux } => (
-            Protocol::Kitty(Kitty::new(resized, want.cells, id, tmux, false, false).ok()?),
+            Preview {
+                protocol: kitty_placeholders(want.cells, id)?,
+                transmit: Some(graphics::transmit(&png, want.cells, id, tmux)),
+            },
             Some(Upload { id, tmux }),
         ),
         Graphics::Iterm2 => (
-            Protocol::ITerm2(Iterm2::new(resized, want.cells, false).ok()?),
+            Preview {
+                protocol: Protocol::ITerm2(Iterm2 {
+                    data: graphics::iterm2(&png, want.cells),
+                    size: want.cells,
+                    is_tmux: false,
+                }),
+                transmit: None,
+            },
             None,
         ),
         Graphics::None => return None,
     };
     Some(Placed {
         want,
-        protocol,
+        preview,
         upload,
     })
+}
+
+/// A ratatui-image kitty protocol that draws only Unicode placeholders for `cells` and `id`,
+/// without transmitting pixels of its own.
+fn kitty_placeholders(cells: Size, id: u32) -> Option<Protocol> {
+    let dummy = DynamicImage::ImageRgba8(RgbaImage::new(1, 1));
+    let protocol = Protocol::Kitty(Kitty::new(dummy, cells, id, false, false, false).ok()?);
+    // `Kitty` transmits its own pixels once on its first render and draws only Unicode
+    // placeholders thereafter; spend that first render on a throwaway 1×1 buffer.
+    let one = Rect::new(0, 0, 1, 1);
+    Image::new(&protocol)
+        .allow_clipping(true)
+        .render(one, &mut Buffer::empty(one));
+    Some(protocol)
 }
 
 #[cfg(test)]
@@ -480,6 +522,9 @@ mod tests {
         width: 10,
         height: 20,
     };
+
+    /// The Unicode placeholder character the kitty graphics protocol reserves.
+    const KITTY_PLACEHOLDER: char = '\u{10eeee}';
 
     /// A 640 × 400 raster.
     fn raster() -> Raster {
@@ -536,7 +581,7 @@ mod tests {
     }
 
     /// Which versions a frame draws an image of.
-    fn drawn(images: &Images) -> [bool; 2] {
+    fn drawn(images: &mut Images) -> [bool; 2] {
         images.drawn().map_or([false, false], |drawn| {
             [drawn.base.is_some(), drawn.head.is_some()]
         })
@@ -617,32 +662,36 @@ mod tests {
         let panes = panes(161);
 
         images.follow(Some(&plain), &panes, &sender);
-        assert_eq!(drawn(&images), [false, false], "nothing is prepared yet");
+        assert_eq!(
+            drawn(&mut images),
+            [false, false],
+            "nothing is prepared yet"
+        );
         images.prepared(prepared(&receiver));
-        assert_eq!(drawn(&images), [true, true]);
+        assert_eq!(drawn(&mut images), [true, true]);
 
         // The tint shows: the base keeps its image while the head's is prepared alone.
         images.follow(Some(&tinted), &panes, &sender);
-        assert_eq!(drawn(&images), [true, false]);
+        assert_eq!(drawn(&mut images), [true, false]);
         let late = prepared(&receiver);
         assert!(late.base.is_none() && late.head.is_some());
         // The tint is hidden again before it lands: the plain head draws, the late one never.
         images.follow(Some(&plain), &panes, &sender);
-        assert_eq!(drawn(&images), [true, true]);
+        assert_eq!(drawn(&mut images), [true, true]);
         images.prepared(late);
         images.follow(Some(&plain), &panes, &sender);
-        assert_eq!(drawn(&images), [true, true]);
+        assert_eq!(drawn(&mut images), [true, true]);
         assert_eq!(Uploads::drops(false), "", "an image went while it showed");
 
         // Another image's comparison is pending: nothing draws, and the images stay until
         // theirs replace them.
         images.follow(Some(&pending()), &panes, &sender);
-        assert_eq!(drawn(&images), [false, false]);
+        assert_eq!(drawn(&mut images), [false, false]);
         assert_eq!(Uploads::drops(false), "");
 
         // Another file shows: nothing draws, and both images go.
         images.follow(None, &panes, &sender);
-        assert_eq!(drawn(&images), [false, false]);
+        assert_eq!(drawn(&mut images), [false, false]);
         assert_eq!(Uploads::drops(false).matches("a=d").count(), 2);
 
         // Another client attaches: its terminal may never have had the images, so they are
@@ -652,8 +701,42 @@ mod tests {
         images.set_graphics(Graphics::Kitty { tmux: true });
         assert_eq!(Uploads::drops(false).matches("a=d").count(), 2);
         images.follow(Some(&plain), &panes, &sender);
-        assert_eq!(drawn(&images), [false, false]);
+        assert_eq!(drawn(&mut images), [false, false]);
         let fresh = prepared(&receiver);
         assert!(fresh.base.is_some() && fresh.head.is_some());
+    }
+
+    /// The first frame that draws an image in kitty sends its PNG once, from its first cell;
+    /// every frame draws its placeholders, whose color names the image.
+    #[test]
+    fn a_kitty_image_is_sent_once() {
+        let cells = Size::new(8, 4);
+        let mut placed = place(Part {
+            want: Want {
+                raster: raster(),
+                cells,
+                cell: CELL,
+                graphics: Graphics::Kitty { tmux: false },
+            },
+            id: 0x0012_3456,
+        })
+        .expect("the image is prepared");
+
+        let area = Rect::new(2, 3, cells.width, cells.height);
+        for sent in [1, 0] {
+            let mut buffer = Buffer::empty(Rect::new(0, 0, 12, 10));
+            placed.preview.render(area, &mut buffer);
+            let first = buffer[(area.x, area.y)].symbol();
+            assert_eq!(first.matches("f=100").count(), sent);
+            for position in area.positions() {
+                let cell = &buffer[position];
+                assert!(
+                    cell.symbol().contains(KITTY_PLACEHOLDER),
+                    "{position} is empty"
+                );
+                assert_eq!(cell.fg, ratatui::style::Color::Rgb(0x12, 0x34, 0x56));
+                assert!(!cell.symbol().contains("f=32"), "raw pixels went out");
+            }
+        }
     }
 }

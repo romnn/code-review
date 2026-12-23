@@ -2512,18 +2512,23 @@ tools copy through XWayland with a window that never shows.
   new client's terminal shows none. tmux passes focus on only with `focus-events on`, its
   default being off: without it, a reattach from another client shows images only after a
   resize, a known limitation, as is a tmux `after-display-message` hook that resizes the
-  pane, which can make the readings repeat. Each version's image is resized to the pixels of its cells,
-  at most 512 Ki pixels, which bounds what is resized and what the frame that first draws it
-  sends, and encoded on a thread of its own, one preparation at a time; a frame draws a
+  pane, which can make the readings repeat. The terminal is taken to be at the far
+  end of a slow connection, always, so a version is never sent as it is: a preview of it, resized to
+  the pixels of its cells, at most 512 Ki of them, goes out as a PNG of at most 256 colors and at
+  most 128 KiB in base64, which gives up pixels until it is within them and which the terminal scales
+  to the version's cells. The colors are reduced by how far apart they are, which favors those that few
+  pixels have, such as the tint of a change. The changed pixels are counted on the
+  versions themselves, never on a preview. Previews are made on a thread of their own, one preparation at a
+  time, so moving past a file sends nothing of it; a frame draws a
   version's image only when it was prepared for the raster on screen, the cells it has now and
   the terminal attached, over the finished frame and only while no overlay lies over the pane,
   and showing the changed pixels prepares the head again, never the base. Placeholders and
   inline images go as soon as anything draws over their cells; the terminal drops a kitty
   image's data in the frame that sends its replacement, or once no comparison shows, and every
   image as the app quits, a panic and a second signal included. Checked in Ghostty 1.3.1, directly and in tmux with
-  passthrough, a split pane included: the placement leaves its size to the image's pixels
-  rather than naming its cells, so Ghostty 1.3.1's narrow placeholder images in tmux
-  (ghostty#13056) do not occur. With passthrough off, nothing would show, so the file keeps its
+  passthrough, a split pane and a 180-cell wide image included: a preview smaller than its cells
+  fills them, as its placement names them, and the narrow images of ghostty#13056 do not occur.
+  With passthrough off, nothing would show, so the file keeps its
   binary line. Checked in WezTerm 20240203 and 20261125-182040-7d0eb968: both draw the kitty
   placeholders as missing glyphs, with the image at the cursor, and iTerm2's inline images and
   sixel where they belong, iTerm2's going with the cells drawn over them on a toggle, a file

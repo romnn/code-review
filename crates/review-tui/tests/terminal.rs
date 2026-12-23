@@ -526,6 +526,7 @@ fn images_show_without_asking_the_terminal() -> eyre::Result<()> {
     assert!(status.success(), "{status}");
     assert_eq!(asks(&written), None, "the app asked the terminal");
     assert_eq!(count(&written, TRANSMIT), 2, "both versions go out once");
+    assert_eq!(count(&written, b"f=100"), 2, "each as a PNG");
     assert_eq!(count(&written, DROP), 2, "and both are dropped");
     Ok(())
 }
