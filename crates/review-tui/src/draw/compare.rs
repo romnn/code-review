@@ -4,8 +4,6 @@
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::widgets::Widget as _;
-use ratatui_image::Image;
 use review_ui::color::Rgba;
 use review_ui::paint::Palette;
 use review_ui::paint::images::{ComparisonPaint, VersionPaint};
@@ -59,15 +57,15 @@ pub fn images(
     buffer: &mut Buffer,
     shown: &ComparisonPaint,
     panes: &ComparisonPanes,
-    drawn: &Drawn<'_>,
+    drawn: &mut Drawn<'_>,
 ) {
     let versions = [
-        (&shown.base, panes.base, drawn.base),
-        (&shown.head, panes.head, drawn.head),
+        (&shown.base, panes.base, drawn.base.as_deref_mut()),
+        (&shown.head, panes.head, drawn.head.as_deref_mut()),
     ];
-    for (version, room, protocol) in versions {
-        if let (Some(raster), Some(protocol)) = (&version.raster, protocol) {
-            Image::new(protocol).render(placement(raster, room, drawn.cell), buffer);
+    for (version, room, preview) in versions {
+        if let (Some(raster), Some(preview)) = (&version.raster, preview) {
+            preview.render(placement(raster, room, drawn.cell), buffer);
         }
     }
 }

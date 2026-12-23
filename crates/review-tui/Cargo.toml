@@ -10,11 +10,13 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+base64-simd.workspace = true
 clap.workspace = true
 color-eyre.workspace = true
 crossterm.workspace = true
 image.workspace = true
 parking_lot.workspace = true
+png.workspace = true
 ratatui.workspace = true
 ratatui-image.workspace = true
 review-ui.workspace = true

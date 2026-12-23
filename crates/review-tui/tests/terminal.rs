@@ -506,6 +506,82 @@ fn asks(written: &[u8]) -> Option<String> {
         .map(|query| String::from_utf8_lossy(query).into_owned())
 }
 
+/// Asserts that `b64` fits within the 128 KiB base64 budget and decodes to a non-empty indexed
+/// PNG.
+fn assert_indexed_png(b64: &str) -> eyre::Result<()> {
+    assert!(b64.len() <= 128 * 1024, "preview exceeded 128 KiB base64");
+    let bytes = base64_simd::STANDARD.decode_to_vec(b64)?;
+    let reader = png::Decoder::new(std::io::Cursor::new(bytes)).read_info()?;
+    assert_eq!(reader.info().color_type, png::ColorType::Indexed);
+    assert!(reader.info().width > 0 && reader.info().height > 0);
+    Ok(())
+}
+
+/// Extracts every kitty PNG transmission from `written`, unwrapping tmux passthrough when
+/// `tmux`, and asserts each chunk is at most 4096 base64 bytes and each image decodes as an
+/// indexed PNG within the 128 KiB base64 budget.
+fn check_kitty_pngs(written: &[u8], expected: usize, tmux: bool) -> eyre::Result<()> {
+    let text = String::from_utf8_lossy(written);
+    let prefix = if tmux {
+        "\x1bPtmux;\x1b\x1b_G"
+    } else {
+        "\x1b_G"
+    };
+    let terminator = if tmux { "\x1b\x1b\\\x1b\\" } else { "\x1b\\" };
+    let mut current: Option<String> = None;
+    let mut decoded_count = 0;
+    let mut rest = text.as_ref();
+    while let Some((_, after_prefix)) = rest.split_once(prefix) {
+        let (body, after) = after_prefix
+            .split_once(terminator)
+            .ok_or_eyre("kitty chunk ends with ST")?;
+        rest = after;
+        // Skip delete commands (`a=d`), which have no payload.
+        let Some((params, payload)) = body.split_once(';') else {
+            continue;
+        };
+        assert!(payload.len() <= 4096, "chunk exceeded 4096 base64 bytes");
+        if params.contains("i=") {
+            assert!(params.contains("f=100"), "expected PNG format: {params}");
+            assert!(params.contains("a=T") && params.contains("U=1"), "{params}");
+            assert!(current.is_none(), "previous transmission never closed");
+            current = Some(payload.to_owned());
+        } else if let Some(acc) = &mut current {
+            acc.push_str(payload);
+        }
+        if params.contains("m=0") {
+            let b64 = current.take().ok_or_eyre("closing chunk without start")?;
+            assert_indexed_png(&b64)?;
+            decoded_count += 1;
+        }
+    }
+    assert!(current.is_none(), "unterminated chunked transmission");
+    assert_eq!(decoded_count, expected);
+    Ok(())
+}
+
+/// Extracts every iTerm2 inline image from `written` and asserts each states its size in cells
+/// and decodes as an indexed PNG within the 128 KiB base64 budget.
+fn check_iterm2_pngs(written: &[u8], expected: usize) -> eyre::Result<()> {
+    let text = String::from_utf8_lossy(written);
+    let mut decoded_count = 0;
+    let mut rest = text.as_ref();
+    while let Some((_, after_prefix)) = rest.split_once("\x1b]1337;File=inline=1;") {
+        let (body, after) = after_prefix
+            .split_once('\x07')
+            .ok_or_eyre("OSC 1337 ends with BEL")?;
+        rest = after;
+        let (params, b64) = body
+            .split_once(':')
+            .ok_or_eyre("OSC 1337 payload separator")?;
+        assert!(!params.contains("px"), "expected cell dimensions: {params}");
+        assert_indexed_png(b64)?;
+        decoded_count += 1;
+    }
+    assert_eq!(decoded_count, expected);
+    Ok(())
+}
+
 /// In a terminal that names itself as one that shows images, a changed image's versions go to
 /// the terminal without a question asked of it, `q` still quits at once with nothing answered,
 /// and the terminal is told to drop the images as the app quits.
@@ -526,6 +602,8 @@ fn images_show_without_asking_the_terminal() -> eyre::Result<()> {
     assert!(status.success(), "{status}");
     assert_eq!(asks(&written), None, "the app asked the terminal");
     assert_eq!(count(&written, TRANSMIT), 2, "both versions go out once");
+    assert_eq!(count(&written, b"f=32"), 0, "no raw RGBA goes out");
+    check_kitty_pngs(&written, 2, false)?;
     assert_eq!(count(&written, DROP), 2, "and both are dropped");
     Ok(())
 }
@@ -554,6 +632,7 @@ fn wezterm_gets_inline_images_without_asking() -> eyre::Result<()> {
     assert!(status.success(), "{status}");
     assert_eq!(asks(&written), None, "the app asked the terminal");
     assert_eq!(count(&written, INLINE), 2, "both versions go out once");
+    check_iterm2_pngs(&written, 2)?;
     assert_eq!(count(&written, TRANSMIT), 0);
     assert_eq!(count(&written, DROP), 0);
     Ok(())
@@ -683,12 +762,14 @@ fn tmux_is_only_read() -> eyre::Result<()> {
         sent,
         "an image went out with passthrough off"
     );
-    // Every transmission is the one inside the passthrough.
+    // Every transmission is the one inside the passthrough, carrying an indexed PNG.
     assert_eq!(
         count(&written, TRANSMIT),
         count(&written, TMUX_TRANSMIT),
         "an image went out unwrapped"
     );
+    assert_eq!(count(&written, b"f=32"), 0, "no raw RGBA goes out");
+    check_kitty_pngs(&written, sent, true)?;
     Ok(())
 }
 

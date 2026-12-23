@@ -12,6 +12,7 @@
 use std::io::Cursor;
 use std::sync::Arc;
 
+use fast_image_resize::{FilterType, ResizeAlg, ResizeOptions, Resizer};
 use image::codecs::gif::GifDecoder;
 use image::codecs::png::PngDecoder;
 use image::codecs::webp::WebPDecoder;
@@ -388,7 +389,24 @@ fn fit(image: RgbaImage) -> RgbaImage {
         let side = u64::from(side) * u64::from(DISPLAY_EDGE) / u64::from(long);
         u32::try_from(side).unwrap_or(DISPLAY_EDGE).max(1)
     };
-    image::imageops::thumbnail(&image, scaled(width), scaled(height))
+    resized(&image, scaled(width), scaled(height)).unwrap_or(image)
+}
+
+/// `image` at `width` × `height` pixels: each averages the pixels it covers, and where the image
+/// grows it takes the nearest one, so a small icon's edges stay sharp.
+#[must_use]
+pub fn resized(image: &RgbaImage, width: u32, height: u32) -> Option<RgbaImage> {
+    let grows =
+        u64::from(width) * u64::from(height) > u64::from(image.width()) * u64::from(image.height());
+    let options = ResizeOptions::new().resize_alg(if grows {
+        ResizeAlg::Nearest
+    } else {
+        // The sharpest filter without negative weights, which would draw rims around text.
+        ResizeAlg::Convolution(FilterType::Hamming)
+    });
+    let mut resized = RgbaImage::new(width, height);
+    Resizer::new().resize(image, &mut resized, &options).ok()?;
+    Some(resized)
 }
 
 /// A width and height in a front end's units.
@@ -712,5 +730,32 @@ mod tests {
                 height: 10.0
             }
         );
+    }
+
+    /// An image that grows shows its own pixels larger, never blends of them, and one that
+    /// shrinks blends them without the color a transparent pixel holds.
+    #[test]
+    fn resizing_keeps_colors_true() {
+        let mut image = filled(4, 4, [200, 20, 30, 255]);
+        image.put_pixel(1, 1, Rgba([10, 20, 250, 255]));
+        let grown = resized(&image, 12, 8).unwrap();
+        for (x, y, pixel) in grown.enumerate_pixels() {
+            assert_eq!(pixel, image.get_pixel(x / 3, y / 2), "at {x}, {y}");
+        }
+
+        let clear = RgbaImage::from_fn(8, 8, |x, _| {
+            Rgba(if x % 2 == 0 {
+                [200, 20, 30, 255]
+            } else {
+                [0, 255, 0, 0]
+            })
+        });
+        for Rgba([red, green, blue, alpha]) in resized(&clear, 2, 2).unwrap().pixels() {
+            assert!(
+                red.abs_diff(200) <= 2 && green.abs_diff(20) <= 2 && blue.abs_diff(30) <= 2,
+                "the hidden color shows: {red}, {green}, {blue}"
+            );
+            assert!((110..=145).contains(alpha), "alpha {alpha}");
+        }
     }
 }

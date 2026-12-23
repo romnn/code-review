@@ -11,6 +11,7 @@ publish.workspace = true
 
 [dependencies]
 clap.workspace = true
+fast_image_resize.workspace = true
 # The formats a changed image's comparison decodes.
 image = { workspace = true, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 illumine.workspace = true

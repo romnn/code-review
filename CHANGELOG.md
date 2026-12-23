@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Changed images show quickly over ssh.** `cr` sends each version to the terminal as a small PNG
+  of at most 128 KiB instead of its raw pixels, which took up to 2.7 MiB. A screenshot takes 30 to
+  80 KiB and stays as sharp.
 - **The hunk indicator is plain colored text.** `hunk 1/3` under the diff shows in the color of the
   hunk's review state, without the colored background it had, and starts under the file's name.
 - **A new file moved after you accepted it says so.** When a later revision moves a file it adds,
