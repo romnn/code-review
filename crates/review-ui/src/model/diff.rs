@@ -247,14 +247,12 @@ impl Model {
             self.select_hunk(hunk);
             return;
         }
-        let others = (0..self.rows.hunks.len())
-            .any(|hunk| Some(hunk) != self.hunk() && self.hunk_open(hunk));
         if !self.look().cross_files || self.diff_file().is_none() {
-            self.say_nothing_toward(forward, others);
+            self.say_nothing_toward(forward);
             return;
         }
         let Some(path) = self.open_file_toward(forward) else {
-            self.say_nothing_toward(forward, others);
+            self.say_nothing_toward(forward);
             return;
         };
         self.show_file(&path);
@@ -273,8 +271,10 @@ impl Model {
     }
 
     /// Answers `]`, or `[`, which found no hunk that needs the reviewer: whether one is left the
-    /// other way in the diff, as `others` says, or folded, or nowhere in the review.
-    fn say_nothing_toward(&mut self, forward: bool, others: bool) {
+    /// other way in the diff, or folded, or nowhere in the review.
+    fn say_nothing_toward(&mut self, forward: bool) {
+        let others = (0..self.rows.hunks.len())
+            .any(|hunk| Some(hunk) != self.hunk() && self.hunk_open(hunk));
         self.set_view_status(if others && forward {
             "More to review above"
         } else if others {
@@ -295,7 +295,7 @@ impl Model {
     pub(super) fn toggle_scroll_mode(&mut self) {
         self.scroll_mode = !self.scroll_mode;
         self.scrolled_from = self.scroll_mode.then(|| self.cursor.on.clone());
-        self.set_status(if self.scroll_mode { "Scroll mode" } else { "" });
+        self.set_status("");
     }
 
     /// Esc in scroll mode: returns to the place where scrolling began.

@@ -1380,11 +1380,13 @@ header names the branch and its base (`feat/x → origin/main`, `#12 feat/x → 
 (`code-review · feat/x #12`), and the overview the branch, the pull request with its address, the
 base and why it is that one, filtered files and the trust. A base other than the one the pull
 request names says so in the header and the title too: `#7 feat/b · against origin/main · PR
-targets feat/a` when the checkout holds newer history of the default branch, and `feat/b · PR
-base unavailable · using origin/main` when `gh` could not look the pull request up. A change
-of branch, base or pull request shows there alone. The status line says only what the header does
-not: that the base the pull request names is not in the checkout (`PR base feat/a not fetched`), or
-that the history is too shallow to reach the base. The file list moves only when the code did. A
+targets feat/a` when the checkout holds newer history of the default branch, `feat/b · PR base
+unavailable · using origin/main` when `gh` could not look the pull request up or the checkout
+lacks its base, and `feat/b · history too shallow for origin/main` when the clone's history does
+not reach the base. While no capture can be taken, as when git is busy as the review opens, the
+header says `Last recorded revision` and the bottom bar names its branch (`rev 3 · feat/x`). These
+are states, so what shows them is derived from what is on screen, and the status line never says
+them. The file list moves only when the code did. A
 view without files says why, in the words `cr show` uses (`Subject::nothing_to_review`). The watch
 also sees the refs that decide the subject: branches and remote-tracking branches in the common
 git directory, loose or in `packed-refs` (whose rewrites count only when those refs changed),
@@ -1734,7 +1736,7 @@ it, muted, so it never reads as code.
   in its review state's color) at the code view's bottom-left corner, under the code it
   counts, and the last thing that happened at its right end, then the newer revision's notice.
   review-ui fits the row once to the room the front end passes, as it fits the header's second
-  row, and where it runs short, where the review stands makes way first, then a message, then
+  row, and where it runs short, what follows the message makes way first, then the message, then
   the notice, whole, then a failure such as a refusal; the place never does.
   **The status line is quiet:** it says only what matters and shows nowhere else, in a few words
   and never a sentence. An action whose result is on screen says nothing: a mark, a step to
@@ -1742,10 +1744,13 @@ it, muted, so it never reads as code.
   end of what it steps through, which the place beside it counts. It speaks when a key did not do
   what it is for, saying first what did not happen (`Not marked: still checking`), so a mark that
   was not taken always says so; when something failed, with its error; while work runs
-  (`Fetching…`); and for news nothing else shows (`Copied 3 lines`, `PR base feat/a not
-  fetched`). While the files pane, whose meters count them, is hidden, the reviewed hunks follow
-  (`20/302 hunks`), once the review state is verified. A failure, work in progress and what the
-  app waits for to quit show alone.
+  (`Fetching…`); and for news nothing else shows (`Copied 3 lines`). A message answers one key, so
+  the next key after a frame showed it clears it, and only a failure stays until something answers
+  it; what lasts longer is a state, which the header or the bottom bar shows from what it is now.
+  Running work follows the message and never covers it (`Not marked: still checking ·
+  Checking…`), or else, while the files pane, whose meters count them, is hidden, the reviewed
+  hunks do (`20/302 hunks`), once the review state is verified. What the app waits for to quit
+  shows alone.
 - **Views.** `[diff] view` says how much of a file its diff shows, and `f`, `v` or the settings list
   switches it. `file`, the default, is the whole file with its changes in place, as an editor
   shows it: no hunk headers, no gaps of unchanged lines, and approved hunks and reviewed files

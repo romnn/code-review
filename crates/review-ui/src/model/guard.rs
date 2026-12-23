@@ -9,7 +9,7 @@
 
 use review_core::{ShownRun, UnitId};
 
-use super::{Action, Model};
+use super::{Action, Model, Quitting};
 
 /// A key the front end delivered.
 #[derive(Debug, Clone, Copy)]
@@ -70,6 +70,17 @@ impl Model {
         }
         // A copy's flash ends with the next input, which may move other text into its range.
         self.selecting.copied = None;
+        // So does a message, which answers the input before, once a frame showed it: keys can
+        // come faster than frames. A failure stays until something answers it.
+        if self.failed_at.is_none()
+            && self.quitting == Quitting::No
+            && self
+                .presented_frame
+                .as_ref()
+                .is_some_and(|frame| frame.status == self.status)
+        {
+            self.status.clear();
+        }
         self.input = Some(input);
         self.perform(input.action);
     }

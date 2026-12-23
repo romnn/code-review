@@ -59,7 +59,7 @@ read no unit may show as reviewed.
   another branch or upstream than the lookup was for is dropped, that branch is looked up, and
   the capture is taken again. While git is busy in the checkout or cr's data is full, the
   capture verifies the last recorded revision, which then takes marks. During a Git operation
-  the status line says that the last recorded revision shows, and names its branch. With nothing recorded yet, an
+  the header says that the last recorded revision shows, and the bottom bar names its branch. With nothing recorded yet, an
   opening that finds Git busy or the checkout changing waits and retries until it can capture
   the checkout. Other failures say why over the pending view, which stays.
   The replay and the capture run behind what the reviewer looks
@@ -152,13 +152,13 @@ read no unit may show as reviewed.
   that changed since shows as still to review. The busy checks around a capture stay, and the
   overview says what git is doing; a checkout replaced by another clone, or a review's log
   replaced, still stops marks.
-- **The status line keeps the outcome of the reviewer's last action through captures,** and
-  what it said about how the snapshot stood, such as that more is left to review above, clears
+- **The status line keeps the outcome of the reviewer's last action through captures,** until
+  their next key after a frame showed it, and what it said about how the snapshot stood, such as that more is left to review above, clears
   once another capture shows, since it may no longer hold; the header's progress, derived from
   what shows, tells how the new one stands. A capture says nothing of what the window shows
-  itself: edits, another branch, base or pull request, or nothing to review. It says when the
-  base it should compare with is out of reach, and a refresh the reviewer asked for that changed
-  nothing answers while its request still shows.
+  itself: edits, another branch, base or pull request, a base out of reach, or nothing to review.
+  A refresh the reviewer asked for always answers, `Updated` or `Up to date`, while its request
+  still shows, since what changed may be out of view.
 
 ## Consequences
 

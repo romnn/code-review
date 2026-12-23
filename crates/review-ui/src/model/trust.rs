@@ -201,7 +201,10 @@ impl Model {
     /// it, and only then is its record queued with them (see [`Self::revoked`]).
     fn decide(&mut self, trusted: bool) {
         if self.quitting.waits() {
-            self.set_status("Trust not changed: quitting");
+            self.set_status(format!(
+                "Trust not changed: quitting · {}",
+                self.quitting_status()
+            ));
             return;
         }
         self.next_epoch();
@@ -250,7 +253,7 @@ impl Model {
                 self.effect(Effect::Log(format!(
                     "could not record a revocation of trust: {err:#}"
                 )));
-                let mut failure = format!("Trust not revoked: {err}");
+                let mut failure = format!("Trust revoked only until cr closes: {err}");
                 if let Some(hint) = self.stop_quitting() {
                     failure = format!("{failure}. {hint}");
                 }

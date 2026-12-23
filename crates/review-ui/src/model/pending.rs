@@ -441,7 +441,7 @@ fn confirm(
         let history = review
             .history_for_display(&|_| {})
             .map_err(|err| Unverified::of(&err))?;
-        let opening = Opening::read(review, &history, None, Vec::new(), busy, false);
+        let opening = Opening::read(review, None, Vec::new(), busy, false);
         Ok((history, opening))
     };
     let (history, opening) = loop {
@@ -457,14 +457,7 @@ fn confirm(
                     subject,
                     filtered,
                 } = *captured;
-                let opening = Opening::read(
-                    review,
-                    &history,
-                    Some(subject),
-                    filtered,
-                    None,
-                    given.unknown(),
-                );
+                let opening = Opening::read(review, Some(subject), filtered, None, given.unknown());
                 if opening.association.as_ref() != given.asked() {
                     return Err(Unverified::Moved(opening.association));
                 }
@@ -830,13 +823,13 @@ impl Model {
 
     /// Shows `verified`, as the review opens with `view_state`, the folded folders and the
     /// place saved with the review, or in place of the pending view, keeping the file it
-    /// showed; `found` is how the review was found, when its capture says nothing.
+    /// showed; `found` is what the status line says as the review opens.
     #[tracing::instrument(skip_all)]
     pub(super) fn show_verified(
         &mut self,
         verified: Verified,
         view_state: Option<ViewState>,
-        found: Option<String>,
+        found: Option<&str>,
     ) {
         let Verified {
             history,
@@ -884,11 +877,7 @@ impl Model {
         if self.mode == Mode::Buffer {
             self.reopen_buffer(buffer);
         }
-        let found = match &opening {
-            Some(opening) => opening.describe(self.view().and_then(|view| view.record())),
-            None => found,
-        };
-        self.say_opened(found.as_deref());
+        self.say_opened(found);
         self.request_syntax();
         self.start_live(follows, opening);
     }

@@ -88,7 +88,7 @@ pub use data::{DataRead, DataState};
 use effects::{Because, Highlighted, Outcome, Subject, TextsRead};
 pub use effects::{Completion, Driver, Effect, Job, SheetStep, Updated};
 pub use fields::{Field, FieldState};
-pub use live::{Replaced, abbreviated, base_note, branch_and_base};
+pub use live::{BaseNote, Replaced, abbreviated, base_note, branch_and_base};
 pub use pending::{Checking, Step};
 use pool::Lane;
 pub use presented::{FrameCoverage, KeyFocus, PresentedFrame};
@@ -918,10 +918,10 @@ impl Model {
         self.associate(association);
         match shows {
             pending::Shows::Verified(verified) => {
-                self.show_verified(*verified, Some(view_state), found);
+                self.show_verified(*verified, Some(view_state), found.as_deref());
             }
             pending::Shows::SavedPullRequest(verified) => {
-                self.show_verified(*verified, Some(view_state), found);
+                self.show_verified(*verified, Some(view_state), found.as_deref());
                 self.fetch_review();
             }
             pending::Shows::Pending(first) => {
@@ -1034,9 +1034,20 @@ impl Model {
             });
         let unknown = self.live.as_ref().is_some_and(live::Live::unknown);
         Some(match live::base_note(subject, unknown) {
-            Some(note) => format!("{directory} · {head}{number} · {note}"),
+            Some(note) => format!("{directory} · {head}{number} · {}", note.full),
             None => format!("{directory} · {head}{number}"),
         })
+    }
+
+    /// The last recorded revision, while it shows because no capture of the checkout could be
+    /// taken, as when git was busy as the review opened, or cr's data full.
+    #[must_use]
+    pub fn last_recorded(&self) -> Option<&review_core::RevisionRecord> {
+        let live = self.live.as_ref().filter(|_| self.is_checkout())?;
+        if live.subject().is_some() {
+            return None;
+        }
+        self.view()?.record()
     }
 
     /// Whether the review is of the checkout, whatever it holds.
@@ -1112,8 +1123,6 @@ impl Model {
     fn set_status(&mut self, status: impl Into<String>) {
         self.status = status.into();
         self.failed_at = None;
-        // A failure replaced no longer keeps the work's progress from showing.
-        self.loading.failed = false;
         self.about_view = false;
         self.answered();
     }
@@ -1135,7 +1144,6 @@ impl Model {
         self.status = status.into();
         self.failed_at = Some(Instant::now());
         self.about_view = false;
-        self.loading.failed = true;
         self.answered();
     }
 

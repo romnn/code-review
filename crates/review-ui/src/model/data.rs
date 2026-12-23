@@ -40,7 +40,9 @@ use review_core::structure::{
     diff_yaml,
 };
 use review_core::syntax::Language;
-use review_core::{Changes, Collapse, LineBytes, Review, Side, Standing, UnitId, UnitsShown};
+use review_core::{
+    Changes, Collapse, LineBytes, Review, RevisionView, Side, Standing, UnitId, UnitsShown,
+};
 
 use super::compare::{Pair, Running, read};
 use super::effects::{Because, Outcome, Subject};
@@ -295,6 +297,16 @@ impl Model {
         }
     }
 
+    /// Whether `unit` still needs the reviewer: a mark still saving decides, and otherwise
+    /// where it stands as `view` has it saved.
+    pub(super) fn unit_open(&self, view: Option<&RevisionView<'_>>, unit: UnitId) -> bool {
+        self.pending
+            .get(&unit)
+            .map(|&verdict| crate::state::pending_standing(verdict))
+            .or_else(|| view?.standing(unit).ok())
+            .is_none_or(Standing::needs_review)
+    }
+
     /// How many units the data view leaves to the text, while it shows.
     fn text_only_count(&self) -> usize {
         self.rows
@@ -450,13 +462,7 @@ impl Model {
                                 }
                             },
                         ),
-                        // A mark still saving decides before the saved standing.
-                        open: self
-                            .pending
-                            .get(&unit)
-                            .map(|&verdict| crate::state::pending_standing(verdict))
-                            .or_else(|| view.review().and_then(|review| review.standing(unit).ok()))
-                            .is_none_or(Standing::needs_review),
+                        open: self.unit_open(view.review(), unit),
                     })
                     .collect();
                 let hidden = self.data.orders_hidden.contains(path).then(|| {

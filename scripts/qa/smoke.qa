@@ -462,7 +462,7 @@ click 300 18 right
 clipboard
 expect ^"ledger"$
 state
-expect "status":"Copied 1 line"
+expect "status":""
 expect "window_events":\{"menu":1,"move":1,"zoom":1\}
 click 523 175 right
 clipboard

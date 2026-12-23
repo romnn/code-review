@@ -1018,7 +1018,7 @@ fn an_open_keeps_its_age_while_a_fetch_shows() {
         host.complete(completion);
     }
     assert!(host.model().sync.step().is_none(), "the fetch ended");
-    assert_eq!(status_line(&host), "Opening docs/v1.md…");
+    assert_eq!(status_line(&host), "Up to date · Opening docs/v1.md…");
 
     host.complete(read);
     assert!(host.model().opening_unchanged.is_none());
@@ -1512,7 +1512,10 @@ fn marks_are_refused_while_quitting_waits() {
         host.dispatch(action);
         assert!(host.model().saves.is_empty(), "{action:?} queued nothing");
         assert_eq!(host.model().pending, wanted, "{action:?} changed nothing");
-        assert_eq!(host.model().status, "Not marked: quitting");
+        assert_eq!(
+            host.model().status,
+            "Not marked: quitting · Saving 1 change…"
+        );
     }
 
     // Only the mark made before quitting is recorded.
@@ -2949,53 +2952,9 @@ fn enter_follows_each_move_of_a_hunk_in_turn() {
     assert_eq!(followed, ["b.rs", "d.rs", "b.rs"]);
 }
 
-/// Two blocks leave one hunk and arrive in one hunk in reverse order: their move rows lead to
-/// the same unit, yet Enter on the source hunk follows each move in turn, to its own lines.
-#[test]
-fn enter_follows_two_moves_into_one_hunk_in_turn() {
-    let dir = tempfile::tempdir().unwrap();
-    let lines: Vec<String> = (0..6)
-        .map(|index| {
-            format!("    let value_{index} = compute_value({index}, &inputs, &mut state);\n")
-        })
-        .collect();
-    let review = review_of(
-        dir.path(),
-        &[
-            ("a.rs", ["fn keep() {\n", &lines.concat(), "}\n"].concat()),
-            ("b.rs", "fn b() {}\n".to_owned()),
-        ],
-        &[
-            ("a.rs", ["fn keep() {\n", "}\n"].concat()),
-            (
-                "b.rs",
-                ["fn b() {}\n", &lines[3..6].concat(), &lines[0..3].concat()].concat(),
-            ),
-        ],
-    );
-    let mut host = Host::open(review);
-    let mut followed = Vec::new();
-    for _ in 0..2 {
-        host.update(|model| model.show_file("a.rs"));
-        host.dispatch(Action::FocusDiff);
-        lay_out(&mut host);
-        host.update(|model| model.select_hunk(0));
-        host.dispatch(Action::Activate);
-        lay_out(&mut host);
-        let model = host.model();
-        followed.push((model.status.clone(), model.selected.clone()));
-    }
-    assert_eq!(
-        followed,
-        [
-            ("Move 1/2".to_owned(), Some("b.rs".to_owned())),
-            ("Move 2/2".to_owned(), Some("b.rs".to_owned()))
-        ]
-    );
-}
-
-/// Two blocks leave one hunk and arrive at the two ends of one tall hunk: following the second
-/// move lands its note in view, not only the hunk's start.
+/// Two blocks leave one hunk and arrive at the two ends of one tall hunk, in reverse order: Enter
+/// on the source hunk follows each move in turn, and lands its note in view, not only the
+/// hunk's start.
 #[test]
 fn enter_brings_the_followed_move_into_view() {
     let dir = tempfile::tempdir().unwrap();
@@ -3029,34 +2988,37 @@ fn enter_brings_the_followed_move_into_view() {
         ],
     );
     let mut host = Host::open(review);
-    host.update(|model| model.show_file("a.rs"));
-    host.dispatch(Action::FocusDiff);
-    lay_out(&mut host);
-    host.update(|model| model.select_hunk(0));
-    host.dispatch(Action::Activate);
-    lay_out(&mut host);
-    let model = host.model();
-    assert_eq!(model.shown_file(), Some("b.rs"));
-    // The note of the move followed, the first block's, which arrives last.
-    let row = model
-        .rows
-        .all_rows()
-        .iter()
-        .position(|row| {
-            row.note()
-                .and_then(|note| note.link.as_ref())
-                .is_some_and(|link| link.place.path == "a.rs" && link.place.line == 2)
-        })
-        .unwrap();
-    let screen = model.rows.screen_rows(row);
-    assert!(
-        crate::scroll::shows(
-            &screen,
-            model.diff_scroll.target(),
-            model.grid().viewports.diff
-        ),
-        "the followed move's note, on screen rows {screen:?}, is in view"
-    );
+    // The first block, from line 2, arrives last.
+    for (status, line) in [("Move 1/2", 2), ("Move 2/2", 5)] {
+        host.update(|model| model.show_file("a.rs"));
+        host.dispatch(Action::FocusDiff);
+        lay_out(&mut host);
+        host.update(|model| model.select_hunk(0));
+        host.dispatch(Action::Activate);
+        lay_out(&mut host);
+        let model = host.model();
+        assert_eq!(model.status, status);
+        assert_eq!(model.shown_file(), Some("b.rs"));
+        let row = model
+            .rows
+            .all_rows()
+            .iter()
+            .position(|row| {
+                row.note()
+                    .and_then(|note| note.link.as_ref())
+                    .is_some_and(|link| link.place.path == "a.rs" && link.place.line == line)
+            })
+            .unwrap();
+        let screen = model.rows.screen_rows(row);
+        assert!(
+            crate::scroll::shows(
+                &screen,
+                model.diff_scroll.target(),
+                model.grid().viewports.diff
+            ),
+            "{status}: the note, on screen rows {screen:?}, is in view"
+        );
+    }
 }
 
 #[test]
@@ -6725,8 +6687,8 @@ fn the_status_line_fits_its_text_as_drawn() {
     }
 }
 
-/// While git is busy in the checkout, the bottom bar says so, and the opening status says
-/// only that the last revision recorded shows.
+/// While git is busy in the checkout, the bottom bar says so and names the branch of the last
+/// recorded revision, and the header says that it is what shows, so the status line says nothing.
 #[test]
 fn opening_while_git_is_busy_leaves_saying_so_to_the_bar() {
     let dir = tempfile::tempdir().unwrap();
@@ -6739,8 +6701,25 @@ fn opening_while_git_is_busy_leaves_saying_so_to_the_bar() {
         "{}",
         bar(host.model())
     );
-    let status = status_text(host.model());
-    assert_eq!(status, "Last recorded revision, on main");
+    assert_eq!(header(host.model()), "Last recorded revision");
+    assert!(
+        bar(host.model()).starts_with("rev 2 · main · "),
+        "{}",
+        bar(host.model())
+    );
+    // Where there is no room for both, the branch makes way for what git is busy with.
+    let narrow: String = crate::paint::bars::sync_label(
+        host.model(),
+        &crate::paint::Palette::of(host.model()),
+        std::time::SystemTime::now(),
+        24.0,
+        |text| scroll::float(text.chars().count()),
+    )
+    .into_iter()
+    .map(|piece| piece.text)
+    .collect();
+    assert_eq!(narrow, "rev 2 · git: merging");
+    assert_eq!(status_text(host.model()), "");
 }
 
 /// The status line says where the selected hunk is among those `j` and `k` step through, in its
@@ -8084,6 +8063,36 @@ fn a_capture_clears_what_the_status_said_about_the_last_one() {
     assert_eq!(host.model().status, "");
 }
 
+/// A message answers one key, so the next key after a frame showed it clears it, whatever that
+/// key does; keys typed before that frame keep it, and a failure stays.
+#[test]
+fn a_message_lasts_until_the_next_key_and_a_failure_longer() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    host.update(|model| model.notice("Copied 1 line"));
+    host.dispatch(Action::NextHunk);
+    assert_eq!(host.model().status, "Copied 1 line", "no frame showed it");
+    host.present_current();
+    host.dispatch(Action::NextHunk);
+    assert_eq!(host.model().status, "");
+
+    host.update(|model| model.fail("Not saved"));
+    host.present_current();
+    host.dispatch(Action::NextHunk);
+    assert_eq!(host.model().status, "Not saved");
+}
+
+/// `r` always answers, since what changed may be out of view.
+#[test]
+fn a_refresh_that_brings_edits_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, repo) = live_host(dir.path());
+    std::fs::write(repo.join("a.rs"), two_hunks("uno", "two")).unwrap();
+    host.update(Model::recapture);
+    host.settle();
+    assert_eq!(host.model().status, "Updated");
+}
+
 /// A refresh the reviewer asked for answers only while its request still shows: an outcome
 /// the reviewer caused meanwhile stays.
 #[test]
@@ -9037,7 +9046,9 @@ fn a_revocation_that_fails_stops_the_servers_and_stays_denied() {
     assert_eq!(host.quits, 0, "the failure keeps the app open");
     assert_eq!(model.quitting, Quitting::Stopped);
     assert!(
-        model.status.starts_with("Trust not revoked")
+        model
+            .status
+            .starts_with("Trust revoked only until cr closes")
             && model.status.ends_with("Quit again to leave anyway"),
         "{}",
         model.status
@@ -9048,7 +9059,9 @@ fn a_revocation_that_fails_stops_the_servers_and_stays_denied() {
     host.update(Model::changed);
     host.settle();
     assert!(
-        host.model().status.starts_with("Trust not revoked"),
+        host.model()
+            .status
+            .starts_with("Trust revoked only until cr closes"),
         "{}",
         host.model().status
     );
@@ -9085,7 +9098,10 @@ fn quitting_waits_for_trust_and_the_engine() {
     host.dispatch(Action::ToggleApprove);
     host.dispatch(Action::Quit);
     host.dispatch(Action::ToggleTrust);
-    assert_eq!(host.model().status, "Trust not changed: quitting");
+    assert_eq!(
+        host.model().status,
+        "Trust not changed: quitting · Saving 1 change…"
+    );
     assert_eq!(host.model().trust, Trust::Granted);
 
     // Once everything is saved, the engine stops, and only then does the app quit.
@@ -11379,21 +11395,31 @@ fn the_pull_request_follows_the_branch() {
     );
     host.settle();
     let model = host.model();
-    // The header names the pull request, but not that its base is out of reach.
-    assert_eq!(model.status, "PR base owner/repo:main not fetched");
+    assert_eq!(model.status, "");
     assert!(!model.live.as_ref().unwrap().updating());
-    assert_eq!(header(model), "#12 feat → origin/main");
-    assert_eq!(model.title(), "repo · feat #12");
+    // The checkout lacks the pull request's base, until the merge leaves it nothing to miss.
+    assert_eq!(
+        header(model),
+        "#12 feat · PR base unavailable · using origin/main"
+    );
+    assert_eq!(
+        model.title(),
+        "repo · feat #12 · PR base unavailable · using origin/main"
+    );
     // The window's title follows the pull request once the capture that used it shows.
     assert_eq!(
         host.titles.last().map(String::as_str),
-        Some("repo · feat #12")
+        Some("repo · feat #12 · PR base unavailable · using origin/main")
     );
 
     host.complete(looked(super::pulls::Looked::failed(association.clone())));
     let state = host.model().live_state().unwrap();
     assert!(state.pull_request.unwrap().stale.is_some());
-    assert_eq!(header(host.model()), "#12 feat → origin/main", "kept");
+    assert_eq!(
+        header(host.model()),
+        "#12 feat · PR base unavailable · using origin/main",
+        "kept"
+    );
 
     host.complete(looked(super::pulls::Looked::found(
         association,
@@ -11559,7 +11585,10 @@ fn a_capture_takes_the_pull_request_of_the_branch_it_sees() {
         )))),
     });
     host.settle();
-    assert_eq!(header(host.model()), "#12 feat → origin/main");
+    assert_eq!(
+        header(host.model()),
+        "#12 feat · PR base unavailable · using origin/main"
+    );
 
     // Off to another branch, which has no pull request found, and back.
     git_in(&repo, &["checkout", "--quiet", "-b", "other"]);
@@ -11578,8 +11607,10 @@ fn a_capture_takes_the_pull_request_of_the_branch_it_sees() {
         Some(12),
         "the first capture back on feat has its pull request"
     );
-    assert_eq!(header(model), "#12 feat → origin/main");
-    assert_eq!(model.title(), "repo · feat #12");
+    assert_eq!(
+        header(model),
+        "#12 feat · PR base unavailable · using origin/main"
+    );
 }
 
 /// A pull request found while a capture of its branch runs, which was taken without it, sends
@@ -11617,7 +11648,10 @@ fn a_pull_request_found_during_a_capture_captures_again() {
     });
     host.complete(capture);
     host.settle();
-    assert_eq!(header(host.model()), "#12 feat → origin/main");
+    assert_eq!(
+        header(host.model()),
+        "#12 feat · PR base unavailable · using origin/main"
+    );
 }
 
 /// Where no lookup of the pull request can run, it runs again once the branch moves, or after
@@ -11707,7 +11741,7 @@ fn trust_in_the_checkout_is_asked_for_and_lasts() {
 }
 
 /// A decision on trust changes each display once: until it lasts, the bar and the overview keep
-/// the trust it changes and the status line what it said; then they say trust is checked until
+/// the trust it changes and the status line says nothing; then they say trust is checked until
 /// the decision is recorded, and then the trust and the outcome it decided.
 #[test]
 fn a_decision_on_trust_changes_each_display_once() {
@@ -11728,7 +11762,7 @@ fn a_decision_on_trust_changes_each_display_once() {
         }
     };
     trust(&mut host);
-    let before = status_line(&host);
+    host.present_current();
 
     // Until the revocation lasts, what showed stays.
     host.dispatch(Action::ToggleTrust);
@@ -11739,7 +11773,7 @@ fn a_decision_on_trust_changes_each_display_once() {
         bar(host.model())
     );
     assert!(overview_trust(&host).starts_with("Trusted"));
-    assert_eq!(status_line(&host), before);
+    assert_eq!(status_line(&host), "");
 
     // Then each says it checks.
     host.pass_loading();
@@ -11758,57 +11792,30 @@ fn a_decision_on_trust_changes_each_display_once() {
     assert!(status_line(&host).starts_with("Trust revoked"));
 }
 
-/// The status line's progress never covers a failure that came since its work started, nor the
-/// quitting: such a failure replaces it at once, or keeps it from showing once the delay
-/// passed, as does what the app waits for to quit, until another status replaces it; a failure
-/// from before the work started is what the progress shows over.
+/// The status line's progress follows the message and never covers it, be it a failure or the
+/// refusal of a mark; while the app waits to quit, the message shows alone.
 #[test]
-fn the_status_line_progress_yields_to_failures_and_quitting() {
+fn the_status_line_progress_follows_the_message() {
     let dir = tempfile::tempdir().unwrap();
     let mut host = Host::open(demo(dir.path()));
     let status_line = |host: &Host| {
         let model = host.model();
         crate::paint::bars::status_text(model, &crate::paint::Palette::of(model), Instant::now())
     };
-
-    // A failure while the progress shows.
     host.dispatch(Action::Refresh);
+    host.update(|model| model.set_status("Not marked: still loading"));
+    assert_eq!(status_line(&host), "Not marked: still loading");
     host.pass_loading();
-    assert_eq!(status_line(&host), "Fetching…");
-    host.update(|model| model.fail("The fetch failed."));
-    assert_eq!(status_line(&host), "The fetch failed.");
+    assert_eq!(status_line(&host), "Not marked: still loading · Fetching…");
+    host.update(|model| model.fail("Not saved"));
+    assert_eq!(status_line(&host), "Not saved · Fetching…");
     host.settle();
+    assert!(!status_line(&host).contains("Fetching…"));
 
-    // A failure before the work started: the progress shows over it once the work lasts.
-    host.update(|model| model.fail("An earlier failure."));
-    host.dispatch(Action::Refresh);
-    assert_eq!(status_line(&host), "An earlier failure.");
-    host.pass_loading();
-    assert_eq!(status_line(&host), "Fetching…");
-    host.settle();
-
-    // A failure while the work runs but before its progress shows: it stays once the delay
-    // passed.
-    host.dispatch(Action::Refresh);
-    host.update(|model| model.fail("A failure meanwhile."));
-    host.pass_loading();
-    assert_eq!(status_line(&host), "A failure meanwhile.");
-    host.settle();
-
-    // A failure that another status replaced no longer keeps the progress from showing.
-    host.dispatch(Action::Refresh);
-    host.update(|model| model.fail("A failure replaced."));
-    host.update(|model| model.set_status("Something else."));
-    host.pass_loading();
-    assert_eq!(status_line(&host), "Fetching…");
-    host.settle();
-
-    // The quitting while the progress shows.
     host.dispatch(Action::Refresh);
     host.pass_loading();
-    assert_eq!(status_line(&host), "Fetching…");
     host.update(|model| model.quit(QuitKind::Interactive));
-    assert_ne!(status_line(&host), "Fetching…");
+    assert!(!status_line(&host).contains("Fetching…"));
 }
 
 /// Loading states share one outstanding wake: a fetch queues one timer for its delay, a search
@@ -16471,6 +16478,7 @@ fn changes_pressed_while_another_saves_are_all_approved() {
     host.dispatch(Action::PreviousHunk);
     host.review_frame();
     host.dispatch(Action::ToggleApprove);
+    assert_eq!(host.model().status, "Already approved");
     assert_eq!(
         host.model().running_work(),
         [],
@@ -21864,6 +21872,21 @@ fn the_yaml_data_view_approves_only_what_it_shows() {
         "the commented hunk stays open"
     );
     assert_eq!(status_text(model), "1 hunk left in the text view");
+}
+
+/// A hunk the data view leaves to the text and the reviewer flagged there is not left over, so
+/// approving the rest says nothing of it.
+#[test]
+fn a_data_view_counts_only_open_hunks_as_left_to_the_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = yaml_shown(dir.path());
+    let commented = host.model().rows.data.as_ref().unwrap().text_only[0];
+    host.update(|model| {
+        model.pending.insert(commented, MarkVerdict::Flagged);
+    });
+    host.review_frame();
+    host.dispatch(Action::ToggleApprove);
+    assert_eq!(status_text(host.model()), "");
 }
 
 /// Enter in a YAML data view shows the text at the hunk of the selected entry's member.

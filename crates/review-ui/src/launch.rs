@@ -334,7 +334,7 @@ fn open_review(
             return Ok(Loaded {
                 review,
                 initial: InitialReview::SavedPullRequest(history),
-                found: Some("last synced revision".to_owned()),
+                found: None,
             });
         }
     }

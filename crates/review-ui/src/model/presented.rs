@@ -62,6 +62,8 @@ pub struct PresentedFrame {
     pub(super) review: Result<ReviewTarget, Refusal>,
     pub(super) committed: Result<Mark, String>,
     pub(super) focus: KeyFocus,
+    /// The message on the status line.
+    pub(super) status: String,
     pub(super) folder: Option<String>,
     pub(super) file: Option<String>,
     pub(super) scroll_mode: bool,
@@ -288,6 +290,7 @@ impl Model {
             review: self.frame_review(coverage),
             committed: self.frame_committed(),
             focus: self.frame_focus(),
+            status: self.status.clone(),
             folder: self.folder().map(str::to_owned),
             file: self.diff_file().map(str::to_owned),
             scroll_mode: self.scroll_mode,
@@ -436,11 +439,13 @@ impl Model {
             approve: state::toggled(&badges, MarkVerdict::Accepted),
             flag: state::toggled(&badges, MarkVerdict::Flagged),
             data: self.shows_data(),
-            text_only: self
-                .rows
-                .data
-                .as_ref()
-                .map_or(0, |data| data.text_only.len()),
+            text_only: self.rows.data.as_ref().map_or(0, |data| {
+                let open = data
+                    .text_only
+                    .iter()
+                    .filter(|&&unit| self.unit_open(Some(&view), unit));
+                open.count()
+            }),
         })
     }
 

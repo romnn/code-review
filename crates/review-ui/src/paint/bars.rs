@@ -270,6 +270,14 @@ fn sync_parts(model: &Model, palette: &Palette, now: SystemTime) -> Vec<SyncPart
             Piece::new(format!("rev {}", snapshot.revision), palette.text),
             0,
         ));
+        // Another branch may be checked out by now, and nothing else names this one; what git
+        // is busy with matters more where there is no room for both.
+        if let Some(branch) = model
+            .last_recorded()
+            .and_then(|record| record.branch.as_ref())
+        {
+            parts.push(part(Piece::new(branch.clone(), palette.text), 1));
+        }
         if let Some(record) = snapshot.view().and_then(|view| view.record()) {
             let head = crate::model::abbreviated(&record.head);
             parts.push(part(Piece::new(head, palette.faint), 3));
@@ -588,7 +596,7 @@ fn version() -> String {
 /// then the newer revision.
 /// Where the row runs short, its parts make way by one list of ranks, the last first:
 ///
-/// 1. where the review stands, cut at its end;
+/// 1. what work does or where the review stands, cut at its end;
 /// 2. any message but a failure, cut at its end;
 /// 3. the newer revision, dropped whole, so its number and key never show cut;
 /// 4. a failure, such as a refusal, cut at its end;
@@ -597,7 +605,7 @@ fn version() -> String {
 pub struct Status {
     /// The selected hunk's place, at the row's start, if it shows.
     pub place: Option<Piece>,
-    /// The status and where the review stands, in the error color after a failure.
+    /// The status and what follows it, in the error color after a failure.
     pub text: Vec<Piece>,
     /// Where [`Self::text`] starts, from the row's start, so it ends at the newer revision or
     /// at the row's end.
@@ -651,8 +659,8 @@ enum Rank {
     Notice,
     /// Any other message.
     Message,
-    /// Where the review stands.
-    Standing,
+    /// What work does, or where the review stands, after the message.
+    After,
 }
 
 /// A part of the status line, and its rank.
@@ -661,10 +669,10 @@ type Part = super::fit::Part<Rank>;
 /// The status line at `now` fitted to `room`, each of its pieces measured by `width` as the
 /// front end draws it; see [`Status`].
 ///
-/// The status is what the work the reviewer started does once it lasts (see the `loading`
-/// module), unless the app waits to quit or a failure came since; else the message, alone
-/// while the app waits to quit or after a failure, and otherwise followed by where the review
-/// stands (see [`standing`]).
+/// The status is the message, followed by what the work the reviewer started does once it lasts
+/// (see the `loading` module), or without work and a failure by where the review stands (see
+/// [`standing`]); while the app waits to quit, the message shows alone. The message always
+/// shows, as the reviewer must see the answer to a key pressed while work runs.
 #[must_use]
 pub fn status(
     model: &Model,
@@ -677,31 +685,24 @@ pub fn status(
     let progress = model.shown_progress();
     let failing = model
         .failed_at
-        .filter(|_| progress.is_none())
         .map(|at| 1.0 - ease_out(now.duration_since(at).as_secs_f32() / FLASH.as_secs_f32()));
     let part = |text: String, color, rank| Part::new(Piece::new(text, color), rank, width);
     let mut parts: Vec<Part> = place_piece(model, palette)
         .map(|place| Part::new(place, Rank::Place, width))
         .into_iter()
         .collect();
-    match progress {
-        Some(progress) => parts.push(part(
-            progress_label(model, progress),
-            palette.dim,
-            Rank::Message,
-        )),
-        None if model.failed_at.is_some() => {
-            parts.push(part(model.status.clone(), palette.error, Rank::Failure));
-        }
-        None => {
-            parts.push(part(model.status.clone(), palette.dim, Rank::Message));
-            if model.quitting == Quitting::No
-                && let Some(standing) = standing(model)
-            {
-                parts.push(part(standing, palette.dim, Rank::Standing));
-            }
-        }
-    }
+    let failed = model.failed_at.is_some();
+    parts.push(if failed {
+        part(model.status.clone(), palette.error, Rank::Failure)
+    } else {
+        part(model.status.clone(), palette.dim, Rank::Message)
+    });
+    let after = match progress {
+        Some(progress) => Some(progress_label(model, progress)),
+        None if failed || model.quitting != Quitting::No => None,
+        None => standing(model),
+    };
+    parts.extend(after.map(|after| part(after, palette.dim, Rank::After)));
     parts.retain(|part| !part.piece.text.is_empty());
     if let Some(newer) = model.snapshot.as_ref().and_then(state::Snapshot::newer) {
         parts.push(part(
@@ -717,7 +718,7 @@ pub fn status(
         width,
         |rank| match rank {
             Rank::Place | Rank::Notice => Cut::Drop,
-            Rank::Failure | Rank::Message | Rank::Standing => Cut::End,
+            Rank::Failure | Rank::Message | Rank::After => Cut::End,
         },
         |parts| status_widths(parts, room, apart).total - room.budget,
     );
@@ -742,7 +743,7 @@ pub fn status(
                     at: notice_at,
                 });
             }
-            Rank::Standing => {
+            Rank::After => {
                 if !pieces.is_empty() {
                     pieces.push(separator.clone());
                 }
@@ -778,14 +779,14 @@ pub fn status_text(model: &Model, palette: &Palette, now: Instant) -> String {
 struct Widths {
     /// The whole row's, with the gaps between its sides.
     total: f32,
-    /// The status's, with the separator before where the review stands.
+    /// The status's, with the separator before what follows the message.
     text: f32,
     /// The newer revision's, with its padding, or zero.
     notice: f32,
 }
 
 /// The widths `parts` take in `room`: the place, the status and the newer revision, with a gap
-/// between each two that show, and a separator `apart` wide before where the review stands.
+/// between each two that show, and a separator `apart` wide before what follows the message.
 fn status_widths(parts: &[Part], room: StatusRoom, apart: f32) -> Widths {
     let mut place = 0.0;
     let mut text = 0.0;
@@ -795,7 +796,7 @@ fn status_widths(parts: &[Part], room: StatusRoom, apart: f32) -> Widths {
             Rank::Place => place = part.width,
             Rank::Notice => notice = part.width + room.notice,
             Rank::Failure | Rank::Message => text += part.width,
-            Rank::Standing => {
+            Rank::After => {
                 let gap = if text > 0.0 { apart } else { 0.0 };
                 text += gap + part.width;
             }

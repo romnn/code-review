@@ -187,7 +187,7 @@ impl Model {
 
     pub(super) fn review(&mut self, toward: MarkVerdict) {
         if self.quitting.waits() {
-            self.set_status("Not marked: quitting");
+            self.set_status(format!("Not marked: quitting · {}", self.quitting_status()));
             return;
         }
         let frame = self.presented_frame.clone();
@@ -328,8 +328,9 @@ impl Model {
             self.fail(NEWER_FIRST);
             return;
         }
+        // True once the approval saved too, as the answer may still stand then.
         if self.approving_change(&change) {
-            self.set_status("");
+            self.set_status("Already approved");
             return;
         }
         if self.quitting == Quitting::Stopped {
@@ -356,7 +357,7 @@ impl Model {
     /// that landed since changes nothing; the two keys are its confirmation.
     pub(super) fn approve_committed(&mut self) {
         if self.quitting.waits() {
-            self.set_status("Not marked: quitting");
+            self.set_status(format!("Not marked: quitting · {}", self.quitting_status()));
             return;
         }
         // The batch acts on every file at once, so it takes a fresh press each time: no repeat

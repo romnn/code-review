@@ -80,11 +80,7 @@ shot f03-approved-in-place
 # s turns on scroll mode, where j and k scroll a line and the bar says so, and s again goes
 # back to moving between hunks.
 key s
-state
-expect "status":"Scroll mode"
 key j
 state
 expect "hunk":2,"hunks"
 key s
-state
-expect "status":""
