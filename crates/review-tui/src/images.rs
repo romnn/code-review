@@ -63,8 +63,9 @@ pub struct ComparisonPanes {
 }
 
 /// Carves a comparison out of the top of `panes`' list: a row of labels, both versions side
-/// by side, and the line under them, always [`SHARE`] of the list, so the rows below stay
-/// where they are while the comparison is pending and once it lands.
+/// by side in rooms of one size, so two of one size show at the same scale, and the line under
+/// them, always [`SHARE`] of the list, so the rows below stay where they are while the
+/// comparison is pending and once it lands.
 /// A list too small for it keeps its rows.
 pub fn lay_out(panes: &mut Panes) {
     let list = panes.list;
@@ -89,8 +90,7 @@ pub fn lay_out(panes: &mut Panes) {
         labels: Rect { height: 1, ..area },
         base: images,
         head: Rect {
-            x: images.right() + 1,
-            width: area.width.saturating_sub(half + 1),
+            x: area.right() - half,
             ..images
         },
         status: Rect {
@@ -606,6 +606,15 @@ mod tests {
             placement(&raster, placed.base, CELL),
             Rect::new(11, 3, 58, 18)
         );
+    }
+
+    /// Both versions have rooms of one size, so two of one size show at the same scale; a cell
+    /// left over goes between them.
+    #[test]
+    fn both_versions_have_the_same_room() {
+        let placed = panes(162).comparison.expect("the comparison fits");
+        assert_eq!(placed.base, Rect::new(0, 3, 80, 18));
+        assert_eq!(placed.head, Rect::new(82, 3, 80, 18));
     }
 
     /// In a terminal of large cells, an image that would fill its room takes no more of the

@@ -17,6 +17,8 @@
 - **Quitting twice no longer hides that a mark was not saved.** Two quick presses of `q`, as a slow
   connection delivers them, left before the failure ever showed. Now it shows first, and the next
   `q` leaves.
+- **Both versions of a changed image show at the same scale** in the terminal, so the same spot sits
+  at the same place in each. The head could show a cell larger.
 - **A change of a single pixel shows.** `o` tints a spot of the screen for every changed pixel of
   an image, large enough to find however small the image shows. A change of a few pixels blended
   into the ones around it before, and only the count told of it.
