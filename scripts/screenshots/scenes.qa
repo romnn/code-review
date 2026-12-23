@@ -58,16 +58,13 @@ expect "mode":"Diff"
 expect "hunk":2,
 shot approved-folded
 
-# A hunk flagged for follow-up, with the note that says why. `!` twice unflags and flags it again,
-# which names it in the status line.
+# A hunk flagged for follow-up, with the note that says why.
 launch --demo --config target/screenshots/config/folded.toml
 tui resize 100x15
 file tools/stats.py
 key 0
 key +
 find default=0
-key !
-key !
 state
 expect "hunk_badges":\["Flagged"\]
 shot flagged
