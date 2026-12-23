@@ -14,6 +14,9 @@
 - **Changed images show quickly over ssh.** `cr` sends each version to the terminal as a small PNG
   of at most 128 KiB instead of its raw pixels, which took up to 2.7 MiB. A screenshot takes 30 to
   80 KiB; a photograph shows a little softer where it would take more.
+- **Quitting twice no longer hides that a mark was not saved.** Two quick presses of `q`, as a slow
+  connection delivers them, left before the failure ever showed. Now it shows first, and the next
+  `q` leaves.
 - **The hunk indicator is plain colored text.** `hunk 1/3` under the diff shows in the color of the
   hunk's review state, without the colored background it had, and starts under the file's name.
 - **A new file moved after you accepted it says so.** When a later revision moves a file it adds,
