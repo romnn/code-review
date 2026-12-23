@@ -2019,17 +2019,22 @@ it, muted, so it never reads as code.
   a blob's size is looked up (`Repo::blob_size`) before it is read, at most the engine's 8 MiB
   ceiling, and an image's header before it is decoded, at most 4096 × 4096 pixels and 256 MiB
   of decoding, the same bounded decoder reading the header, the animation and the pixels. The
-  changed pixels are counted and tinted at full size; the rasters kept are at most 2048 pixels on
-  their long side, which review-gui converts for gpui once on a thread of its own, keeping a
-  conversion until it lands and installing it once, and review-tui resizes to its cells off the main
-  loop. From the frame that selects a file that may be an image, its comparison is pending, with its
-  labels, and takes 45% of the window or the list whatever its images, so the rows below never move
-  when it lands (in review-gui, dragging its bottom edge sets another height, between room for its
-  bars and 96 px of images and what leaves the diff three rows under the window's bars and the find
-  bar, remembered as `[layout] comparison` in logical pixels once a drag changes it), or move once
-  when the file turns out not to be an image; it says "decoding…" only once the decode lasts, as
-  every loading state does (see the bottom bar), so a quick decode never flashes. An image draws only for the comparison on screen, never
-  under another file's header. The front end says whether it shows images, and nothing is read or
+  changed pixels are found and counted at full size, and which they are is kept beside the head, not
+  tinted in it: the tint of a few blends into the pixels around them as the picture shrinks to the
+  screen. A front end tints a spot for each instead, four pixels of the screen each way at the size
+  the picture shows at, or the pixel itself once it is as large, and then resizes the picture as
+  any other. The rasters kept are at most 2048 pixels on their long side. review-gui converts them
+  for gpui on a thread of its own, keeping a conversion until it lands and installing it once, and
+  again once a tinted one is due other spots, the image before showing meanwhile; review-tui
+  resizes them to its cells off the main loop. From the frame that selects a file that may be an
+  image, its comparison is pending, with its labels, and takes 45% of the window or the list
+  whatever its images, so the rows below never move when it lands (in review-gui, dragging its
+  bottom edge sets another height, between room for its bars and 96 px of images and what leaves the
+  diff three rows under the window's bars and the find bar, remembered as `[layout] comparison` in
+  logical pixels once a drag changes it), or move once when the file turns out not to be an image;
+  it says "decoding…" only once the decode lasts, as every loading state does (see the bottom bar),
+  so a quick decode never flashes. An image draws only for the comparison on screen, never under
+  another file's header. The front end says whether it shows images, and nothing is read or
   decoded while it does not: review-tui shows them only where the terminal is known to (see
   review-tui's "Images"), and elsewhere the file keeps the binary line it always had.
 - **Changed PDFs.** The engine makes a PDF, known by its `%PDF-` header, that would otherwise be

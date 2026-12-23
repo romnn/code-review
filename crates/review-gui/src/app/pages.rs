@@ -21,6 +21,7 @@ use review_ui::model::{Action, Viewport};
 use review_ui::paint::pages::{self, PagePlace, SidePaint};
 use review_ui::paint::{Palette, Piece};
 
+use super::images::device_pixels;
 use super::render::GRID;
 use super::{ReviewApp, ink, scroll};
 use crate::color::to_gpui;
@@ -80,7 +81,7 @@ impl ReviewApp {
     }
 
     /// The page viewer: the line over its rows and the rows in view.
-    pub(super) fn render_pages(&mut self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn render_pages(&mut self, window: &Window, cx: &mut Context<Self>) -> Div {
         let colors = self.palette();
         let shown = pages::pages(self, &colors);
         let bar = self.sizes().bar();
@@ -125,7 +126,7 @@ impl ReviewApp {
             .child(wheel);
         for row in shown.map(|shown| shown.rows).unwrap_or_default() {
             for side in [&row.base, &row.head] {
-                viewport = viewport.children(self.page_side(side, bar, &colors, cx));
+                viewport = viewport.children(self.page_side(side, bar, &colors, window, cx));
             }
         }
         v_flex()
@@ -143,6 +144,7 @@ impl ReviewApp {
         side: &SidePaint,
         label: f32,
         colors: &Palette,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Vec<Div> {
         let at = side.label_at;
@@ -160,10 +162,11 @@ impl ReviewApp {
             Some(PagePlace { clip, page }) => {
                 // At the raster's own size: the page draws scaled anyway, and a copy grown for
                 // sharpness would take several times its memory for every page kept.
+                let shown = device_pixels(page.size.width, window);
                 let image = side
-                    .raster
+                    .drawing
                     .as_ref()
-                    .and_then(|raster| self.images.image(raster, false, cx));
+                    .and_then(|drawing| self.images.image(drawing, shown, false, cx));
                 let page = div()
                     .absolute()
                     .left(px(page.origin.x - clip.origin.x))

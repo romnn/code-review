@@ -17,6 +17,9 @@
 - **Quitting twice no longer hides that a mark was not saved.** Two quick presses of `q`, as a slow
   connection delivers them, left before the failure ever showed. Now it shows first, and the next
   `q` leaves.
+- **A change of a single pixel shows.** `o` tints a spot of the screen for every changed pixel of
+  an image, large enough to find however small the image shows. A change of a few pixels blended
+  into the ones around it before, and only the count told of it.
 - **The hunk indicator is plain colored text.** `hunk 1/3` under the diff shows in the color of the
   hunk's review state, without the colored background it had, and starts under the file's name.
 - **A new file moved after you accepted it says so.** When a later revision moves a file it adds,

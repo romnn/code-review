@@ -6,7 +6,7 @@
 //! Where the comparison goes and how large its images draw is each front end's; both fit a
 //! raster into its room with [`crate::images::fitted`].
 
-use crate::images::{Changes, Comparison, Raster, Size, Version};
+use crate::images::{Changes, Comparison, Drawing, Size, Version};
 use crate::keymap::{self, Area};
 use crate::model::Model;
 use crate::paint::{Palette, Piece, Weight};
@@ -33,8 +33,8 @@ pub struct VersionPaint {
     /// Its format and size, such as `PNG · 640 × 480`; empty when there is no image to
     /// describe.
     pub detail: Piece,
-    /// The raster to draw, fitted into its room.
-    pub raster: Option<Raster>,
+    /// What to draw, fitted into its room.
+    pub drawing: Option<Drawing>,
     /// What shows in the raster's place, such as `not an image`.
     pub note: Option<Piece>,
 }
@@ -50,7 +50,7 @@ pub fn comparison(model: &Model, palette: &Palette) -> Option<ComparisonPaint> {
         let waiting = |name: &str| VersionPaint {
             name: Piece::new(name, palette.text).weighted(Weight::Bold),
             detail: Piece::new("", palette.dim),
-            raster: None,
+            drawing: None,
             note: decoding.then(|| Piece::new("decoding…", palette.faint).italicized()),
         };
         return Some(ComparisonPaint {
@@ -62,20 +62,21 @@ pub fn comparison(model: &Model, palette: &Palette) -> Option<ComparisonPaint> {
     };
     let comparison = &compared.comparison;
     let pages = compared.pair.page.is_some();
-    let tinted = match &comparison.changes {
-        Changes::Pixels {
-            tinted, changed, ..
-        } if *changed > 0 && model.changed_pixels_shown() => Some(tinted),
+    let marks = match &comparison.changes {
+        Changes::Pixels { marks, changed, .. } if *changed > 0 && model.changed_pixels_shown() => {
+            Some(std::sync::Arc::clone(marks))
+        }
         _ => None,
     };
+    let tinted = marks.is_some();
     let mut head = version("head", &comparison.head, pages, palette);
-    if let Some(tinted) = tinted {
-        head.raster = Some(std::sync::Arc::clone(tinted));
+    if let Some(drawing) = &mut head.drawing {
+        drawing.marks = marks;
     }
     Some(ComparisonPaint {
         base: version("base", &comparison.base, pages, palette),
         head,
-        tinted: tinted.is_some(),
+        tinted,
         status: status(model, comparison, pages, palette),
     })
 }
@@ -86,7 +87,7 @@ fn version(name: &str, version: &Version, pages: bool, palette: &Palette) -> Ver
     let unit = if pages { " pt" } else { "" };
     let described =
         |size: &Size| format!("{} · {} × {}{unit}", size.format, size.width, size.height);
-    let (detail, raster, note) = match version {
+    let (detail, drawing, note) = match version {
         Version::Absent => {
             let note = match (name == "base", pages) {
                 (true, false) => "none: the file is new",
@@ -101,7 +102,11 @@ fn version(name: &str, version: &Version, pages: bool, palette: &Palette) -> Ver
             if picture.first_frame {
                 detail.push_str(" · first frame");
             }
-            (detail, Some(std::sync::Arc::clone(&picture.raster)), None)
+            let drawing = Drawing {
+                raster: std::sync::Arc::clone(&picture.raster),
+                marks: None,
+            };
+            (detail, Some(drawing), None)
         }
         Version::TooLarge(bytes) => (
             megabytes(*bytes),
@@ -124,7 +129,7 @@ fn version(name: &str, version: &Version, pages: bool, palette: &Palette) -> Ver
     VersionPaint {
         name: Piece::new(name, palette.text).weighted(Weight::Bold),
         detail: Piece::new(detail, palette.dim),
-        raster,
+        drawing,
         note: note.map(|note| Piece::new(note, palette.faint).italicized()),
     }
 }

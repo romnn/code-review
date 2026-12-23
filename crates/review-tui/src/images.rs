@@ -14,7 +14,6 @@
 //! [`Uploads`].
 
 use std::hash::{BuildHasher as _, Hasher as _};
-use std::sync::Arc;
 use std::sync::mpsc::Sender;
 
 use image::{DynamicImage, RgbaImage};
@@ -25,7 +24,7 @@ use ratatui_image::Image;
 use ratatui_image::protocol::Protocol;
 use ratatui_image::protocol::iterm2::Iterm2;
 use ratatui_image::protocol::kitty::Kitty;
-use review_ui::images::{Extent, Raster, fitted};
+use review_ui::images::{Drawing, Extent, Raster, fitted};
 use review_ui::paint::images::{ComparisonPaint, VersionPaint};
 
 use crate::app::Message;
@@ -158,11 +157,11 @@ pub fn placement(raster: &Raster, room: Rect, cell: CellSize) -> Rect {
     }
 }
 
-/// What a version's image is prepared from and for: its raster, held so no other takes its
-/// address, the cells it takes, their size in pixels, and how the terminal shows it.
+/// What a version's image is prepared from and for: what it draws, held so nothing else takes
+/// its address, the cells it takes, their size in pixels, and how the terminal shows it.
 #[derive(Clone)]
 struct Want {
-    raster: Raster,
+    drawing: Drawing,
     cells: Size,
     cell: CellSize,
     graphics: Graphics,
@@ -171,7 +170,7 @@ struct Want {
 impl Want {
     /// Whether `self` and `other` make the same image.
     fn same(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.raster, &other.raster)
+        self.drawing.same(&other.drawing)
             && self.cells == other.cells
             && self.cell == other.cell
             && self.graphics == other.graphics
@@ -357,10 +356,10 @@ impl Images {
         };
         let placed = shown.zip(panes.comparison);
         let want = |version: &VersionPaint, room: Rect| {
-            let raster = version.raster.clone()?;
-            let cells = placement(&raster, room, cell).as_size();
+            let drawing = version.drawing.clone()?;
+            let cells = placement(&drawing.raster, room, cell).as_size();
             Some(Want {
-                raster,
+                drawing,
                 cells,
                 cell,
                 graphics,
@@ -457,11 +456,10 @@ impl Order {
 /// `part`'s image, as large as its cells and encoded for its terminal.
 fn place(part: Part) -> Option<Placed> {
     let Part { want, id } = part;
-    let png = preview::encode(
-        &want.raster,
-        u32::from(want.cells.width) * u32::from(want.cell.width),
-        u32::from(want.cells.height) * u32::from(want.cell.height),
-    )?;
+    let width = u32::from(want.cells.width) * u32::from(want.cell.width);
+    let height = u32::from(want.cells.height) * u32::from(want.cell.height);
+    let picture = want.drawing.picture(want.drawing.spot(width));
+    let png = preview::encode(&picture, width, height)?;
     let (preview, upload) = match want.graphics {
         // Sent in the escape sequence, not through shared memory, which only a query of the
         // terminal could tell it reads.
@@ -508,6 +506,7 @@ fn kitty_placeholders(cells: Size, id: u32) -> Option<Protocol> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
     use std::sync::mpsc::{self, Receiver};
     use std::time::Duration;
 
@@ -536,7 +535,10 @@ mod tests {
         let version = |name: &str, raster: &Raster| VersionPaint {
             name: Piece::new(name, Hsla::default()),
             detail: Piece::new("PNG · 640 × 400", Hsla::default()),
-            raster: Some(Arc::clone(raster)),
+            drawing: Some(Drawing {
+                raster: Arc::clone(raster),
+                marks: None,
+            }),
             note: None,
         };
         ComparisonPaint {
@@ -561,7 +563,7 @@ mod tests {
         let version = |name: &str| VersionPaint {
             name: Piece::new(name, Hsla::default()),
             detail: Piece::new("", Hsla::default()),
-            raster: None,
+            drawing: None,
             note: None,
         };
         ComparisonPaint {
@@ -713,7 +715,10 @@ mod tests {
         let cells = Size::new(8, 4);
         let mut placed = place(Part {
             want: Want {
-                raster: raster(),
+                drawing: Drawing {
+                    raster: raster(),
+                    marks: None,
+                },
                 cells,
                 cell: CELL,
                 graphics: Graphics::Kitty { tmux: false },

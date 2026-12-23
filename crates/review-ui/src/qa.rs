@@ -453,7 +453,7 @@ fn comparison(model: &Model) -> Value {
         json!({
             "detail": version.detail.text,
             "note": version.note.as_ref().map(|note| &note.text),
-            "size": version.raster.as_ref().map(|raster| raster.dimensions()),
+            "size": version.drawing.as_ref().map(|drawing| drawing.raster.dimensions()),
         })
     };
     json!({
@@ -480,7 +480,7 @@ fn viewer(model: &Model) -> Value {
     let side = |side: &crate::paint::pages::SidePaint| {
         json!({
             "label": text(&side.label),
-            "rendered": side.raster.is_some(),
+            "rendered": side.drawing.is_some(),
             "note": side.note.as_ref().map(|note| &note.text),
         })
     };
