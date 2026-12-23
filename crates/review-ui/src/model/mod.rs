@@ -285,8 +285,9 @@ pub struct Find {
     pub query: String,
     /// Shared with each frame's rows rather than copied.
     pub matches: Arc<Vec<find::Match>>,
-    /// The match the search is on, by index into [`Self::matches`].
-    pub current: Option<usize>,
+    /// The match the diff's search is on, by index into [`Self::matches`]; see
+    /// [`Model::current_match_of`].
+    current: Option<usize>,
     /// Where the search started, so the matches of a query being typed are found from there,
     /// as vim's incremental search does.
     origin: find::Spot,

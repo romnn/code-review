@@ -371,12 +371,13 @@ fn buffer(model: &Model) -> Value {
 /// The `/` search of the diff or the buffer.
 fn find(model: &Model) -> Value {
     json!(model.find.as_ref().map(|find| {
-        let current = find.current.and_then(|index| find.matches.get(index));
+        let on = model.current_match_of(find.target);
+        let current = on.and_then(|index| find.matches.get(index));
         json!({
             "target": format!("{:?}", find.target),
             "query": find.query,
             "matches": find.matches.len(),
-            "current": find.current,
+            "current": on,
             "current_column": current.map(|found| format!("{:?}", found.column)),
             "current_file": current.and_then(|found| {
                 if find.target == Mode::Buffer {

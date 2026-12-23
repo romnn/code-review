@@ -1753,9 +1753,10 @@ it, muted, so it never reads as code.
   other message shows only while it is the last thing said. What lasts longer is a state, which
   the row, the header or the bottom bar reads from what it is now: running work follows the
   messages (`Not marked: still checking · Checking…`), and so does what the app waits for to quit
-  or to open (`Saving 2 changes…`, `Waiting for git: rebase in progress…`), or else, while the
-  files pane, whose meters count them, is hidden, the reviewed hunks do (`20/302 hunks`), once the
-  review state is verified.
+  or to open (`Saving 2 changes…`, `Waiting for git: rebase in progress…`), or else, once the
+  review state is verified, the match a search is on while its bar, which counts them, is closed
+  (`Match 11/12`), or the reviewed hunks while the files pane, whose meters count them, is hidden
+  (`20/302 hunks`).
 - **Views.** `[diff] view` says how much of a file its diff shows, and `f`, `v` or the settings list
   switches it. `file`, the default, is the whole file with its changes in place, as an editor
   shows it: no hunk headers, no gaps of unchanged lines, and approved hunks and reviewed files

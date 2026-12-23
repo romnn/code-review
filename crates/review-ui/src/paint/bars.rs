@@ -835,10 +835,16 @@ fn status_widths(parts: &[Part], room: StatusRoom, apart: f32) -> Widths {
     }
 }
 
-/// How many hunks are reviewed, such as `20/302 hunks`, while the files pane, whose meters count
-/// them, is hidden; nothing until the review state is verified, as no count is known before.
+/// Which match a search is on, such as `Match 11/12`, once its bar, which counts them, closed; or
+/// else how many hunks are reviewed, such as `20/302 hunks`, while the files pane, whose meters
+/// count them, is hidden. Nothing until the review state is verified, as no count is known before.
 fn standing(model: &Model) -> Option<String> {
     model.view()?;
+    if let Some(find) = model.search_of(model.mode).filter(|find| !find.editing)
+        && let Some(current) = model.current_match_of(model.mode)
+    {
+        return Some(format!("Match {}/{}", current + 1, find.matches.len()));
+    }
     (!model.sidebar_shown()).then(|| {
         let (reviewed, total) = model.totals();
         format!("{reviewed}/{}", plural(total, "hunk"))
@@ -913,7 +919,7 @@ pub fn find_bar(model: &Model, palette: &Palette) -> Option<FindBar> {
         (Field::Filter, plural(files, "file"))
     } else {
         let find = model.search_of(model.mode)?;
-        let count = match find.current {
+        let count = match model.current_match_of(model.mode) {
             Some(current) => format!("{}/{}", current + 1, find.matches.len()),
             None if find.matches.len() == 1 => "1 match".to_owned(),
             None => format!("{} matches", find.matches.len()),
