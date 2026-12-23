@@ -104,23 +104,12 @@ pub struct BottomBar {
     pub hints: Vec<BarHint>,
 }
 
-/// The selected hunk's place among the hunks `j` and `k` step through, filled with its review
-/// state's color, so one glance says where the reviewer is and what that hunk needs.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HunkPill {
-    /// `hunk 4/9`; `hunk –/9` in the whole file on a line no hunk changed; `9 hunks` in the
-    /// tree, whose keys step through files.
-    pub text: String,
-    /// The selected hunk's review state as its bar shows it, open, approved or flagged; the
-    /// open color without a selected hunk.
-    pub fill: Hsla,
-    /// The text's color, which reads at 4.5:1 on the fill; see [`Palette::ink_on`].
-    pub ink: Hsla,
-}
-
-/// The selected hunk's place as the pill says it, and that hunk, if the pill shows: a diff with
-/// hunks is ready, and neither a buffer of another file nor the page viewer shows over it, which
-/// step through something else. See [`HunkPill`].
+/// The selected hunk's place among the hunks `j` and `k` step through, and that hunk: `hunk 4/9`;
+/// `hunk –/9` in the whole file on a line no hunk changed; `9 hunks` in the tree, whose keys step
+/// through files.
+///
+/// It shows while a diff with hunks is ready and neither a buffer of another file nor the page
+/// viewer shows over it, which step through something else.
 #[must_use]
 pub fn hunk_place(model: &Model) -> Option<(String, Option<usize>)> {
     let count = model.rows.hunks.len();
@@ -150,16 +139,13 @@ pub fn hunk_place(model: &Model) -> Option<(String, Option<usize>)> {
     })
 }
 
-/// The pill of the selected hunk, if it shows; see [`HunkPill`] and [`hunk_place`].
-fn hunk_pill(model: &Model, palette: &Palette) -> Option<HunkPill> {
+/// [`hunk_place`] in the color of the hunk's review state as its bar shows it, or the open color
+/// without a selected hunk, so one glance says where the reviewer is and what that hunk needs.
+fn place_piece(model: &Model, palette: &Palette) -> Option<Piece> {
     let (text, hunk) = hunk_place(model)?;
     let tone = hunk.map_or(HunkTone::Open, |hunk| super::code::hunk_tone(model, hunk));
-    let fill = palette.hunk_solid(tone);
-    Some(HunkPill {
-        text,
-        fill,
-        ink: palette.ink_on(fill),
-    })
+    let ink = palette.tree_ink(palette.hunk_solid(tone), palette.surface);
+    Some(Piece::new(text, ink))
 }
 
 /// The lower bottom bar at `now` in `room`, where `width` measures a text.
@@ -610,7 +596,7 @@ fn version() -> String {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Status {
     /// The selected hunk's place, at the row's start, if it shows.
-    pub pill: Option<HunkPill>,
+    pub place: Option<Piece>,
     /// The status and where the review stands, in the error color after a failure.
     pub text: Vec<Piece>,
     /// Where [`Self::text`] starts, from the row's start, so it ends at the newer revision or
@@ -640,8 +626,6 @@ pub struct StatusRoom {
     pub budget: f32,
     /// The gap between the place, the status and the newer revision.
     pub gap: f32,
-    /// What the hunk's place takes beyond its text: its padding.
-    pub pill: f32,
     /// What the newer revision takes beyond its text: its padding.
     pub notice: f32,
 }
@@ -651,7 +635,6 @@ impl StatusRoom {
     pub const WHOLE: Self = Self {
         budget: f32::MAX,
         gap: 2.0,
-        pill: 2.0,
         notice: 2.0,
     };
 }
@@ -696,12 +679,11 @@ pub fn status(
         .failed_at
         .filter(|_| progress.is_none())
         .map(|at| 1.0 - ease_out(now.duration_since(at).as_secs_f32() / FLASH.as_secs_f32()));
-    let pill = hunk_pill(model, palette);
     let part = |text: String, color, rank| Part::new(Piece::new(text, color), rank, width);
-    let mut parts: Vec<Part> = Vec::new();
-    if let Some(pill) = &pill {
-        parts.push(part(pill.text.clone(), pill.ink, Rank::Place));
-    }
+    let mut parts: Vec<Part> = place_piece(model, palette)
+        .map(|place| Part::new(place, Rank::Place, width))
+        .into_iter()
+        .collect();
     match progress {
         Some(progress) => parts.push(part(
             progress_label(model, progress),
@@ -748,10 +730,10 @@ pub fn status(
     let mut pieces: Vec<Piece> = Vec::new();
     let mut newer = None;
     // The place shows whole or, on a row too narrow even for it, not at all.
-    let mut placed = false;
+    let mut place = None;
     for Part { piece, rank, .. } in parts {
         match rank {
-            Rank::Place => placed = true,
+            Rank::Place => place = Some(piece),
             Rank::Notice => {
                 newer = Some(Notice {
                     text: piece,
@@ -769,7 +751,7 @@ pub fn status(
         }
     }
     Status {
-        pill: pill.filter(|_| placed),
+        place,
         text: pieces,
         text_at: text_end - text,
         background: match failing {
@@ -849,7 +831,7 @@ fn status_widths(parts: &[Part], room: StatusRoom, separators: &Separators) -> W
     let mut message: Option<&Piece> = None;
     for part in parts {
         match part.rank {
-            Rank::Place => place = part.width + room.pill,
+            Rank::Place => place = part.width,
             Rank::Notice => notice = part.width + room.notice,
             Rank::Failure | Rank::Message => {
                 message = Some(&part.piece);

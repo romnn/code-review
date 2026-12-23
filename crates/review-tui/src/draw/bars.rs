@@ -23,10 +23,10 @@ const LABEL_CELLS: u16 = 30;
 /// The cells between two hints.
 const HINT_GAP: u16 = 2;
 
-/// The status line from column `code`, the code view's left edge, to a cell short of the row's
-/// end, as review-ui fits it: the selected hunk's place at the start, on its review state's
-/// fill with a cell of it on either side, then the status, in the error color and on a fading
-/// tint after a failure, and the newer revision on the accent.
+/// The status line, a cell in from column `code`, the code view's left edge, to a cell short of
+/// the row's end, as review-ui fits it: the selected hunk's place at the start, under the file's
+/// name in the header, then the status, in the error color and on a fading tint after a failure,
+/// and the newer revision on the accent.
 pub fn status(
     painter: &mut Painter<'_>,
     model: &Model,
@@ -38,11 +38,10 @@ pub fn status(
     if area.height == 0 {
         return;
     }
-    let left = code.clamp(area.x, area.right());
+    let left = code.saturating_add(1).clamp(area.x, area.right());
     let room = StatusRoom {
         budget: f32::from(area.right().saturating_sub(1).saturating_sub(left)),
         gap: f32::from(HINT_GAP),
-        pill: 2.0,
         notice: 2.0,
     };
     let status = bars::status(model, palette, now, room, display::cells);
@@ -51,17 +50,8 @@ pub fn status(
     painter.fill(area, bg);
     let at = |offset: f32| left.saturating_add(cells(offset));
     let to_end = |x: u16| area.right().saturating_sub(x);
-    if let Some(pill) = &status.pill {
-        let fill = opaque(pill.fill);
-        let wide = width(&pill.text) + 2;
-        painter.fill(Rect::new(left, area.y, wide, 1), fill);
-        painter.text(
-            left + 1,
-            area.y,
-            wide.saturating_sub(2),
-            &pill.text,
-            Brush::new(pill.ink, fill),
-        );
+    if let Some(place) = &status.place {
+        painter.piece(left, area.y, to_end(left), place, bg);
     }
     let mut x = at(status.text_at);
     for piece in &status.text {

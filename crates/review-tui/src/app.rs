@@ -2805,8 +2805,8 @@ mod tests {
             screen(terminal).swap_remove(usize::from(panes.status.y))
         };
 
-        // The place starts a cell into the pill at the code view's left edge, and the status
-        // ends a cell before the row's right end.
+        // The place starts under the file's name, a cell in from the code view's left edge, and
+        // the status ends a cell before the row's right end.
         let line = row(&terminal);
         assert_eq!(cell_of(&terminal, panes.status.y, &place), panes.main.x + 1);
         let model = app.model();
@@ -2825,7 +2825,7 @@ mod tests {
         settle(&mut app, &receiver, &mut terminal);
         let line = row(&terminal);
         assert_eq!(cell_of(&terminal, panes.status.y, &place), panes.main.x + 1);
-        assert!(line.contains(&format!("{place}   word")), "{line}");
+        assert!(line.contains(&format!("{place}  word")), "{line}");
         assert!(line.trim_end().ends_with('…'), "{line}");
     }
 
@@ -2868,7 +2868,7 @@ mod tests {
         let line = row(&terminal);
         assert_eq!(cell_of(&terminal, panes.status.y, &place), panes.main.x + 1);
         assert!(
-            line.contains(&format!("{place}   Press R to switch to the newer revisi")),
+            line.contains(&format!("{place}  Press R to switch to the newer revisi")),
             "{line}"
         );
         assert!(!line.contains("R switches"), "{line}");
@@ -2885,7 +2885,7 @@ mod tests {
         assert_eq!(cell_of(&terminal, panes.status.y, &place), panes.main.x + 1);
         // A wide character's second cell reads as a blank.
         assert!(
-            line.contains(&format!("{place}    漢 字 …  {notice}")),
+            line.contains(&format!("{place}  漢 字 漢 …  {notice}")),
             "{line}"
         );
         assert!(line.ends_with(&format!("{notice} ")), "{line}");

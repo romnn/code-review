@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **The hunk indicator is plain colored text.** `hunk 1/3` under the diff shows in the color of the
+  hunk's review state, without the colored background it had, and starts under the file's name.
 - **A new file moved after you accepted it says so.** When a later revision moves a file it adds,
   with the same contents and mode, its header and `cr show` name the file you reviewed, such as
   `same as revision 1's src/format.ts · new path`, instead of claiming no sure match. It stays

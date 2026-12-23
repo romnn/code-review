@@ -107,8 +107,8 @@ expect "status":"Only a JSON, TOML or YAML file has a data view\.( [0-9]+ auto-a
 file src/engine.rs
 state
 expect "selected":"src/engine.rs"
-# The bottom bar's pill counts the shown file's hunks while the tree has the keys.
-expect "pill":"3 hunks"
+# The status line counts the shown file's hunks while the tree has the keys.
+expect "hunk_place":"3 hunks"
 # A folder holding only one folder shows as one row with it, as `.github/workflows` does.
 expect "tree":\[\{"path":".github/workflows","kind":"Directory"
 expect \{"path":"db/migrations","kind":"Directory"
@@ -132,8 +132,8 @@ state
 expect "mode":"Diff"
 expect "hunk":2,"hunks"
 expect "hunk_badges":\["Unreviewed"\]
-# In the diff, the pill says which hunk is selected.
-expect "pill":"hunk 3/3"
+# In the diff, it says which hunk is selected.
+expect "hunk_place":"hunk 3/3"
 # The shown file keeps its bar while the diff has the keys.
 expect \{"path":"src/engine.rs","kind":"File","change":"M","progress":"[A-Za-z]*","marked":true
 key k
@@ -171,8 +171,8 @@ key =
 state
 expect "mode":"Buffer"
 expect "row":26,
-# In the whole file, the pill names the hunk under the cursor, and none between hunks.
-expect "pill":"hunk 2/3"
+# In the whole file, it names the hunk under the cursor, and none between hunks.
+expect "hunk_place":"hunk 2/3"
 key j
 key w
 state
@@ -185,7 +185,7 @@ key n
 state
 expect "query":"balance","matches":12
 expect "scope":"impl Ledger › fn balance"
-expect "pill":"hunk –/3"
+expect "hunk_place":"hunk –/3"
 expect "editing":false
 shot 04-buffer-find
 key escape
@@ -275,14 +275,14 @@ key tab
 state
 expect "mode":"Diff"
 expect "folder":"src","highlighted":true,"hunk":0,"hunks":11
-expect "pill":"hunk 1/11"
+expect "hunk_place":"hunk 1/11"
 # A folder's diff marks the folder alone; its files keep their usual rows.
 expect \{"path":"src","kind":"Directory","change":null,"progress":"[A-Za-z]*","marked":true
 expect \{"path":"src/compat.rs","kind":"File","change":"R","progress":"[A-Za-z]*","marked":false
 key j j j
 state
 expect "hunk":3,"hunks":11
-expect "pill":"hunk 4/11"
+expect "hunk_place":"hunk 4/11"
 expect \{"path":"src/compat.rs","kind":"File","change":"R","progress":"Open"
 key space
 state
