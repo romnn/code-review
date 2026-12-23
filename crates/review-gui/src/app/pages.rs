@@ -21,7 +21,6 @@ use review_ui::model::{Action, Viewport};
 use review_ui::paint::pages::{self, PagePlace, SidePaint};
 use review_ui::paint::{Palette, Piece};
 
-use super::images::device_pixels;
 use super::render::GRID;
 use super::{ReviewApp, ink, scroll};
 use crate::color::to_gpui;
@@ -162,11 +161,10 @@ impl ReviewApp {
             Some(PagePlace { clip, page }) => {
                 // At the raster's own size: the page draws scaled anyway, and a copy grown for
                 // sharpness would take several times its memory for every page kept.
-                let shown = device_pixels(page.size.width, window);
                 let image = side
                     .drawing
                     .as_ref()
-                    .and_then(|drawing| self.images.image(drawing, shown, false, cx));
+                    .and_then(|drawing| self.images.image(drawing, page.size, false, window, cx));
                 let page = div()
                     .absolute()
                     .left(px(page.origin.x - clip.origin.x))

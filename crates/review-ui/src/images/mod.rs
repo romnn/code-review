@@ -53,6 +53,16 @@ pub type Raster = Arc<RgbaImage>;
 /// Which pixels of a raster cover one that changed, as large as the raster: those not black.
 pub type Marks = Arc<GrayImage>;
 
+/// How large a spot a changed pixel tints at least, in the raster's pixels: a picture shown in
+/// whole cells of a terminal can be stretched, so each side has its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Spot {
+    /// Its width.
+    pub width: u32,
+    /// Its height.
+    pub height: u32,
+}
+
 /// A raster as it draws: with its changed pixels tinted while they show.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Drawing {
@@ -74,30 +84,42 @@ impl Drawing {
         marks && Arc::ptr_eq(&self.raster, &other.raster)
     }
 
-    /// How many of the raster's pixels, each way, a changed one tints at least when the raster
-    /// shows `shown` pixels of the screen wide: itself alone once it is as large as a spot.
+    /// The spot of a changed pixel when the raster shows `width` × `height` pixels large: the
+    /// pixel alone once it is as large.
     #[must_use]
-    pub fn spot(&self, shown: u32) -> u32 {
-        match self.marks {
-            Some(_) => (SPOT * self.raster.width()).div_ceil(shown.max(1)),
+    pub fn spot(&self, width: u32, height: u32) -> Spot {
+        let along = |side: u32, shown: u32| match self.marks {
+            Some(_) => (SPOT * side).div_ceil(shown.max(1)),
             None => 1,
+        };
+        Spot {
+            width: along(self.raster.width(), width),
+            height: along(self.raster.height(), height),
         }
     }
 
     /// The raster with a spot tinted for every changed pixel: the tile it falls in, of tiles at
-    /// least `spot` pixels large each way.
+    /// least as large as `spot`.
     #[must_use]
-    pub fn picture(&self, spot: u32) -> Cow<'_, RgbaImage> {
+    pub fn picture(&self, spot: Spot) -> Cow<'_, RgbaImage> {
         let Some(marks) = &self.marks else {
             return Cow::Borrowed(&self.raster);
         };
         let (width, height) = self.raster.dimensions();
-        let (columns, rows) = ((width / spot).max(1), (height / spot).max(1));
-        let tiles = gathered(marks, columns, rows);
+        let columns = (width / spot.width).max(1);
+        let rows = (height / spot.height).max(1);
+        let tile = |x: u32, y: u32| (part(x, width, columns), part(y, height, rows));
+        let mut tiles = GrayImage::new(columns, rows);
+        for (x, y, marked) in marks.enumerate_pixels() {
+            if marked.0 != [0] {
+                let (column, row) = tile(x, y);
+                tiles.put_pixel(column, row, *marked);
+            }
+        }
         let mut picture = (*self.raster).clone();
         for (x, y, pixel) in picture.enumerate_pixels_mut() {
-            let tile = tiles.get_pixel(part(x, width, columns), part(y, height, rows));
-            if tile.0 != [0] {
+            let (column, row) = tile(x, y);
+            if tiles.get_pixel(column, row).0 != [0] {
                 pixel.0 = tinted(pixel.0);
             }
         }
@@ -208,9 +230,8 @@ impl Comparison {
             {
                 let (marks, changed) = differing(&base.image, &head.image);
                 let (width, height) = head.image.dimensions();
-                let (shown_width, shown_height) = fit(width, height);
                 Changes::Pixels {
-                    marks: Arc::new(gathered(&marks, shown_width, shown_height)),
+                    marks: Arc::new(marks),
                     changed,
                     total: u64::from(width) * u64::from(height),
                 }
@@ -425,29 +446,21 @@ fn format_name(format: ImageFormat) -> String {
     }
 }
 
-/// Which of `head`'s pixels differ from `base`'s, and how many do; both are the same size.
+/// Which pixels of the raster `head` is kept as cover one that differs from `base`'s, and how
+/// many differ; both are the same size.
 fn differing(base: &RgbaImage, head: &RgbaImage) -> (GrayImage, u64) {
-    let mut marks = GrayImage::new(head.width(), head.height());
+    let (width, height) = head.dimensions();
+    let (columns, rows) = fit(width, height);
+    let mut marks = GrayImage::new(columns, rows);
     let mut changed = 0;
-    for ((mark, shown), was) in marks.pixels_mut().zip(head.pixels()).zip(base.pixels()) {
+    for ((x, y, shown), was) in head.enumerate_pixels().zip(base.pixels()) {
         if shown != was {
-            *mark = Luma([u8::MAX]);
             changed += 1;
+            let (column, row) = (part(x, width, columns), part(y, height, rows));
+            marks.put_pixel(column, row, Luma([u8::MAX]));
         }
     }
     (marks, changed)
-}
-
-/// `marks` gathered into `columns` × `rows` pixels: each marked one marks the one it falls in.
-fn gathered(marks: &GrayImage, columns: u32, rows: u32) -> GrayImage {
-    let (width, height) = marks.dimensions();
-    let mut gathered = GrayImage::new(columns, rows);
-    for (x, y, mark) in marks.enumerate_pixels() {
-        if mark.0 != [0] {
-            gathered.put_pixel(part(x, width, columns), part(y, height, rows), *mark);
-        }
-    }
-    gathered
 }
 
 /// Which of `parts` parts, as equal as can be, of `whole` pixels the one at `at` falls in.
@@ -594,8 +607,7 @@ mod tests {
             marks: Some(Arc::clone(marks)),
         };
         // Large enough on screen, exactly the changed pixels are tinted.
-        assert_eq!(drawing.spot(16), 1);
-        let tinted = drawing.picture(1);
+        let tinted = drawing.picture(drawing.spot(16, 12));
         // Unchanged pixels keep the head's color; changed ones lean to the tint, and the one
         // that became transparent shows it.
         assert_eq!(tinted.get_pixel(0, 0), head.get_pixel(0, 0));
@@ -856,8 +868,9 @@ mod tests {
                 raster: Arc::clone(&picture(&comparison.head).raster),
                 marks: Some(Arc::clone(marks)),
             };
-            for (width, height) in [(2048, 136), (873, 58), (301, 20)] {
-                let tinted = drawing.picture(drawing.spot(width));
+            // The last as thin as whole cells of a terminal can make it
+            for (width, height) in [(2048, 136), (873, 58), (301, 20), (873, 20)] {
+                let tinted = drawing.picture(drawing.spot(width, height));
                 let shown = resized(&tinted, width, height).unwrap();
                 let mut pixels = 0;
                 for (at_x, at_y, pixel) in shown.enumerate_pixels() {

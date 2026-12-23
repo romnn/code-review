@@ -22,7 +22,7 @@ use gpui::{
 };
 use gpui_component::{h_flex, v_flex};
 use image::RgbaImage;
-use review_ui::images::{DISPLAY_EDGE, Drawing, Extent, Raster, fitted};
+use review_ui::images::{DISPLAY_EDGE, Drawing, Extent, Raster, Spot, fitted};
 use review_ui::model::Model;
 use review_ui::paint::Palette;
 use review_ui::paint::images::{self, VersionPaint};
@@ -37,27 +37,12 @@ use crate::color::to_gpui;
 struct Rendered {
     /// What the model draws, held so nothing else takes its address while it is cached.
     drawing: Drawing,
-    /// How large the spots of its changed pixels are ([`Drawing::spot`]).
-    spot: u32,
-    /// Its image, once converted.
+    /// The spot of its changed pixels in the last conversion that started.
+    spot: Spot,
+    /// Whether that conversion still runs.
+    converting: bool,
+    /// Its image, once a conversion landed.
     image: Option<Arc<RenderImage>>,
-}
-
-impl Rendered {
-    /// Whether it is `drawing` with spots of `spot` pixels.
-    fn is(&self, drawing: &Drawing, spot: u32) -> bool {
-        self.spot == spot && self.drawing.same(drawing)
-    }
-}
-
-/// What [`Images::find`] found for a drawing.
-enum Found {
-    /// Its image, ready to draw.
-    Ready(Arc<RenderImage>),
-    /// Its conversion runs.
-    Converting,
-    /// Nothing yet: its conversion is to start.
-    Start,
 }
 
 /// How many rasters convert at a time, so a viewer full of pages never holds a copy of every
@@ -67,16 +52,17 @@ const CONVERTING: usize = 2;
 /// The drawings converted for gpui.
 #[derive(Default)]
 pub(super) struct Images {
-    /// Each once, and once more while it converts with other spots; the newest last.
     rendered: Vec<Rendered>,
+    /// The images that others with other spots replaced, to drop from the atlas.
+    replaced: Vec<Arc<RenderImage>>,
     /// Whether a drawing this frame drew waits for a conversion to start, as many converting as
     /// may.
     deferred: bool,
 }
 
 impl Images {
-    /// Drops the converted drawings whose raster the model no longer holds, or that others with
-    /// other spots replaced, from the sprite atlas too, as a frame starts.
+    /// Drops the converted drawings whose raster the model no longer holds, from the sprite
+    /// atlas too, and the images replaced since, as a frame starts.
     pub(super) fn retain(&mut self, model: &Model, window: &mut Window) {
         self.deferred = false;
         let held: Vec<&Raster> = model
@@ -91,131 +77,111 @@ impl Images {
         }
     }
 
-    /// Lets go of the converted drawings whose raster is not `held` or that a newer one with
-    /// other spots replaced, keeping the conversions still running; returns their images, to
-    /// drop from the atlas.
+    /// Lets go of the converted drawings whose raster is not `held`, keeping those that still
+    /// convert; returns their images and those replaced, to drop from the atlas.
     fn release(&mut self, held: &[&Raster]) -> Vec<Arc<RenderImage>> {
-        let mut kept: Vec<Rendered> = Vec::with_capacity(self.rendered.len());
-        let mut released = Vec::new();
-        for rendered in std::mem::take(&mut self.rendered).into_iter().rev() {
-            let Some(image) = &rendered.image else {
-                kept.push(rendered);
-                continue;
-            };
-            let replaced = kept
-                .iter()
-                .any(|newer| newer.image.is_some() && newer.drawing.same(&rendered.drawing));
-            let holds = held
-                .iter()
-                .any(|raster| Arc::ptr_eq(raster, &rendered.drawing.raster));
-            if holds && !replaced {
-                kept.push(rendered);
-            } else {
-                released.push(Arc::clone(image));
+        let mut released = std::mem::take(&mut self.replaced);
+        self.rendered.retain_mut(|rendered| {
+            let keep = rendered.converting
+                || held
+                    .iter()
+                    .any(|raster| Arc::ptr_eq(raster, &rendered.drawing.raster));
+            if !keep {
+                released.extend(rendered.image.take());
             }
-        }
-        kept.reverse();
-        self.rendered = kept;
+            keep
+        });
         released
     }
 
     /// Whether a conversion runs or waits to start, which QA mode waits for.
     pub(super) fn converting(&self) -> bool {
-        self.deferred
-            || self
-                .rendered
-                .iter()
-                .any(|rendered| rendered.image.is_none())
+        self.deferred || self.rendered.iter().any(|rendered| rendered.converting)
     }
 
-    /// What there is of the image of `drawing` with spots of `spot` pixels, noting the
-    /// conversion that [`Found::Start`] asks for, unless as many convert as may, which leaves
-    /// it to a later frame.
-    fn find(&mut self, drawing: &Drawing, spot: u32) -> Found {
-        let found = self
-            .rendered
-            .iter()
-            .find(|rendered| rendered.is(drawing, spot));
-        match found.map(|rendered| rendered.image.clone()) {
-            Some(Some(image)) => Found::Ready(image),
-            Some(None) => Found::Converting,
-            None => {
-                let converting = self
-                    .rendered
-                    .iter()
-                    .filter(|rendered| rendered.image.is_none());
-                if converting.count() >= CONVERTING {
-                    self.deferred = true;
-                    return Found::Converting;
-                }
-                self.rendered.push(Rendered {
-                    drawing: drawing.clone(),
-                    spot,
-                    image: None,
-                });
-                Found::Start
-            }
-        }
-    }
-
-    /// Installs `image`, converted from `drawing` with spots of `spot` pixels, unless it has
-    /// one; returns whether it did.
-    fn install(&mut self, drawing: &Drawing, spot: u32, image: Arc<RenderImage>) -> bool {
-        let converting = self
-            .rendered
-            .iter_mut()
-            .find(|rendered| rendered.is(drawing, spot) && rendered.image.is_none());
-        let Some(rendered) = converting else {
+    /// Whether the conversion of `drawing` with spots as large as `spot` is to start, noting it
+    /// as running then: it has none yet or one with other spots, none of it runs, and no more
+    /// convert than may, which otherwise leaves it to a later frame.
+    fn starts(&mut self, drawing: &Drawing, spot: Spot) -> bool {
+        let converting = self.rendered.iter().filter(|rendered| rendered.converting);
+        let full = converting.count() >= CONVERTING;
+        let found = self.find(drawing);
+        if found.is_some_and(|rendered| rendered.converting || rendered.spot == spot) {
             return false;
-        };
-        rendered.image = Some(image);
+        }
+        if full {
+            self.deferred = true;
+            return false;
+        }
+        match self.find(drawing) {
+            Some(rendered) => {
+                rendered.spot = spot;
+                rendered.converting = true;
+            }
+            None => self.rendered.push(Rendered {
+                drawing: drawing.clone(),
+                spot,
+                converting: true,
+                image: None,
+            }),
+        }
         true
     }
 
-    /// The image of `drawing`, once converted, to show `shown` device pixels wide, a small one
-    /// grown for sharpness when `grow`; the first time, and once other spots are due, the
+    /// `drawing`'s entry, if it ever converted.
+    fn find(&mut self, drawing: &Drawing) -> Option<&mut Rendered> {
+        self.rendered
+            .iter_mut()
+            .find(|rendered| rendered.drawing.same(drawing))
+    }
+
+    /// Installs `image`, which the running conversion of `drawing` made.
+    fn install(&mut self, drawing: &Drawing, image: Arc<RenderImage>) {
+        if let Some(rendered) = self.find(drawing) {
+            rendered.converting = false;
+            let replaced = rendered.image.replace(image);
+            self.replaced.extend(replaced);
+        }
+    }
+
+    /// The image of `drawing`, once converted, to show as large as `shown`, a small one grown
+    /// for sharpness when `grow`; the first time, and once that size asks for other spots, the
     /// conversion starts on a thread of its own, and the image before shows until it lands.
     pub(super) fn image(
         &mut self,
         drawing: &Drawing,
-        shown: u32,
+        shown: Extent,
         grow: bool,
+        window: &Window,
         cx: &mut Context<ReviewApp>,
     ) -> Option<Arc<RenderImage>> {
-        let spot = drawing.spot(shown);
-        let before = self
-            .rendered
-            .iter()
-            .rev()
-            .filter(|rendered| rendered.drawing.same(drawing))
-            .find_map(|rendered| rendered.image.clone());
-        match self.find(drawing, spot) {
-            Found::Ready(image) => return Some(image),
-            Found::Converting => return before,
-            Found::Start => {}
-        }
-        let (sender, receiver) = futures_channel::oneshot::channel();
-        std::thread::spawn({
-            let drawing = drawing.clone();
-            move || {
-                // The window is gone once the app quits; nothing waits for this.
-                sender.send(bgra(drawing.picture(spot), grow)).ok();
-            }
-        });
-        let drawing = drawing.clone();
-        cx.spawn(async move |this, cx| {
-            let Ok(image) = receiver.await else {
-                return;
-            };
-            this.update(cx, |this, cx| {
-                if this.images.install(&drawing, spot, image) {
-                    cx.notify();
+        let device = |side: f32| {
+            u32::try_from(scroll::whole(side * window.scale_factor())).unwrap_or(u32::MAX)
+        };
+        let spot = drawing.spot(device(shown.width), device(shown.height));
+        if self.starts(drawing, spot) {
+            let (sender, receiver) = futures_channel::oneshot::channel();
+            std::thread::spawn({
+                let drawing = drawing.clone();
+                move || {
+                    // The window is gone once the app quits; nothing waits for this.
+                    sender.send(bgra(drawing.picture(spot), grow)).ok();
                 }
+            });
+            let drawing = drawing.clone();
+            cx.spawn(async move |this, cx| {
+                let Ok(image) = receiver.await else {
+                    return;
+                };
+                this.update(cx, |this, cx| {
+                    this.images.install(&drawing, image);
+                    cx.notify();
+                })
+                .ok();
             })
-            .ok();
-        })
-        .detach();
-        before
+            .detach();
+        }
+        self.find(drawing)?.image.clone()
     }
 }
 
@@ -244,11 +210,6 @@ fn bgra(picture: Cow<'_, RgbaImage>, grow: bool) -> Arc<RenderImage> {
         std::mem::swap(red, blue);
     }
     Arc::new(RenderImage::new(vec![image::Frame::new(pixels)]))
-}
-
-/// `width`, given in `window`'s pixels, in device pixels.
-pub(super) fn device_pixels(width: f32, window: &Window) -> u32 {
-    u32::try_from(scroll::whole(width * window.scale_factor())).unwrap_or(u32::MAX)
 }
 
 impl ReviewApp {
@@ -380,11 +341,10 @@ impl ReviewApp {
         match (&version.drawing, &version.note) {
             // Empty until its first conversion lands.
             (Some(drawing), _) => {
-                let (width, height) = drawing.raster.dimensions();
-                let shown = device_pixels(fitted(width, height, room).width, window);
+                let shown = fitted(drawing.raster.width(), drawing.raster.height(), room);
                 half.children(
                     self.images
-                        .image(drawing, shown, true, cx)
+                        .image(drawing, shown, true, window, cx)
                         .map(|image| img(image).object_fit(ObjectFit::Contain).size_full()),
                 )
             }
@@ -407,57 +367,67 @@ mod tests {
         }
     }
 
-    fn converted(drawing: &Drawing, spot: u32) -> Arc<RenderImage> {
+    fn spot(side: u32) -> Spot {
+        Spot {
+            width: side,
+            height: side,
+        }
+    }
+
+    fn converted(drawing: &Drawing, spot: Spot) -> Arc<RenderImage> {
         bgra(drawing.picture(spot), true)
     }
 
-    /// A raster the model lets go of while it converts and then holds again converts once, its
-    /// image is installed once, and it goes, from the atlas too, as soon as the model lets go
-    /// of it, while another raster still converts.
+    /// A raster the model lets go of while it converts and then holds again converts once, and
+    /// it goes, from the atlas too, as soon as the model lets go of it, while another raster
+    /// still converts.
     #[test]
-    fn a_conversion_is_kept_until_it_lands_and_installed_once() {
+    fn a_conversion_is_kept_until_it_lands() {
         let shown = drawing();
         let mut images = Images::default();
-        assert!(matches!(images.find(&shown, 1), Found::Start));
+        assert!(images.starts(&shown, spot(1)));
 
         assert_eq!(images.release(&[]).len(), 0);
         assert!(
-            matches!(images.find(&shown, 1), Found::Converting),
+            !images.starts(&shown, spot(1)),
             "a second conversion started"
         );
-        let first = converted(&shown, 1);
-        assert!(images.install(&shown, 1, Arc::clone(&first)));
-        assert!(
-            !images.install(&shown, 1, converted(&shown, 1)),
-            "an installed image was replaced"
-        );
-        assert!(
-            matches!(images.find(&shown, 1), Found::Ready(image) if Arc::ptr_eq(&image, &first))
-        );
+        let image = converted(&shown, spot(1));
+        images.install(&shown, Arc::clone(&image));
+        assert!(!images.starts(&shown, spot(1)), "it converted again");
 
         let next = drawing();
-        assert!(matches!(images.find(&next, 1), Found::Start));
+        assert!(images.starts(&next, spot(1)));
         let released = images.release(&[&next.raster]);
         assert_eq!(released.len(), 1);
-        assert!(released.iter().all(|image| Arc::ptr_eq(image, &first)));
-        assert!(matches!(images.find(&next, 1), Found::Converting));
+        assert!(released.iter().all(|gone| Arc::ptr_eq(gone, &image)));
+        assert!(images.find(&next).is_some_and(|next| next.converting));
     }
 
     /// A drawing whose changed pixels are due other spots keeps its image until the one with
-    /// those lands, which then replaces it.
+    /// those lands and replaces it, and converts again when others yet are due by then.
     #[test]
-    fn other_spots_replace_an_image_once_they_land() {
+    fn an_image_with_other_spots_replaces_the_one_before() {
         let shown = drawing();
         let mut images = Images::default();
-        assert!(matches!(images.find(&shown, 1), Found::Start));
-        assert!(images.install(&shown, 1, converted(&shown, 1)));
-        assert!(matches!(images.find(&shown, 2), Found::Start));
-        assert_eq!(images.release(&[&shown.raster]).len(), 0);
-        assert!(matches!(images.find(&shown, 1), Found::Ready(_)));
+        let before = converted(&shown, spot(1));
+        assert!(images.starts(&shown, spot(1)));
+        images.install(&shown, Arc::clone(&before));
 
-        assert!(images.install(&shown, 2, converted(&shown, 2)));
-        assert_eq!(images.release(&[&shown.raster]).len(), 1);
-        assert!(matches!(images.find(&shown, 2), Found::Ready(_)));
+        assert!(images.starts(&shown, spot(2)));
+        assert!(
+            !images.starts(&shown, spot(3)),
+            "two conversions of one drawing"
+        );
+        assert_eq!(images.release(&[&shown.raster]).len(), 0);
+        let image = images.find(&shown).and_then(|shown| shown.image.clone());
+        assert!(image.is_some_and(|image| Arc::ptr_eq(&image, &before)));
+
+        images.install(&shown, converted(&shown, spot(2)));
+        let released = images.release(&[&shown.raster]);
+        assert_eq!(released.len(), 1);
+        assert!(released.iter().all(|gone| Arc::ptr_eq(gone, &before)));
+        assert!(images.starts(&shown, spot(3)));
     }
 
     /// A small raster grows by whole pixels, each a sharp block of its color, up to the display

@@ -458,8 +458,7 @@ fn place(part: Part) -> Option<Placed> {
     let Part { want, id } = part;
     let width = u32::from(want.cells.width) * u32::from(want.cell.width);
     let height = u32::from(want.cells.height) * u32::from(want.cell.height);
-    let picture = want.drawing.picture(want.drawing.spot(width));
-    let png = preview::encode(&picture, width, height)?;
+    let png = preview::encode(&want.drawing, width, height)?;
     let (preview, upload) = match want.graphics {
         // Sent in the escape sequence, not through shared memory, which only a query of the
         // terminal could tell it reads.
@@ -510,8 +509,9 @@ mod tests {
     use std::sync::mpsc::{self, Receiver};
     use std::time::Duration;
 
-    use image::RgbaImage;
+    use image::{GrayImage, RgbaImage};
     use review_ui::color::Hsla;
+    use review_ui::images::Marks;
     use review_ui::paint::Piece;
 
     use super::*;
@@ -530,21 +530,21 @@ mod tests {
         Arc::new(RgbaImage::new(640, 400))
     }
 
-    /// A comparison of `base` and `head`, the head tinted when `tinted`.
-    fn shown(base: &Raster, head: &Raster, tinted: bool) -> ComparisonPaint {
-        let version = |name: &str, raster: &Raster| VersionPaint {
+    /// A comparison of `base` and `head`, the head's `marks` tinted.
+    fn shown(base: &Raster, head: &Raster, marks: Option<&Marks>) -> ComparisonPaint {
+        let version = |name: &str, raster: &Raster, marks: Option<&Marks>| VersionPaint {
             name: Piece::new(name, Hsla::default()),
             detail: Piece::new("PNG · 640 × 400", Hsla::default()),
             drawing: Some(Drawing {
                 raster: Arc::clone(raster),
-                marks: None,
+                marks: marks.map(Arc::clone),
             }),
             note: None,
         };
         ComparisonPaint {
-            base: version("base", base),
-            head: version("head", head),
-            tinted,
+            base: version("base", base, None),
+            head: version("head", head, marks),
+            tinted: marks.is_some(),
             status: Vec::new(),
         }
     }
@@ -667,9 +667,10 @@ mod tests {
         let mut images = Images::new();
         images.set_graphics(Graphics::Kitty { tmux: false });
         images.set_cell(Some(CELL));
-        let (base, head, tint) = (raster(), raster(), raster());
-        let plain = shown(&base, &head, false);
-        let tinted = shown(&base, &tint, true);
+        let (base, head) = (raster(), raster());
+        let marks: Marks = Arc::new(GrayImage::new(640, 400));
+        let plain = shown(&base, &head, None);
+        let tinted = shown(&base, &head, Some(&marks));
         let panes = panes(161);
 
         images.follow(Some(&plain), &panes, &sender);
