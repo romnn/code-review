@@ -1732,7 +1732,7 @@ it, muted, so it never reads as code.
   the file's header, so the bar does not repeat them. Keys that cannot act now are dimmed, not removed, and a
   narrow window drops whole hints from the highest rank down, so the bar never shifts as the
   selection changes. The status line above it shows the selected hunk's place (`hunk 4/9`,
-  filled in its review state's color) at the code view's bottom-left corner, under the code it
+  in its review state's color) at the code view's bottom-left corner, under the code it
   counts, and the last thing that happened at its right end, then the newer revision's notice.
   review-ui fits the row once to the room the front end passes, as it fits the header's second
   row, and where it runs short, where the review stands makes way first, then a message, then

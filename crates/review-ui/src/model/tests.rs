@@ -6647,7 +6647,6 @@ fn the_status_line_makes_way_by_rank() {
         let room = StatusRoom {
             budget,
             gap: 2.0,
-            pill: 2.0,
             notice: 2.0,
         };
         status(host.model(), &palette, Instant::now(), room, display::cells)
@@ -6660,9 +6659,9 @@ fn the_status_line_makes_way_by_rank() {
             .collect()
     };
     let notice = "revision 2 available · R switches";
-    let place = fitted(&host, f32::MAX).pill.unwrap().text;
-    // The place with its padding and the newer revision with its padding.
-    let pill = scroll::float(place.chars().count()) + 2.0;
+    let place = fitted(&host, f32::MAX).place.unwrap().text;
+    let place_width = scroll::float(place.chars().count());
+    // The newer revision with its padding.
     let newer = scroll::float(notice.chars().count()) + 2.0;
 
     // With the files pane hidden, where the review stands follows the message.
@@ -6680,7 +6679,7 @@ fn the_status_line_makes_way_by_rank() {
     );
 
     // Short of room, where the review stands makes way first, then the message is cut.
-    let budget = pill + 2.0 + scroll::float("Copied 1 line.".len()) + 2.0 + newer;
+    let budget = place_width + 2.0 + scroll::float("Copied 1 line.".len()) + 2.0 + newer;
     assert_eq!(said(&fitted(&host, budget)), "Copied 1 line.");
     let cut = fitted(&host, budget - 6.0);
     assert_eq!(said(&cut), "Copied …");
@@ -6693,19 +6692,19 @@ fn the_status_line_makes_way_by_rank() {
     // A refusal outranks the newer revision, which is dropped whole for it.
     let refusal = "Press R to switch to the newer revision before reviewing.";
     host.update(|model| model.fail(refusal));
-    let budget = pill + 2.0 + scroll::float(refusal.len());
+    let budget = place_width + 2.0 + scroll::float(refusal.len());
     let kept = fitted(&host, budget);
     assert_eq!(said(&kept), refusal);
     assert_eq!(kept.newer, None);
-    assert_eq!(kept.text_at, pill + 2.0);
+    assert_eq!(kept.text_at, place_width + 2.0);
 
     // The place makes way last, and whole: with just its room the rest is dropped, and a row
     // too narrow even for it shows none of it rather than a cut and false count.
-    let just = fitted(&host, pill);
-    assert_eq!(just.pill.unwrap().text, place);
+    let just = fitted(&host, place_width);
+    assert_eq!(just.place.unwrap().text, place);
     assert!(just.text.is_empty() && just.newer.is_none());
     let narrow = fitted(&host, 3.0);
-    assert!(narrow.pill.is_none() && narrow.text.is_empty() && narrow.newer.is_none());
+    assert!(narrow.place.is_none() && narrow.text.is_empty() && narrow.newer.is_none());
 }
 
 /// Measured as a window draws it, where a wide character takes less than two cells, the status
@@ -6731,20 +6730,19 @@ fn the_status_line_fits_its_text_as_drawn() {
     };
     let whole = "漢字".repeat(30);
     host.update(|model| model.notice(&whole));
-    // The place, `hunk 1/2`, takes 10 and the newer revision 35, with gaps of 2: what is left
-    // holds 33 wide characters and the ellipsis at 100, and 20 at 80.
+    // The place, `hunk 1/2`, takes 8 and the newer revision 35, with gaps of 2: what is left
+    // holds 34 wide characters and the ellipsis at 100, and 21 at 80.
     let cut = [
         (
             100.0,
-            "漢字漢字漢字漢字漢字漢字漢字漢字漢字漢字漢字漢字漢字漢字漢字漢字漢…",
+            "漢字漢字漢字漢字漢字漢字漢字漢字漢字漢字漢字漢字漢字漢字漢字漢字漢字…",
         ),
-        (80.0, "漢字漢字漢字漢字漢字漢字漢字漢字漢字漢字…"),
+        (80.0, "漢字漢字漢字漢字漢字漢字漢字漢字漢字漢字漢…"),
     ];
     for (budget, shows) in [(200.0, whole.as_str())].into_iter().chain(cut) {
         let room = StatusRoom {
             budget,
             gap: 2.0,
-            pill: 2.0,
             notice: 2.0,
         };
         let fitted = status(host.model(), &palette, Instant::now(), room, drawn);
@@ -6754,8 +6752,7 @@ fn the_status_line_fits_its_text_as_drawn() {
             .map(|piece| piece.text.as_str())
             .collect();
         assert_eq!(said, shows, "{budget}");
-        let pill = fitted.pill.expect("the place shows");
-        let pill = drawn(&crate::paint::Piece::new(pill.text, pill.ink)) + 2.0;
+        let place = drawn(&fitted.place.expect("the place shows"));
         let newer = fitted.newer.expect("the newer revision shows");
         assert_eq!(
             newer.at + drawn(&newer.text) + 2.0,
@@ -6768,7 +6765,7 @@ fn the_status_line_fits_its_text_as_drawn() {
             "{budget}: the status ends a gap before the newer revision"
         );
         assert!(
-            fitted.text_at >= pill + 2.0,
+            fitted.text_at >= place + 2.0,
             "{budget}: the status starts at {} inside the place",
             fitted.text_at
         );
@@ -6797,11 +6794,10 @@ fn opening_while_git_is_busy_leaves_saying_so_to_the_bar() {
     assert!(!status.contains("busy"), "{status}");
 }
 
-/// The status line's pill says where the selected hunk is among those `j` and `k` step through,
-/// in its review state's color with text that reads on it; the tree, whose keys step through
-/// files, counts the shown file's hunks.
+/// The status line says where the selected hunk is among those `j` and `k` step through, in its
+/// review state's color; the tree, whose keys step through files, counts the shown file's hunks.
 #[test]
-fn the_pill_says_which_hunk_is_selected() {
+fn the_status_line_says_which_hunk_is_selected() {
     use std::time::Instant;
 
     use crate::paint::bars::{StatusRoom, status};
@@ -6811,7 +6807,7 @@ fn the_pill_says_which_hunk_is_selected() {
     let mut host = Host::open(demo(dir.path()));
     host.update(|model| model.show_file("src/engine.rs"));
     let palette = Palette::of(host.model());
-    let pill = |model: &Model| {
+    let place = |model: &Model| {
         status(
             model,
             &palette,
@@ -6819,9 +6815,10 @@ fn the_pill_says_which_hunk_is_selected() {
             StatusRoom::WHOLE,
             display::cells,
         )
-        .pill
+        .place
     };
-    let shown = |model: &Model| pill(model).unwrap();
+    let shown = |model: &Model| place(model).unwrap();
+    let ink = |tone| palette.tree_ink(palette.hunk_solid(tone), palette.surface);
     assert_eq!(shown(host.model()).text, "3 hunks");
 
     host.present_current();
@@ -6833,13 +6830,9 @@ fn the_pill_says_which_hunk_is_selected() {
         (2, HunkTone::Open),
     ] {
         host.update(|model| model.select_hunk(hunk));
-        let pill = shown(host.model());
-        assert_eq!(pill.text, format!("hunk {}/3", hunk + 1));
-        assert_eq!(pill.fill, palette.hunk_solid(tone));
-        assert!(
-            crate::theme::contrast(pill.ink, pill.fill) >= 4.5,
-            "{pill:?}"
-        );
+        let place = shown(host.model());
+        assert_eq!(place.text, format!("hunk {}/3", hunk + 1));
+        assert_eq!(place.color, ink(tone));
     }
 
     // In the whole file, the hunk under the cursor, and none on a line no hunk changed.
@@ -6848,14 +6841,14 @@ fn the_pill_says_which_hunk_is_selected() {
     assert_eq!(shown(host.model()).text, "hunk 3/3");
     host.update(|model| model.buffer.as_mut().unwrap().cursor.row = 0);
     assert_eq!(shown(host.model()).text, "hunk –/3");
-    assert_eq!(shown(host.model()).fill, palette.hunk_solid(HunkTone::Open));
+    assert_eq!(shown(host.model()).color, ink(HunkTone::Open));
     // A buffer of another file, such as one the picker opened, steps through nothing of the
-    // diff, so no pill shows over it.
+    // diff, so no place shows over it.
     host.update(|model| {
         model.buffer.as_mut().unwrap().origin =
             crate::model::buffer::Origin::Head("Cargo.toml".to_owned());
     });
-    assert_eq!(pill(host.model()), None);
+    assert_eq!(place(host.model()), None);
 }
 
 /// The bar names the revision on screen, its head commit and when the review last synced; a

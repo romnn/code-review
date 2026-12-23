@@ -60,7 +60,7 @@ shot 05c-bar-wide
 resize 120x50
 state
 # The hints keep the bottom row's right end, `? keys` last, as the commit makes way; the hunk
-# pill is on the status line above.
+# place is on the status line above.
 expect "bar":" rev 1 · [^"]*\? keys *"
 shot 05d-bar-narrow
 resize 80x24

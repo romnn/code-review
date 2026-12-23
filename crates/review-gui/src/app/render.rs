@@ -47,8 +47,9 @@ const TREE_ROW_LEFT: f32 = GRID * 2.0;
 /// The room after a tree row's state column.
 const TREE_ROW_RIGHT: f32 = GRID * 3.0;
 
-/// The room on either side of the hunk pill's text in the status line.
-pub(super) const PILL_PADDING: f32 = GRID * 2.0;
+/// The room at either end of the status line, which the file's header leaves too, so the hunk's
+/// place starts under the file's name.
+pub(super) const STATUS_PADDING: f32 = GRID * 3.0;
 
 /// The room on either side of the newer revision's text in the status line.
 pub(super) const NOTICE_PADDING: f32 = GRID * 2.0;
@@ -1471,13 +1472,12 @@ impl ReviewApp {
     }
 
     /// The status line's room in a window as wide as `window`: from the code view's left edge
-    /// to the row's padding at its right end.
+    /// to the row's end, inside [`STATUS_PADDING`] at both.
     pub(super) fn status_room(&self, window: &Window) -> StatusRoom {
         let width = f32::from(window.viewport_size().width);
         StatusRoom {
-            budget: width - self.code_left(window) - GRID * 3.0,
+            budget: width - self.code_left(window) - STATUS_PADDING * 2.0,
             gap: GRID * 4.0,
-            pill: PILL_PADDING * 2.0,
             notice: NOTICE_PADDING * 2.0,
         }
     }
@@ -1497,7 +1497,7 @@ impl ReviewApp {
         let colors = self.palette();
         let small = self.sizes().ui_size();
         let bars::BottomBar { label, hints } = self.bottom_bar(window, &colors);
-        let code_left = self.code_left(window);
+        let status_left = self.code_left(window) + STATUS_PADDING;
         let status = self.status_line(window, &colors);
         let divided = !hints.is_empty();
         let last = label.len().saturating_sub(1);
@@ -1518,22 +1518,17 @@ impl ReviewApp {
                     .border_t_1()
                     .border_color(to_gpui(colors.hairline))
                     .child(self.around_row(Pane::Bars, 0))
-                    .children(status.pill.map(|pill| {
-                        placed(code_left).child(
-                            h_flex()
-                                .h(relative(0.72))
-                                .px(px(PILL_PADDING))
-                                .rounded(px(GRID * 2.0))
-                                .bg(to_gpui(pill.fill))
-                                .child(fitted(Piece::new(pill.text, pill.ink))),
-                        )
-                    }))
+                    .children(
+                        status
+                            .place
+                            .map(|place| placed(status_left).child(fitted(place))),
+                    )
                     .child(
-                        placed(code_left + status.text_at)
+                        placed(status_left + status.text_at)
                             .children(status.text.into_iter().map(fitted)),
                     )
                     .children(status.newer.map(|newer| {
-                        placed(code_left + newer.at).child(
+                        placed(status_left + newer.at).child(
                             fitted(newer.text)
                                 .px(px(NOTICE_PADDING))
                                 .bg(to_gpui(newer.background)),

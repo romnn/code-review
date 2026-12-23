@@ -82,7 +82,7 @@ of approved in several, such as Rosé Pine and Nightfox.
   so at once, before its rows are laid out again. It stands for those lines
   alone and claims nothing about the code after it, so an edit below a folded approved unit
   never reads as approved. Enter, `za` and a click open it in place, in a folder's diff too,
-  Space marks its unit, and the selection and the pill show it as any hunk. Where its
+  Space marks its unit, and the selection and the status line show it as any hunk. Where its
   indentation leaves too little room for its label it starts further left, so the label fits,
   and a label longer than the pane pans with the code, cut with the clip marker, as a note
   does.

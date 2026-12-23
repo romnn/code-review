@@ -736,33 +736,10 @@ impl Palette {
         lift(color, behind, theme::LEGIBLE, |color| color)
     }
 
-    /// Text on the solid `fill`, such as the hunk pill's: the theme's background or its text,
-    /// whichever reads better there, made lighter or darker until it reads at 4.5:1, in the
-    /// colors a terminal of 256 shows them in for an indexed palette.
-    #[must_use]
-    pub fn ink_on(&self, fill: Hsla) -> Hsla {
-        let indexed = self.indexed;
-        let shown = move |color: Hsla| -> Hsla {
-            if indexed {
-                xterm_rgb(fill_index(color)).into()
-            } else {
-                color
-            }
-        };
-        let ink = if theme::contrast(shown(self.background), shown(fill))
-            >= theme::contrast(shown(self.text), shown(fill))
-        {
-            self.background
-        } else {
-            self.text
-        };
-        lift(ink, fill, theme::CODE, shown)
-    }
-
-    /// A files tree ink on the opaque `behind`: `color` where it reads at 3:1 there, and
-    /// otherwise made lighter or darker toward the theme's text a step at a time until it
-    /// does, so on a band it also reads on the selection laid over it, which text reads on;
-    /// as [`Self::legible`] makes it where that side never reaches the floor.
+    /// An ink of the files tree or the status line on the opaque `behind`: `color` where it reads
+    /// at 3:1 there, and otherwise made lighter or darker toward the theme's text a step at a time
+    /// until it does, so on a band it also reads on the selection laid over it, which text reads
+    /// on; as [`Self::legible`] makes it where that side never reaches the floor.
     ///
     /// In a terminal of 256 colors it is the xterm entry [`Self::ink_entry`] gives for that
     /// ink: the nearest entry to the ink can fall just below the floor, and the terminal would
@@ -1355,10 +1332,10 @@ mod tests {
         assert!(failures.is_empty(), "{failures:#?}");
     }
 
-    /// In every built-in theme, in 24-bit color and in xterm's 256, text on each of a hunk's
-    /// solid colors reads at 4.5:1.
+    /// In every built-in theme, in 24-bit color and in xterm's 256, the selected hunk's place
+    /// reads at 3:1 on the status line in each of a hunk's colors.
     #[test]
-    fn ink_reads_on_every_hunk_color() {
+    fn the_hunk_place_reads_in_every_hunk_color() {
         let (themes, _) = theme::all(None);
         let mut failures = Vec::new();
         for theme in &themes {
@@ -1367,12 +1344,11 @@ mod tests {
                 Palette::indexed(theme, None, None, Background::Bold),
             ] {
                 for &tone in <HunkTone as strum::VariantArray>::VARIANTS {
-                    let fill = palette.hunk_solid(tone);
-                    let ink =
-                        contrast(shown(&palette, palette.ink_on(fill)), shown(&palette, fill));
-                    if ink < CODE - 0.01 {
+                    let ink = palette.tree_ink(palette.hunk_solid(tone), palette.surface);
+                    let reads = contrast(shown(&palette, ink), shown(&palette, palette.surface));
+                    if reads < LEGIBLE - 0.01 {
                         failures.push(format!(
-                            "{} {tone:?} indexed {}: {ink:.2}",
+                            "{} {tone:?} indexed {}: {reads:.2}",
                             theme.name, palette.indexed
                         ));
                     }

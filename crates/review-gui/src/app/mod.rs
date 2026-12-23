@@ -1186,7 +1186,7 @@ mod tests {
     ) {
         use review_ui::text::Pane;
 
-        use super::render::{GRID, NOTICE_PADDING, PILL_PADDING};
+        use super::render::{NOTICE_PADDING, STATUS_PADDING};
 
         let (row, pieces) = app.shown_row(Pane::Bars, 0).expect("the status line shows");
         let Some((place, rest)) = pieces.split_first() else {
@@ -1204,7 +1204,7 @@ mod tests {
         assert_eq!(shown, message, "{width}: the message");
         // The row's end inside its padding, and where the status ends: a gap before the newer
         // revision's padding, or at the row's end.
-        let end = f32::from(row.right()) - GRID * 3.0;
+        let end = f32::from(row.right()) - STATUS_PADDING;
         let gap = app.status_room(window).gap;
         let text_end = match newer {
             Some(notice) => {
@@ -1222,7 +1222,7 @@ mod tests {
             (right - text_end).abs() < 0.5,
             "{width}: the status ends at {right}, not {text_end}"
         );
-        let place_end = f32::from(place.bounds.right()) + PILL_PADDING;
+        let place_end = f32::from(place.bounds.right());
         assert!(
             f32::from(first.bounds.left()) >= place_end + gap - 0.5,
             "{width}: the status starts inside the place, which ends at {place_end}"
