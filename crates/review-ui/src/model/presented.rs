@@ -24,7 +24,8 @@ pub struct FrameCoverage {
     pub buffer: Range<usize>,
     /// Picker result rows.
     pub picker: Range<usize>,
-    /// How far the status line showed the messages; see [`crate::paint::bars::Status::said`].
+    /// How far the status line showed the messages, as [`crate::paint::bars::Status::said`]
+    /// says, or 0 when an overlay covered them.
     pub said: u64,
 }
 
@@ -292,11 +293,7 @@ impl Model {
             review: self.frame_review(coverage),
             committed: self.frame_committed(),
             focus: self.frame_focus(),
-            // A sheet can be as high as the window, over the status line.
-            said: match self.overlay {
-                Some(Overlay::Help | Overlay::Overview) => 0,
-                _ => coverage.said,
-            },
+            said: coverage.said,
             folder: self.folder().map(str::to_owned),
             file: self.diff_file().map(str::to_owned),
             scroll_mode: self.scroll_mode,

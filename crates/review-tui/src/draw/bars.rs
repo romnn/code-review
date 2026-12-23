@@ -23,6 +23,25 @@ const LABEL_CELLS: u16 = 30;
 /// The cells between two hints.
 const HINT_GAP: u16 = 2;
 
+/// The messages on the status line, as it was drawn.
+pub struct Said {
+    /// How far it shows them, as review-ui fits it.
+    count: u64,
+    /// The status with them.
+    area: Rect,
+}
+
+impl Said {
+    /// How far the frame shows them with `overlay` drawn after them: not at all under it.
+    pub fn shown(&self, overlay: Option<Rect>) -> u64 {
+        if overlay.is_some_and(|overlay| overlay.intersects(self.area)) {
+            0
+        } else {
+            self.count
+        }
+    }
+}
+
 /// The status line, a cell in from column `code`, the code view's left edge, to a cell short of
 /// the row's end, as review-ui fits it: the selected hunk's place at the start, under the file's
 /// name in the header, then the status, in the error color and on a fading tint after a failure,
@@ -34,9 +53,9 @@ pub fn status(
     area: Rect,
     code: u16,
     now: Instant,
-) -> u64 {
+) -> Said {
     if area.height == 0 {
-        return 0;
+        return Said { count: 0, area };
     }
     let left = code.saturating_add(1).clamp(area.x, area.right());
     let room = StatusRoom {
@@ -53,7 +72,8 @@ pub fn status(
     if let Some(place) = &status.place {
         painter.piece(left, area.y, to_end(left), place, bg);
     }
-    let mut x = at(status.text_at);
+    let text = at(status.text_at);
+    let mut x = text;
     for piece in &status.text {
         x += painter.piece(x, area.y, to_end(x), piece, bg);
     }
@@ -69,7 +89,14 @@ pub fn status(
             Brush::piece(&newer.text, notice_bg),
         );
     }
-    status.said
+    Said {
+        count: status.said,
+        area: Rect {
+            x: text,
+            width: x - text,
+            ..area
+        },
+    }
 }
 
 /// The whole cells in `offset`, a place review-ui fitted in cells.

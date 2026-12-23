@@ -1013,7 +1013,8 @@ impl Model {
             // What shows stays, and the status line says why nothing new does, once and whenever
             // the reviewer asks.
             Err(Missed::Full(full)) => {
-                let asked = std::mem::take(&mut live.asked);
+                // The capture the reviewer asked for may still follow this one.
+                let asked = again.is_none() && std::mem::take(&mut live.asked);
                 if !std::mem::replace(&mut live.full, true) || asked {
                     self.fail(full);
                 }
@@ -1023,7 +1024,7 @@ impl Model {
                 self.stop(replaced, false);
             }
             Err(Missed::Failed(err)) => {
-                live.asked = false;
+                live.asked &= again.is_some();
                 self.effect(Effect::Log(format!(
                     "could not capture the working tree: {err}"
                 )));

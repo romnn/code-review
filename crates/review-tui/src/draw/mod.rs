@@ -134,8 +134,8 @@ pub struct Scene<'a> {
 pub struct DrawnFrame {
     pub text: Vec<(Pane, DrawnText)>,
     pub diff: Range<usize>,
-    /// How far the status line shows the messages, as review-ui fits it.
-    pub said: u64,
+    /// The messages on the status line.
+    pub said: bars::Said,
 }
 
 /// Draws `model` as `scene` lays it out into `buffer` at `now`, in `colors`, and returns the

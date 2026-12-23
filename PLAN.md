@@ -1746,10 +1746,10 @@ it, muted, so it never reads as code.
   what it is for, saying first what did not happen (`Not marked: still checking`), so a mark that
   was not taken always says so; when something failed, with its error; while work runs
   (`Fetching…`); and for news nothing else shows (`Copied 3 lines`). A message is said once, and
-  the first key, press or typed character after a frame showed it ends it
+  the first key or press after a frame showed it ends it
   ([ADR 13](adr/0013-a-capture-shows-with-the-next-frame-and-keys-act-on-the-last.md)). Until then
   a refused mark and a failure stay whatever is said meanwhile, one after the other (`Not marked:
-  key held down · Not saved: …`), also when the row had no room for one or Help lay over it; any
+  key held down · Not saved: …`), also when the row had no room for one or an overlay hid it; any
   other message shows only while it is the last thing said. What lasts longer is a state, which
   the row, the header or the bottom bar reads from what it is now: running work follows the
   messages (`Not marked: still checking · Checking…`), and so does what the app waits for to quit

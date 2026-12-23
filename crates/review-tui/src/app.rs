@@ -448,6 +448,7 @@ impl App {
 
     /// A key press, normalized.
     fn key_down(&mut self, key: &KeyDown) {
+        self.update(Model::answer_frame);
         let now = Instant::now();
         let focus = self.model().presented_focus();
         let typing = self.model().presented_field();
@@ -529,6 +530,7 @@ impl App {
     /// A bracketed paste: text for the field taking typing; anywhere else it is dropped with a
     /// note, never typed as keys, so a pasted space never approves anything.
     pub fn paste(&mut self, text: &str) {
+        self.update(Model::answer_frame);
         match self.model().presented_field() {
             Some(field) => {
                 self.follow_field(field);
@@ -1309,7 +1311,7 @@ impl App {
                 diff: drawn.diff,
                 buffer,
                 picker,
-                said: drawn.said,
+                said: drawn.said.shown(panes.overlay),
             });
         self.panes = Some(panes);
         let dropped = self.update(|model| {
@@ -1747,6 +1749,40 @@ mod tests {
         press(&mut app, KeyCode::Char(' '), KeyModifiers::NONE);
         settle(&mut app, &receiver, &mut terminal);
         assert_ne!(app.model().totals(), before, "a typed space approves");
+    }
+
+    /// A key a text field takes, such as one that moves its caret, ends a message as any other.
+    #[test]
+    fn a_key_in_a_field_ends_a_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let _registry = crate::graphics::alone();
+        let (mut app, receiver) = demo(dir.path());
+        let mut terminal = Terminal::new(TestBackend::new(160, 50)).unwrap();
+        settle(&mut app, &receiver, &mut terminal);
+        press(&mut app, KeyCode::Char('/'), KeyModifiers::NONE);
+        app.render(&mut terminal).unwrap();
+        app.update(|model| model.notice("Copied 1 line"));
+        app.render(&mut terminal).unwrap();
+        press(&mut app, KeyCode::Left, KeyModifiers::NONE);
+        assert_eq!(said(&app), Vec::<String>::new());
+    }
+
+    /// A message that Help covers is still to be seen once Help closes; beside Help, on a wide
+    /// terminal, it was seen.
+    #[test]
+    fn help_hides_only_the_messages_it_covers() {
+        let dir = tempfile::tempdir().unwrap();
+        let _registry = crate::graphics::alone();
+        for (width, left) in [(100, vec!["Copied 1 line".to_owned()]), (260, Vec::new())] {
+            let (mut app, receiver) = demo(dir.path());
+            let mut terminal = Terminal::new(TestBackend::new(width, 30)).unwrap();
+            settle(&mut app, &receiver, &mut terminal);
+            app.dispatch(Action::ToggleHelp);
+            app.update(|model| model.notice("Copied 1 line"));
+            app.render(&mut terminal).unwrap();
+            press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
+            assert_eq!(said(&app), left, "{width} cells wide");
+        }
     }
 
     /// Once the model asked to quit, a key after it in the same batch does nothing, as the

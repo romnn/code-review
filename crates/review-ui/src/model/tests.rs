@@ -8186,24 +8186,6 @@ fn a_refused_mark_shows_whatever_comes_before_the_next_frame() {
     assert_eq!(host.model().status(), "", "a frame showed it");
 }
 
-/// What fails under Help, which can cover the status line, shows once Help is closed.
-#[test]
-fn a_failure_under_help_shows_after_it() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut host = Host::open(demo(dir.path()));
-    host.present_current();
-    host.dispatch(Action::ToggleHelp);
-    host.update(|model| model.fail("Not saved"));
-    host.present_current();
-    host.dispatch(Action::CloseOverlay);
-    assert_eq!(host.model().overlay, None);
-    assert_eq!(host.model().status(), "Not saved");
-
-    host.present_current();
-    host.dispatch(Action::NextHunk);
-    assert_eq!(host.model().status(), "");
-}
-
 /// A second press before the next frame would mark what the first one did, and says so.
 #[test]
 fn a_second_press_on_one_frame_says_it_marked_nothing() {
@@ -8214,19 +8196,6 @@ fn a_second_press_on_one_frame_says_it_marked_nothing() {
     assert_eq!(host.model().status(), "");
     host.dispatch(Action::ToggleApprove);
     assert_eq!(host.model().status(), "Already marked");
-}
-
-/// Typing in a field answers a frame as any key does.
-#[test]
-fn typing_ends_a_message() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut host = Host::open(demo(dir.path()));
-    host.present_current();
-    host.dispatch(Action::OpenFind);
-    host.update(|model| model.notice("Copied 1 line"));
-    host.present_current();
-    host.update(|model| model.edit_field(Field::Filter, "engine"));
-    assert_eq!(host.model().status(), "");
 }
 
 /// A failure shows until a frame showed it and a key answered that frame: neither a mark

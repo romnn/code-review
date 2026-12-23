@@ -1143,7 +1143,10 @@ impl Model {
     /// Takes in input of the reviewer, a key or a press: it answers what the last frame
     /// showed, so the messages that frame showed and a copy's flash end, and it may change
     /// how the capture stands and move other text into the flash's range.
-    fn answer_frame(&mut self) {
+    ///
+    /// An action and a press on text do so themselves; a front end calls it for every key, as
+    /// a text field may take one, or nothing.
+    pub fn answer_frame(&mut self) {
         self.selecting.copied = None;
         let shown = self.presented_frame.as_ref().map_or(0, |frame| frame.said);
         self.said.answer(shown);
