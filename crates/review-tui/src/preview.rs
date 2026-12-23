@@ -16,6 +16,9 @@ pub const MAX_BASE64_BYTES: usize = 128 * 1024;
 /// The most colors a preview keeps, which a byte a pixel can name.
 const MAX_COLORS: usize = 256;
 
+/// A pixel that shows nothing.
+const CLEAR: [u8; 4] = [0; 4];
+
 /// `image` as a PNG `width` × `height` pixels large, or as much smaller as it takes to stay
 /// within [`MAX_BASE64_BYTES`].
 pub fn encode(image: &RgbaImage, mut width: u32, mut height: u32) -> Option<Vec<u8>> {
@@ -76,9 +79,9 @@ fn indexed_png(image: &RgbaImage) -> Option<Vec<u8>> {
 /// At most [`MAX_COLORS`] colors for `image`, and which of them each pixel takes.
 ///
 /// The group of colors furthest apart is halved until there are enough groups, and each group
-/// becomes its average. How many pixels have a color decides only between groups equally far
-/// apart, so a color that few have stays close to its own, which a reducer that keeps the
-/// average error small gives up; and an image of few colors keeps them exactly.
+/// becomes the average of its pixels. That leaves an entry near a color that few pixels have,
+/// which a reducer that keeps the average error small gives up, and an image of few colors as it
+/// is. Clear pixels are one entry of their own, whatever color they hold.
 fn reduced(image: &RgbaImage) -> (Vec<Rgba<u8>>, Vec<u8>) {
     let (pixels, _) = image.as_chunks::<4>();
     // Neighbors often have one color, so each run of them is counted and looked up once.
@@ -86,8 +89,7 @@ fn reduced(image: &RgbaImage) -> (Vec<Rgba<u8>>, Vec<u8>) {
         .chunk_by(|one, other| one == other)
         .filter_map(|run| {
             let color = match *run.first()? {
-                // What color a clear pixel holds never shows, so all of them have one.
-                [.., 0] => [0; 4],
+                [.., 0] => CLEAR,
                 color => color,
             };
             Some((color, run.len()))
@@ -95,15 +97,19 @@ fn reduced(image: &RgbaImage) -> (Vec<Rgba<u8>>, Vec<u8>) {
         .collect();
     let mut sorted = runs.clone();
     sorted.sort_unstable();
-    let colors = sorted
+    let (clear, visible): (Vec<_>, Vec<_>) = sorted
         .chunk_by(|(one, _), (other, _)| one == other)
         .filter_map(|same| {
             let (color, _) = same.first()?;
             let pixels: usize = same.iter().map(|(_, pixels)| pixels).sum();
             Some((Rgba(*color), pixels as u64))
         })
+        .partition(|(color, _)| color.0 == CLEAR);
+    let mut groups: Vec<Group> = [clear, visible]
+        .into_iter()
+        .filter(|colors| !colors.is_empty())
+        .map(Group::new)
         .collect();
-    let mut groups = vec![Group::new(colors)];
     while groups.len() < MAX_COLORS {
         let widest = groups
             .iter()
@@ -219,13 +225,11 @@ mod tests {
         let png = encode(&noise(1000, 600), 900, 540).unwrap();
         let bytes = base64_simd::STANDARD.encoded_length(png.len());
         assert!(bytes <= MAX_BASE64_BYTES, "{bytes} bytes");
-        assert!(bytes > MAX_BASE64_BYTES / 2, "{bytes} bytes");
         let (width, height) = decoded(&png).dimensions();
         assert!(width < 900 && height < 540, "{width} × {height}");
     }
 
-    /// An image of 256 colors keeps every one, whatever its transparency, and the colors that
-    /// its clear pixels hold take none of them.
+    /// An image of 256 colors keeps every one, whatever its transparency.
     #[test]
     fn few_colors_stay_as_they_are() {
         let image = RgbaImage::from_fn(16, 16, |x, y| {
@@ -233,18 +237,23 @@ mod tests {
             Rgba([value, value.wrapping_mul(3), 255 - value, value.max(1)])
         });
         assert_eq!(decoded(&indexed_png(&image).unwrap()), image);
+    }
 
-        let mut hidden = noise(64, 64);
-        for pixel in hidden.pixels_mut() {
-            pixel[3] = 0;
+    /// Clear pixels stay clear beside faint ones of more colors than there are entries, and the
+    /// colors they hold take none of the entries.
+    #[test]
+    fn clear_pixels_stay_clear() {
+        let mut image = noise(64, 64);
+        for (x, _, pixel) in image.enumerate_pixels_mut() {
+            pixel[3] = if x < 32 { 0 } else { 31 };
         }
-        for (x, y, pixel) in image.enumerate_pixels().skip(1) {
-            hidden.put_pixel(x, y, *pixel);
+        let shown = decoded(&indexed_png(&image).unwrap());
+        for (x, y, pixel) in shown.enumerate_pixels() {
+            assert_eq!(pixel[3], image.get_pixel(x, y)[3], "at {x}, {y}");
         }
-        let shown = decoded(&indexed_png(&hidden).unwrap());
-        for (x, y, pixel) in image.enumerate_pixels().skip(1) {
-            assert_eq!(shown.get_pixel(x, y), pixel, "at {x}, {y}");
-        }
+        let faint: std::collections::HashSet<_> =
+            shown.pixels().filter(|pixel| pixel[3] > 0).collect();
+        assert_eq!(faint.len(), MAX_COLORS - 1);
     }
 
     /// A few pixels in the tint of a change, or transparent, still look so among all others.

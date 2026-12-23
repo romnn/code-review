@@ -2516,8 +2516,8 @@ tools copy through XWayland with a window that never shows.
   end of a slow connection, always, so a version is never sent as it is: a preview of it, resized to
   the pixels of its cells, at most 512 Ki of them, goes out as a PNG of at most 256 colors and at
   most 128 KiB in base64, which gives up pixels until it is within them and which the terminal scales
-  to the version's cells. The colors are reduced by how far apart they are, so one that few pixels
-  have, such as the tint of a change, stays close to its own. The changed pixels are counted on the
+  to the version's cells. The colors are reduced by how far apart they are, which favors those that few
+  pixels have, such as the tint of a change. The changed pixels are counted on the
   versions themselves, never on a preview. Previews are made on a thread of their own, one preparation at a
   time, so moving past a file sends nothing of it; a frame draws a
   version's image only when it was prepared for the raster on screen, the cells it has now and
