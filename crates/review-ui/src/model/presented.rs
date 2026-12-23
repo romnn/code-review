@@ -62,8 +62,8 @@ pub struct PresentedFrame {
     pub(super) review: Result<ReviewTarget, Refusal>,
     pub(super) committed: Result<Mark, String>,
     pub(super) focus: KeyFocus,
-    /// The message on the status line.
-    pub(super) status: String,
+    /// How many messages the status line had said when the frame was drawn.
+    pub(super) said: u64,
     pub(super) folder: Option<String>,
     pub(super) file: Option<String>,
     pub(super) scroll_mode: bool,
@@ -290,7 +290,7 @@ impl Model {
             review: self.frame_review(coverage),
             committed: self.frame_committed(),
             focus: self.frame_focus(),
-            status: self.status.clone(),
+            said: self.said.count(),
             folder: self.folder().map(str::to_owned),
             file: self.diff_file().map(str::to_owned),
             scroll_mode: self.scroll_mode,
@@ -523,7 +523,7 @@ impl Model {
                 }
                 self.open_review_buffer(&path, hunk.as_ref(), entry_line);
             }
-            Err(why) if !why.is_empty() => self.set_status(why),
+            Err(why) if !why.is_empty() => self.notice(why),
             Err(_) => {}
         }
     }

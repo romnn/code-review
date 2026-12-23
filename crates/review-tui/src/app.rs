@@ -1630,6 +1630,14 @@ mod tests {
         }
     }
 
+    /// The messages on the status line, without what work does.
+    fn said(app: &App) -> Vec<String> {
+        app.model()
+            .said()
+            .map(|said| said.text().to_owned())
+            .collect()
+    }
+
     fn press(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
         app.input(Event::Key(KeyEvent::new(code, modifiers)));
     }
@@ -1733,7 +1741,7 @@ mod tests {
         app.paste(" ");
         settle(&mut app, &receiver, &mut terminal);
         assert_eq!(app.model().totals(), before);
-        assert!(app.model().status.starts_with("Paste ignored"));
+        assert_eq!(said(&app), ["Paste ignored"]);
 
         press(&mut app, KeyCode::Char(' '), KeyModifiers::NONE);
         settle(&mut app, &receiver, &mut terminal);
@@ -2560,11 +2568,11 @@ mod tests {
         let (x, y) = find_cell(&terminal, 0, "self.balances.iter()");
         let word = x + 5;
         select_cells(&mut app, &receiver, &mut terminal, (word, y), (word + 7, y));
-        let status = app.model().status.clone();
+        let status = said(&app);
         for miss in [word - 1, word + 8] {
             assert_eq!(right_copy(&mut app, miss, y), None, "beside it, at {miss}");
         }
-        assert_eq!(app.model().status, status, "a miss says nothing");
+        assert_eq!(said(&app), status, "a miss says nothing");
         app.dispatch(Action::Copy);
         let by_y = app.take_outgoing();
         for hit in [word, word + 7] {
@@ -2874,9 +2882,10 @@ mod tests {
         assert!(!line.contains("R switches"), "{line}");
 
         // A message other than a refusal makes way for the newer revision instead, a wide
-        // character cut whole.
+        // character cut whole; the key before it answers the frame that showed the refusal.
         // A fresh screen, as a terminal shows a wide character over both its cells, which a
         // test backend's diff leaves as they were.
+        app.dispatch(Action::FocusDiff);
         app.update(|model| model.notice("漢字".repeat(30)));
         let mut terminal = Terminal::new(TestBackend::new(76, 20)).unwrap();
         settle(&mut app, &receiver, &mut terminal);
@@ -3835,7 +3844,7 @@ mod tests {
         );
         let (x, y) = find_cell(&terminal, 0, "Ctrl+P");
         assert_eq!(double_click(&mut app, x + 1, y).as_deref(), Some("Ctrl+P"));
-        assert_eq!(app.model().status, "Copied 1 line");
+        assert_eq!(said(&app), ["Copied 1 line"]);
         press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
 
         // The list takes the keys, so `y` copies rather than types.
@@ -3903,7 +3912,7 @@ mod tests {
         app.dispatch(Action::OpenSettings);
         settle(&mut app, &receiver, &mut terminal);
         let (x, y) = find_cell(&terminal, 0, "compact");
-        let status = app.model().status.clone();
+        let status = said(&app);
 
         mouse_at(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
         mouse_at(&mut app, MouseEventKind::ScrollDown, x, y);
@@ -3914,7 +3923,7 @@ mod tests {
             "the list scrolled"
         );
         mouse_at(&mut app, MouseEventKind::Up(MouseButton::Left), x, y);
-        assert_eq!(app.model().status, status, "nothing applied");
+        assert_eq!(said(&app), status, "nothing applied");
 
         let (x, y) = find_cell(&terminal, 0, "compact");
         mouse_at(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);

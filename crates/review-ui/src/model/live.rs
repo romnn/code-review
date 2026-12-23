@@ -57,7 +57,7 @@ use super::pool::Lane;
 use super::present::{Anchor, RowKey, diff_anchor};
 use super::selected::BufferRestore;
 use super::sync::Tick;
-use super::{Effect, Mode, Model, Phase, Quitting, plural};
+use super::{Effect, Mode, Model, Phase, plural};
 use crate::rows::FullText;
 use crate::state::{self, Snapshot};
 use crate::watch::Waited;
@@ -876,14 +876,6 @@ impl Model {
         self.capture(false);
     }
 
-    /// Notes that the status line says something newer than the answer to a capture the
-    /// reviewer asked for, which then says nothing over it.
-    pub(super) fn answered(&mut self) {
-        if let Some(live) = &mut self.live {
-            live.asked = false;
-        }
-    }
-
     /// `r` on a review that follows the working tree: captures it again now, and looks up the
     /// branch's pull request; nothing is recorded.
     pub(super) fn recapture(&mut self) {
@@ -1182,15 +1174,7 @@ impl Model {
                 self.refresh_tree();
                 self.rebuild();
             }
-            match news {
-                // Nothing replaces a failure that stopped the quitting.
-                _ if self.quitting == Quitting::Stopped => {}
-                Some(news) => self.set_status(news),
-                None if asked => {
-                    self.set_view_status("Up to date");
-                }
-                None => {}
-            }
+            self.announce_capture(news, asked.then_some("Up to date"));
             return;
         }
         let Ok(view) = history.view_under(tip, old.policy) else {
@@ -1226,25 +1210,18 @@ impl Model {
         self.next_epoch();
         self.read_trust();
         self.request_syntax();
-        self.announce_capture(news, asked);
+        self.announce_capture(news, asked.then_some("Updated"));
     }
 
-    /// Says on the status line what the capture that shows now brought: its `news`, or that it
-    /// came when the reviewer `asked` for it, since the edits may be out of view.
+    /// Says on the status line what the capture that shows now brought: its `news`, or else the
+    /// `answer` to the reviewer who asked for it, since the edits may be out of view.
     ///
-    /// Any other capture that only brings edits says nothing, so the status line keeps the
-    /// outcome of the reviewer's last action; what it said about the snapshot before clears, as
-    /// it may no longer hold.
-    /// Nothing replaces a failure that stopped the quitting, which the reviewer must see.
-    fn announce_capture(&mut self, news: Option<String>, asked: bool) {
-        if self.quitting == Quitting::Stopped {
-            return;
-        }
-        match news {
-            Some(news) => self.set_status(news),
-            None if asked => self.set_view_status("Updated"),
-            None if self.about_view => self.set_status(""),
-            None => {}
+    /// A capture that only brings edits says nothing, as the window shows them.
+    fn announce_capture(&mut self, news: Option<String>, answer: Option<&str>) {
+        match (news, answer) {
+            (Some(news), _) => self.notice(news),
+            (None, Some(answer)) => self.stands(answer),
+            (None, None) => {}
         }
     }
 

@@ -83,7 +83,7 @@ impl Model {
         self.quitting = match (self.quitting, kind) {
             (Quitting::Closing | Quitting::Done, _) => return,
             (Quitting::No, kind) => Quitting::Waiting(kind),
-            // The reviewer already waits; asking again only says again what for.
+            // The reviewer already waits; asking again changes nothing.
             (waiting @ Quitting::Waiting(_), QuitKind::Interactive) => waiting,
             // Nobody sees a failure, or the reviewer saw one and asked again, so none may stop
             // the quitting any more.
@@ -91,13 +91,10 @@ impl Model {
                 Quitting::Waiting(QuitKind::Unattended)
             }
         };
-        // What the status line says comes from the new state.
-        self.quit_said.clear();
     }
 
     /// Stops the engine when the app waits to quit and nothing is left to save, and queues
-    /// [`Effect::Quit`] once it stopped; else says what the app waits for, once each time that
-    /// changes.
+    /// [`Effect::Quit`] once it stopped.
     pub(super) fn finish_quitting(&mut self) {
         if !self.quitting.waits() {
             return;
@@ -109,16 +106,9 @@ impl Model {
                 // Layout, which eases a scroll on, takes no turn any more.
                 self.diff_scroll.stop();
                 self.buffer_scroll.stop();
-                self.set_status("Closing…");
             } else {
                 self.closed();
             }
-            return;
-        }
-        let status = self.quitting_status();
-        if status != self.quit_said {
-            self.quit_said.clone_from(&status);
-            self.set_status(status);
         }
     }
 
@@ -130,16 +120,17 @@ impl Model {
         }
     }
 
-    /// What the status line says while the app waits to quit: what it saves first.
-    pub(super) fn quitting_status(&self) -> String {
+    /// What the status line says the app waits for to quit, while it does: what it saves
+    /// first, and then that it closes.
+    pub(crate) fn quitting_for(&self) -> Option<String> {
         let saves = self.saves_waiting();
-        if saves > 0 {
-            format!("Saving {}…", plural(saves, "change"))
-        } else if self.saving_config() {
-            "Saving settings…".to_owned()
-        } else {
-            "Saving…".to_owned()
-        }
+        Some(match self.quitting {
+            Quitting::No | Quitting::Stopped => return None,
+            Quitting::Closing | Quitting::Done => "Closing…".to_owned(),
+            Quitting::Waiting(_) if saves > 0 => format!("Saving {}…", plural(saves, "change")),
+            Quitting::Waiting(_) if self.saving_config() => "Saving settings…".to_owned(),
+            Quitting::Waiting(_) => "Saving…".to_owned(),
+        })
     }
 
     /// Takes in a failure the reviewer must see, such as a mark that could not be saved: stops

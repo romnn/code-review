@@ -470,7 +470,7 @@ impl Model {
             .and_then(|frame| frame.copy.clone());
         match text {
             Some(text) if text.is_empty() => {
-                self.set_status("Deleted text is not copied");
+                self.notice("Deleted text is not copied");
             }
             Some(text) => {
                 self.copy_text(text);
@@ -485,7 +485,7 @@ impl Model {
                     });
                 }
             }
-            None => self.set_status("Nothing selected"),
+            None => self.notice("Nothing selected"),
         }
     }
 
@@ -499,7 +499,7 @@ impl Model {
         match self.selected_text().filter(|_| visible) {
             // So the clipboard keeps what it held.
             Some(text) if text.is_empty() => {
-                self.set_status("Deleted text is not copied");
+                self.notice("Deleted text is not copied");
             }
             Some(text) => {
                 self.copy_text(text);
@@ -508,7 +508,7 @@ impl Model {
                     at: Instant::now(),
                 });
             }
-            None => self.set_status("Nothing selected"),
+            None => self.notice("Nothing selected"),
         }
     }
 
@@ -535,7 +535,7 @@ impl Model {
         // Linux's primary selection too, pasted with the middle button.
         self.effect(Effect::CopyPrimary(text.clone()));
         self.effect(Effect::Copy(text));
-        self.set_status(format!("Copied {}", plural(lines, "line")));
+        self.notice(format!("Copied {}", plural(lines, "line")));
     }
 
     /// Whether the selection is what a copy just copied, which flashes in a stronger tint.
@@ -581,7 +581,7 @@ impl Model {
             pointer,
         } = press;
         // As a key does; a double click's copy flashes anew.
-        self.selecting.copied = None;
+        self.answer_frame();
         let clicks = match std::mem::take(&mut self.selecting.gesture) {
             Gesture::Clicked {
                 target: clicked,

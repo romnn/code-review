@@ -474,7 +474,7 @@ impl Model {
             return false;
         };
         if self.tree_filtered() {
-            self.set_status(FOLDS_WHILE_FILTERED);
+            self.notice(FOLDS_WHILE_FILTERED);
             return true;
         }
         let folded = close.unwrap_or(!self.folded(node));
@@ -630,7 +630,7 @@ impl Model {
     /// holds it.
     pub(super) fn tree_fold_all(&mut self, close: bool) {
         if self.tree_filtered() {
-            self.set_status(FOLDS_WHILE_FILTERED);
+            self.notice(FOLDS_WHILE_FILTERED);
             return;
         }
         self.reproject(|model| {

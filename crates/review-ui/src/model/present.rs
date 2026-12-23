@@ -538,7 +538,6 @@ impl Model {
         self.transition(|this| {
             this.code_size = size.clamp(ZOOM_RANGE.start, ZOOM_RANGE.end);
         });
-        self.set_status("");
     }
 }
 

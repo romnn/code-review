@@ -250,7 +250,7 @@ impl Model {
     pub(super) fn open_picker(&mut self, kind: Kind) {
         let (Some(snapshot), Some(record)) = (self.snapshot.as_ref(), self.revision_record())
         else {
-            self.set_status(if self.checking.is_some() {
+            self.notice(if self.checking.is_some() {
                 super::pending::WAITS
             } else {
                 "Still opening"
@@ -557,7 +557,7 @@ impl Model {
             .and_then(|listing| listing.oids.get(&entry.path).cloned());
         if current != Some(picker.revision) {
             self.close_picker();
-            self.set_status("New revision: search again");
+            self.notice("New revision: search again");
             return;
         }
         // Everything an entry needs is checked before the picker closes.
@@ -577,7 +577,6 @@ impl Model {
     /// else opens it as a buffer at that line.
     fn open_changed(&mut self, path: &str, line: Option<usize>, column: usize) {
         self.show_file(path);
-        self.set_status("");
         self.enter_mode(Mode::Diff);
         let Some(line) = line else {
             self.reveal_hunk();
@@ -648,7 +647,7 @@ impl Model {
                 // never a buffer of another file.
                 self.enter_mode(Mode::Diff);
                 self.reveal_hunk();
-                self.set_status(format!("Line {} cannot show", line + 1));
+                self.notice(format!("Line {} cannot show", line + 1));
             }
         }
     }
@@ -712,7 +711,6 @@ impl Model {
         self.buffer_scroll.stop();
         self.enter_mode(Mode::Buffer);
         self.set_buffer_cursor(line, column);
-        self.set_status("");
     }
 }
 

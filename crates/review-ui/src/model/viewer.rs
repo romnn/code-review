@@ -450,7 +450,7 @@ impl Model {
             .clone()
             .zip(self.diff_file().map(str::to_owned));
         let Some(((pair, path), page)) = shown.zip(page) else {
-            self.set_status("Only for a changed PDF");
+            self.notice("Only for a changed PDF");
             return;
         };
         self.enter_mode(Mode::Diff);
@@ -698,7 +698,7 @@ impl Model {
         if changed || self.changed_pixels_shown() {
             self.flip_changed_pixels();
         } else {
-            self.set_status("No changed pixels here");
+            self.notice("No changed pixels here");
         }
     }
 

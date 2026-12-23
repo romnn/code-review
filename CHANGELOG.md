@@ -5,11 +5,12 @@
 - **The status line is quiet.** It no longer narrates what the window already shows, such as that
   a hunk was approved, that a file is done and which one is next, or that the last hunk is
   selected, and what it still says takes a few words: `Not marked: still checking`,
-  `Copied 3 lines`, `Fetching…`. A message clears with the next key, and only failures stay. That
-  a pull request's base is missing from the checkout, or that only the last recorded revision can
-  show, now stands in the header for as long as it holds. The number of reviewed hunks shows there as `20/302 hunks` only
-  while the files pane is hidden, and the automatically approved ones no longer do, as the files
-  pane's meter shows them.
+  `Copied 3 lines`, `Fetching…`. A message ends with the first key after it showed, and until then
+  nothing hides a mark that was not taken or a failure, whatever else happens meanwhile. The
+  number of reviewed hunks shows there as `20/302 hunks` only while the files pane is hidden, and
+  the automatically approved ones no longer do, as the files pane's meter shows them. That a pull
+  request's base is missing from the checkout, or that only the last recorded revision can show,
+  now stands in the header for as long as it holds.
 - **Changed images show quickly over ssh.** `cr` sends each version to the terminal as a small PNG
   of at most 128 KiB instead of its raw pixels, which took up to 2.7 MiB. A screenshot takes 30 to
   80 KiB; a photograph shows a little softer where it would take more.

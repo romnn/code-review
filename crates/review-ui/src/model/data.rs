@@ -533,7 +533,7 @@ impl Model {
             .filter(|_| self.shows_data())
             .map(str::to_owned)
         else {
-            self.set_status("Only for a data view");
+            self.notice("Only for a data view");
             return;
         };
         let hidden = if self.data.orders_hidden.remove(&path) {
@@ -549,7 +549,9 @@ impl Model {
         } else {
             self.data.select_first_entry(&self.rows);
         }
-        self.set_status(if hidden { "Key reorders hidden" } else { "" });
+        if hidden {
+            self.stands("Key reorders hidden");
+        }
     }
 
     /// `d`: shows the selected JSON, TOML or YAML file's changes by path in place of its text,
@@ -558,7 +560,7 @@ impl Model {
         let path = match self.data_target() {
             Ok(path) => path,
             Err(why) => {
-                self.set_status(why);
+                self.notice(why);
                 return;
             }
         };
@@ -814,7 +816,7 @@ impl Model {
             Some((unit, (side, line)))
         });
         let Some((unit, at)) = target else {
-            self.set_status("No hunk shows its text");
+            self.notice("No hunk shows its text");
             return;
         };
         self.show_text_at(&path, unit, Some(at));
@@ -847,7 +849,7 @@ impl Model {
                 })
         });
         let Some((unit, at)) = target else {
-            self.set_status("No hunk shows its text");
+            self.notice("No hunk shows its text");
             return;
         };
         self.show_text_at(path, unit, Some(at));
@@ -874,7 +876,6 @@ impl Model {
         self.pending_nav.set_destination(Some(destination));
         self.request_layout();
         self.revealed();
-        self.set_status("");
     }
 
     /// Why the review keys mark nothing on a lockfile's packages, which leave every package's

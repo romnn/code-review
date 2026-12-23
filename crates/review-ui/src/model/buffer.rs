@@ -185,11 +185,11 @@ impl Model {
             .and_then(|&unit| view.file(unit).ok())
             .and_then(|file| file.new.clone())
         else {
-            self.set_status("The file is deleted");
+            self.notice("The file is deleted");
             return;
         };
         let Some(lines) = self.blobs.texts.get(&head.oid).cloned() else {
-            self.set_status("Binary, or not read yet");
+            self.notice("Binary, or not read yet");
             return;
         };
         // A data view's selected entry opens at its first line in the new version.
@@ -498,23 +498,22 @@ impl Model {
     /// past it.
     pub(super) fn definition_at(&mut self, cursor: TextPos) {
         if !self.settings.language_servers {
-            self.set_status("Language servers are off in config.toml");
+            self.notice("Language servers are off in config.toml");
             return;
         }
         if self.checking.is_some() {
-            self.set_status(super::pending::WAITS);
+            self.notice(super::pending::WAITS);
             return;
         }
         if let Some(why) = self.not_on_disk() {
-            self.set_status(why);
+            self.notice(why);
             return;
         }
         if self.trust.deciding() {
-            self.set_status("Still checking trust");
+            self.notice("Still checking trust");
             return;
         }
         if self.looking_up.is_some() {
-            self.set_status("");
             return;
         }
         let Some(buffer) = &self.buffer else {
@@ -528,7 +527,7 @@ impl Model {
             .iter()
             .all(|word| !(word.start <= col && col < word.end))
         {
-            self.set_status("No name under the cursor");
+            self.notice("No name under the cursor");
             return;
         }
         let Some(head) = self
@@ -580,7 +579,6 @@ impl Model {
             // Another key came first, which went on to something else.
             Ok(()) if self.trust_resumes.is_none() => {}
             Ok(()) if self.trust == Trust::Denied => {
-                self.set_status("");
                 self.set_overlay(Some(super::Overlay::Trust));
             }
             Ok(()) => {
@@ -654,7 +652,6 @@ impl Model {
             self.set_buffer(Some(next));
         }
         self.reveal_buffer_cursor();
-        self.set_status("");
     }
 
     /// `Ctrl+O`: back to the buffer a definition jump left.

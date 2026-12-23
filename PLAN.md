@@ -1734,23 +1734,32 @@ it, muted, so it never reads as code.
   narrow window drops whole hints from the highest rank down, so the bar never shifts as the
   selection changes. The status line above it shows the selected hunk's place (`hunk 4/9`,
   in its review state's color) at the code view's bottom-left corner, under the code it
-  counts, and the last thing that happened at its right end, then the newer revision's notice.
+  counts, and what happened at its right end, then the newer revision's notice.
   review-ui fits the row once to the room the front end passes, as it fits the header's second
-  row, and where it runs short, what follows the message makes way first, then the message, then
-  the notice, whole, then a failure such as a refusal; the place never does.
+  row, and where it runs short, what follows the messages makes way first, then a message that
+  is neither a refusal nor a failure, then the notice, whole, then a refusal or a failure, the
+  last said first; the place never does.
   **The status line is quiet:** it says only what matters and shows nowhere else, in a few words
   and never a sentence. An action whose result is on screen says nothing: a mark, a step to
   another hunk or file, a finished file, a switched view or setting; neither does a key at the
   end of what it steps through, which the place beside it counts. It speaks when a key did not do
   what it is for, saying first what did not happen (`Not marked: still checking`), so a mark that
   was not taken always says so; when something failed, with its error; while work runs
-  (`Fetching…`); and for news nothing else shows (`Copied 3 lines`). A message answers one key, so
-  the next key after a frame showed it clears it, and only a failure stays until something answers
-  it; what lasts longer is a state, which the header or the bottom bar shows from what it is now.
-  Running work follows the message and never covers it (`Not marked: still checking ·
-  Checking…`), or else, while the files pane, whose meters count them, is hidden, the reviewed
-  hunks do (`20/302 hunks`), once the review state is verified. What the app waits for to quit
-  shows alone.
+  (`Fetching…`); and for news nothing else shows (`Copied 3 lines`). A message is said once and
+  carries how long it lasts, and nothing else ends it: no code clears the row or writes over
+  what the reviewer has yet to see (review-ui's `said` module). A message answers one key, so
+  the first key or press after a frame showed it ends it, as a key acts on what the last frame
+  showed. Until then a refused mark and a failure stay whatever is said meanwhile, one after the
+  other (`Not marked: key held down · Not saved: …`), so keys that come in one batch and work
+  that lands between two frames never hide one; any other message shows only while it is the
+  last thing said. What says how the capture on screen stands (`All reviewed`, `Up to date`)
+  also ends with the next key, shown or not, and with the next capture, since either may change
+  it. What lasts longer is a state, which the row, the header or the bottom bar reads from what
+  it is now and which is never stored as a message: running work follows the messages and never
+  covers one (`Not marked: still checking · Checking…`), and so does what the app waits for to
+  quit (`Not marked: quitting · Saving 2 changes…`), or else, while the files pane, whose meters
+  count them, is hidden, the reviewed hunks do (`20/302 hunks`), once the review state is
+  verified.
 - **Views.** `[diff] view` says how much of a file its diff shows, and `f`, `v` or the settings list
   switches it. `file`, the default, is the whole file with its changes in place, as an editor
   shows it: no hunk headers, no gaps of unchanged lines, and approved hunks and reviewed files

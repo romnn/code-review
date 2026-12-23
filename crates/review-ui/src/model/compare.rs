@@ -350,7 +350,7 @@ impl Model {
             None if !self.images.shown => "This terminal shows no images",
             None => "Only for a changed image",
         };
-        self.set_status(refusal);
+        self.notice(refusal);
     }
 }
 

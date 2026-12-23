@@ -367,7 +367,7 @@ impl Model {
             }
             Action::NextOpenHunk | Action::PreviousOpenHunk if let Some(frame) = diff => {
                 if frame.data_entry.is_some() {
-                    self.set_status("No hunks here: Enter shows the text");
+                    self.notice("No hunks here: Enter shows the text");
                 } else if !self.shows_data() {
                     self.step_open_hunk(action == Action::NextOpenHunk);
                 }

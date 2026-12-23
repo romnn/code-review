@@ -152,13 +152,17 @@ read no unit may show as reviewed.
   that changed since shows as still to review. The busy checks around a capture stay, and the
   overview says what git is doing; a checkout replaced by another clone, or a review's log
   replaced, still stops marks.
-- **The status line keeps the outcome of the reviewer's last action through captures,** until
-  their next key after a frame showed it, and what it said about how the snapshot stood, such as that more is left to review above, clears
-  once another capture shows, since it may no longer hold; the header's progress, derived from
-  what shows, tells how the new one stands. A capture says nothing of what the window shows
-  itself: edits, another branch, base or pull request, a base out of reach, or nothing to review.
-  A refresh the reviewer asked for always answers, `Updated` or `Up to date`, while its request
-  still shows, since what changed may be out of view.
+- **A key answers the messages the last frame showed, as it acts on what that frame showed.**
+  The status line keeps the outcome of the reviewer's last action through captures, until
+  their first key or press after a frame showed it. Until then a refused mark and a failure
+  stay whatever else is said, so neither the keys of one batch nor a capture or a save that
+  lands before the next frame hides one; nothing clears the row or writes over them.
+  What the row said about how the capture stood, such as that more is left to review above,
+  ends with the next key and once another capture shows, since it may no longer hold; the
+  header's progress, derived from what shows, tells how the new one stands. A capture says
+  nothing of what the window shows itself: edits, another branch, base or pull request, a base
+  out of reach, or nothing to review. A refresh the reviewer asked for always answers,
+  `Updated` or `Up to date`, since what changed may be out of view.
 
 ## Consequences
 
@@ -216,6 +220,8 @@ read no unit may show as reviewed.
 ## References
 
 - `crates/review-ui/src/model/live.rs` (`offer`, `publish`, `publishes`, `live_refusal`)
+- `crates/review-ui/src/model/said.rs` (`Said`, `Kind`), `crates/review-ui/src/model/mod.rs`
+  (`Model::answer_frame`)
 - `crates/review-ui/src/model/mod.rs` (`Model::offer_opened`, `Model::show_opened`,
   `Model::sidebar_shown`)
 - `crates/review-ui/src/model/pending.rs` (`Pending`, `Progress`, `replay`, `confirm`,

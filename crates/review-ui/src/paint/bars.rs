@@ -25,7 +25,9 @@ use crate::color::Hsla;
 use crate::keymap::{self, Area, Section};
 use crate::model::loading::{Activity, Progress};
 use crate::model::sync::ago;
-use crate::model::{Field, Mode, Model, Phase, Quitting, Replaced, Step, SyncStep, Trust, plural};
+use crate::model::{
+    Field, Message, Mode, Model, Phase, Quitting, Replaced, Step, SyncStep, Trust, plural,
+};
 use crate::scroll::{self, ease_out};
 use crate::state;
 
@@ -597,15 +599,16 @@ fn version() -> String {
 /// Where the row runs short, its parts make way by one list of ranks, the last first:
 ///
 /// 1. what work does or where the review stands, cut at its end;
-/// 2. any message but a failure, cut at its end;
+/// 2. any message but a refusal or a failure, cut at its end;
 /// 3. the newer revision, dropped whole, so its number and key never show cut;
-/// 4. a failure, such as a refusal, cut at its end;
+/// 4. a refusal or a failure, which the reviewer must see, the last said first, cut at its end;
 /// 5. the selected hunk's place, never cut: what follows it is dropped instead.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Status {
     /// The selected hunk's place, at the row's start, if it shows.
     pub place: Option<Piece>,
-    /// The status and what follows it, in the error color after a failure.
+    /// The messages, a failure in the error color, and what follows them, with a separator
+    /// between each two.
     pub text: Vec<Piece>,
     /// Where [`Self::text`] starts, from the row's start, so it ends at the newer revision or
     /// at the row's end.
@@ -653,13 +656,13 @@ impl StatusRoom {
 enum Rank {
     /// The selected hunk's place.
     Place,
-    /// A failure, such as a refusal.
-    Failure,
+    /// A refusal or a failure, which the reviewer must see.
+    Owed,
     /// The newer revision.
     Notice,
     /// Any other message.
     Message,
-    /// What work does, or where the review stands, after the message.
+    /// What work does, or where the review stands, after the messages.
     After,
 }
 
@@ -669,10 +672,12 @@ type Part = super::fit::Part<Rank>;
 /// The status line at `now` fitted to `room`, each of its pieces measured by `width` as the
 /// front end draws it; see [`Status`].
 ///
-/// The status is the message, followed by what the work the reviewer started does once it lasts
-/// (see the `loading` module), or without work and a failure by where the review stands (see
-/// [`standing`]); while the app waits to quit, the message shows alone. The message always
-/// shows, as the reviewer must see the answer to a key pressed while work runs.
+/// The status is what was said of what happened ([`Model::said`]), followed by a state, which
+/// is read from the model as it is now: what the app waits for to quit, or else what the work
+/// the reviewer started does once it lasts (see the `loading` module), or without work and a
+/// failure where the review stands (see [`standing`]).
+/// A state never takes a message's place, as the reviewer must see the answer to a key pressed
+/// while work runs.
 #[must_use]
 pub fn status(
     model: &Model,
@@ -682,28 +687,33 @@ pub fn status(
     width: impl Fn(&Piece) -> f32,
 ) -> Status {
     let width: &dyn Fn(&Piece) -> f32 = &width;
-    let progress = model.shown_progress();
-    let failing = model
-        .failed_at
+    let failed_at = last_failure(model);
+    let failing = failed_at
         .map(|at| 1.0 - ease_out(now.duration_since(at).as_secs_f32() / FLASH.as_secs_f32()));
     let part = |text: String, color, rank| Part::new(Piece::new(text, color), rank, width);
     let mut parts: Vec<Part> = place_piece(model, palette)
         .map(|place| Part::new(place, Rank::Place, width))
         .into_iter()
         .collect();
-    let failed = model.failed_at.is_some();
-    parts.push(if failed {
-        part(model.status.clone(), palette.error, Rank::Failure)
-    } else {
-        part(model.status.clone(), palette.dim, Rank::Message)
-    });
-    let after = match progress {
-        Some(progress) => Some(progress_label(model, progress)),
-        None if failed || model.quitting != Quitting::No => None,
-        None => standing(model),
+    parts.extend(model.said().map(|said| {
+        let color = match said.failed_at() {
+            Some(_) => palette.error,
+            None => palette.dim,
+        };
+        let rank = if said.owed() {
+            Rank::Owed
+        } else {
+            Rank::Message
+        };
+        part(said.text().to_owned(), color, rank)
+    }));
+    let after = match (model.quitting_for(), model.shown_progress()) {
+        (Some(waits), _) => Some(waits),
+        (None, Some(progress)) => Some(progress_label(model, progress)),
+        (None, None) if failed_at.is_some() || model.quitting != Quitting::No => None,
+        (None, None) => standing(model),
     };
     parts.extend(after.map(|after| part(after, palette.dim, Rank::After)));
-    parts.retain(|part| !part.piece.text.is_empty());
     if let Some(newer) = model.snapshot.as_ref().and_then(state::Snapshot::newer) {
         parts.push(part(
             format!("revision {newer} available · R switches"),
@@ -718,7 +728,7 @@ pub fn status(
         width,
         |rank| match rank {
             Rank::Place | Rank::Notice => Cut::Drop,
-            Rank::Failure | Rank::Message | Rank::After => Cut::End,
+            Rank::Owed | Rank::Message | Rank::After => Cut::End,
         },
         |parts| status_widths(parts, room, apart).total - room.budget,
     );
@@ -743,13 +753,12 @@ pub fn status(
                     at: notice_at,
                 });
             }
-            Rank::After => {
+            Rank::Owed | Rank::Message | Rank::After => {
                 if !pieces.is_empty() {
                     pieces.push(separator.clone());
                 }
                 pieces.push(piece);
             }
-            Rank::Failure | Rank::Message => pieces.push(piece),
         }
     }
     Status {
@@ -779,14 +788,14 @@ pub fn status_text(model: &Model, palette: &Palette, now: Instant) -> String {
 struct Widths {
     /// The whole row's, with the gaps between its sides.
     total: f32,
-    /// The status's, with the separator before what follows the message.
+    /// The status's, with the separators between its parts.
     text: f32,
     /// The newer revision's, with its padding, or zero.
     notice: f32,
 }
 
 /// The widths `parts` take in `room`: the place, the status and the newer revision, with a gap
-/// between each two that show, and a separator `apart` wide before what follows the message.
+/// between each two that show, and a separator `apart` wide between the parts of the status.
 fn status_widths(parts: &[Part], room: StatusRoom, apart: f32) -> Widths {
     let mut place = 0.0;
     let mut text = 0.0;
@@ -795,8 +804,7 @@ fn status_widths(parts: &[Part], room: StatusRoom, apart: f32) -> Widths {
         match part.rank {
             Rank::Place => place = part.width,
             Rank::Notice => notice = part.width + room.notice,
-            Rank::Failure | Rank::Message => text += part.width,
-            Rank::After => {
+            Rank::Owed | Rank::Message | Rank::After => {
                 let gap = if text > 0.0 { apart } else { 0.0 };
                 text += gap + part.width;
             }
@@ -851,9 +859,12 @@ fn progress_label(model: &Model, progress: Progress) -> String {
 /// drawing frames.
 #[must_use]
 pub fn flashing(model: &Model, now: Instant) -> bool {
-    model
-        .failed_at
-        .is_some_and(|at| now.duration_since(at) < FLASH)
+    last_failure(model).is_some_and(|at| now.duration_since(at) < FLASH)
+}
+
+/// When the last failure the status line shows was reported.
+fn last_failure(model: &Model) -> Option<Instant> {
+    model.said().filter_map(Message::failed_at).max()
 }
 
 /// The `/` bar of the current mode while it takes typing: the tree's filter, or the diff's or

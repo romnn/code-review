@@ -714,7 +714,7 @@ impl Model {
                     || "Waiting for the checkout…".to_owned(),
                     |busy| format!("Waiting for git: {busy}…"),
                 );
-                self.set_status(message);
+                self.notice(message);
                 self.after(
                     RETRY_DELAY,
                     Subject::Always(Because::Clock),

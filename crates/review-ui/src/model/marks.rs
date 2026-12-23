@@ -187,22 +187,22 @@ impl Model {
 
     pub(super) fn review(&mut self, toward: MarkVerdict) {
         if self.quitting.waits() {
-            self.set_status(format!("Not marked: quitting · {}", self.quitting_status()));
+            self.refuse("Not marked: quitting");
             return;
         }
         let frame = self.presented_frame.clone();
         let aim = frame.as_ref().and_then(|frame| frame.aim());
         if let Some(why) = self.held_refusal(aim) {
-            self.set_status(why);
+            self.refuse(why);
             return;
         }
         if let Some(why) = self.refusal() {
             self.revealed();
-            self.set_status(why);
+            self.refuse(why);
             return;
         }
         let Some(frame) = frame else {
-            self.set_status("Nothing here to review");
+            self.refuse("Nothing here to review");
             return;
         };
         let target = match &frame.review {
@@ -220,7 +220,7 @@ impl Model {
                 if refusal.text {
                     self.refused_to_text(&frame);
                 }
-                self.set_status(&refusal.message);
+                self.refuse(&refusal.message);
                 return;
             }
         };
@@ -271,7 +271,7 @@ impl Model {
             }
         }
         if target.text_only > 0 {
-            self.set_status(format!(
+            self.notice(format!(
                 "{} left in the text view",
                 plural(target.text_only, "hunk")
             ));
@@ -299,7 +299,7 @@ impl Model {
                 line: None,
             }));
         self.rebuild();
-        self.set_status(SHOWN_FIRST);
+        self.refuse(SHOWN_FIRST);
     }
 
     /// Queues the approval of `change` as the shown revision has it, or in a review buffer,
@@ -321,7 +321,7 @@ impl Model {
             if still_selected {
                 self.leave_buffer();
             }
-            self.set_status(SHOWN_FIRST);
+            self.refuse(SHOWN_FIRST);
             return;
         }
         if snapshot.newer().is_some() {
@@ -330,7 +330,7 @@ impl Model {
         }
         // True once the approval saved too, as the answer may still stand then.
         if self.approving_change(&change) {
-            self.set_status("Already approved");
+            self.refuse("Already approved");
             return;
         }
         if self.quitting == Quitting::Stopped {
@@ -341,7 +341,6 @@ impl Model {
             revision: snapshot.revision,
             history: snapshot.history,
         }));
-        self.set_status("");
         self.next_save();
         if mode == Mode::Diff && still_selected {
             let after = self.hunks_after();
@@ -357,28 +356,28 @@ impl Model {
     /// that landed since changes nothing; the two keys are its confirmation.
     pub(super) fn approve_committed(&mut self) {
         if self.quitting.waits() {
-            self.set_status(format!("Not marked: quitting · {}", self.quitting_status()));
+            self.refuse("Not marked: quitting");
             return;
         }
         // The batch acts on every file at once, so it takes a fresh press each time: no repeat
         // of its key acts, whatever it shows. It reads the held flag alone, since resolving
         // what the selection marks can scan a large folder.
         if self.input.is_some_and(|input| input.held) {
-            self.set_status("Not marked: key held down");
+            self.refuse("Not marked: key held down");
             return;
         }
         if let Some(why) = self.refusal() {
-            self.set_status(why);
+            self.refuse(why);
             return;
         }
         let Some(frame) = self.presented_frame.clone() else {
-            self.set_status("Nothing here to review");
+            self.refuse("Nothing here to review");
             return;
         };
         let mark = match &frame.committed {
             Ok(mark) => mark.clone(),
             Err(why) => {
-                self.set_status(why);
+                self.refuse(why);
                 return;
             }
         };
@@ -525,7 +524,7 @@ impl Model {
         // The approved hunk may have folded under the view; it stays in sight.
         self.reveal_hunk();
         if self.folded_open_file().is_some() {
-            self.set_view_status(FOLDED_LEFT);
+            self.stands(FOLDED_LEFT);
         }
     }
 
@@ -539,7 +538,7 @@ impl Model {
         verdict: MarkVerdict,
     ) -> bool {
         if units.is_empty() {
-            self.set_status("Nothing here to review");
+            self.refuse("Nothing here to review");
             return false;
         }
         if snapshot.newer().is_some() {
@@ -573,13 +572,12 @@ impl Model {
         let revision = job.revision;
         self.saves.push_back(Save::Mark(job));
         if !shows {
-            self.set_status(format!("Marked in revision {revision}"));
+            self.notice(format!("Marked in revision {revision}"));
             self.next_save();
             return true;
         }
         self.refresh_tree();
         self.rebuild();
-        self.set_status("");
         self.next_save();
         true
     }
@@ -694,10 +692,10 @@ impl Model {
         }
         match committed {
             Some(0) => {
-                self.set_status("Nothing committed left to approve");
+                self.refuse("Nothing committed left to approve");
             }
             Some(count) => {
-                self.set_status(format!("{} approved", plural(count, "unit")));
+                self.notice(format!("{} approved", plural(count, "unit")));
             }
             None => {}
         }
@@ -764,7 +762,7 @@ impl Model {
         let retrying = self.retry_moves();
         if let Some(checking) = &self.checking {
             if !retrying {
-                self.set_status(checking.refusal());
+                self.refuse(checking.refusal());
             }
             return;
         }
@@ -794,7 +792,7 @@ impl Model {
             return;
         }
         if self.saving || !self.saves.is_empty() {
-            self.set_status("Still saving marks");
+            self.notice("Still saving marks");
             return;
         }
         self.sync.failed_at = None;
@@ -847,15 +845,14 @@ impl Model {
                         "could not store when the review synced: {err}"
                     )));
                 }
-                if recorded.created {
-                    self.set_status("");
-                } else if self
-                    .snapshot
-                    .as_ref()
-                    .and_then(state::Snapshot::newer)
-                    .is_none()
+                if !recorded.created
+                    && self
+                        .snapshot
+                        .as_ref()
+                        .and_then(state::Snapshot::newer)
+                        .is_none()
                 {
-                    self.set_status("Up to date");
+                    self.notice("Up to date");
                 }
             }
             (Err(err), _) | (_, Err(err)) => {
@@ -872,7 +869,7 @@ impl Model {
     /// revision, and a mode whose subject is gone falls back to one that has it.
     fn switch_revision(&mut self, revision: review_core::RevisionNumber) {
         if self.saving || !self.saves.is_empty() {
-            self.set_status("Still saving marks");
+            self.notice("Still saving marks");
             return;
         }
         let Some(snapshot) = &mut self.snapshot else {
@@ -920,7 +917,6 @@ impl Model {
         // Lookups of the revision before end, and trust is read for the one that shows.
         self.next_epoch();
         self.read_trust();
-        self.set_status("");
     }
 }
 

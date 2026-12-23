@@ -9,7 +9,7 @@
 
 use review_core::{ShownRun, UnitId};
 
-use super::{Action, Model, Quitting};
+use super::{Action, Model};
 
 /// A key the front end delivered.
 #[derive(Debug, Clone, Copy)]
@@ -55,7 +55,7 @@ impl Model {
 
     /// Does what the key `input` does; a key of another action ends a review key's press, a key
     /// other than a grant of trust the wait of a definition for that grant, before or while its
-    /// trust question shows, and every key a copy's flash.
+    /// trust question shows, and every key what the last frame showed of the input before.
     pub(super) fn act(&mut self, input: KeyInput) {
         if self
             .press
@@ -68,19 +68,7 @@ impl Model {
         if input.action != Action::TrustCheckout {
             self.trust_resumes = None;
         }
-        // A copy's flash ends with the next input, which may move other text into its range.
-        self.selecting.copied = None;
-        // So does a message, which answers the input before, once a frame showed it: keys can
-        // come faster than frames. A failure stays until something answers it.
-        if self.failed_at.is_none()
-            && self.quitting == Quitting::No
-            && self
-                .presented_frame
-                .as_ref()
-                .is_some_and(|frame| frame.status == self.status)
-        {
-            self.status.clear();
-        }
+        self.answer_frame();
         self.input = Some(input);
         self.perform(input.action);
     }

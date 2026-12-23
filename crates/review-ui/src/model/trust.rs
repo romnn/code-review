@@ -173,12 +173,12 @@ impl Model {
             return;
         }
         if let Some(why) = self.without_checkout() {
-            self.set_status(why);
+            self.notice(why);
             return;
         }
         match self.trust {
             Trust::Checking { .. } => {
-                self.set_status("Still checking trust");
+                self.notice("Still checking trust");
             }
             Trust::Granted => self.decide(false),
             Trust::Denied => self.set_overlay(Some(Overlay::Trust)),
@@ -201,10 +201,7 @@ impl Model {
     /// it, and only then is its record queued with them (see [`Self::revoked`]).
     fn decide(&mut self, trusted: bool) {
         if self.quitting.waits() {
-            self.set_status(format!(
-                "Trust not changed: quitting · {}",
-                self.quitting_status()
-            ));
+            self.notice("Trust not changed: quitting");
             return;
         }
         self.next_epoch();
@@ -243,10 +240,10 @@ impl Model {
     pub(super) fn decided(&mut self, decided: Decided) {
         let Decided { decision, trust } = decided;
         match (&trust, decision.trusted) {
-            (Ok(Trust::Granted), true) => self.set_status("Checkout trusted"),
+            (Ok(Trust::Granted), true) => self.notice("Checkout trusted"),
             (Ok(_), true) => self.fail("Trust recorded, but does not apply"),
             (Ok(_), false) => {
-                self.set_status("Trust revoked");
+                self.notice("Trust revoked");
             }
             (Err(err), true) => self.fail(format!("Trust not saved: {err}")),
             (Err(err), false) => {

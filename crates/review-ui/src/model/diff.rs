@@ -201,7 +201,7 @@ impl Model {
     /// Steps to the next text hunk, continuing across files when configured.
     pub(super) fn step_hunk(&mut self, forward: bool) {
         if self.layout_pending_initial() {
-            self.set_view_status("Still loading");
+            self.stands("Still loading");
             return;
         }
         let next = self.hunks_toward(forward).next();
@@ -229,7 +229,6 @@ impl Model {
         } else {
             self.select_hunk_at_once(target_hunk);
         }
-        self.set_status("");
     }
 
     /// `]` and `[`: the next or previous hunk that needs the reviewer; past the file's last or
@@ -237,7 +236,7 @@ impl Model {
     /// at its first or last such hunk, around the end of the tree.
     pub(super) fn step_open_hunk(&mut self, forward: bool) {
         if self.layout_pending_initial() {
-            self.set_view_status("Still loading");
+            self.stands("Still loading");
             return;
         }
         let here = self
@@ -267,7 +266,6 @@ impl Model {
             };
             self.select_hunk_at_once(hunk.unwrap_or(0));
         }
-        self.set_status("");
     }
 
     /// Answers `]`, or `[`, which found no hunk that needs the reviewer: whether one is left the
@@ -275,7 +273,7 @@ impl Model {
     fn say_nothing_toward(&mut self, forward: bool) {
         let others = (0..self.rows.hunks.len())
             .any(|hunk| Some(hunk) != self.hunk() && self.hunk_open(hunk));
-        self.set_view_status(if others && forward {
+        let how = if others && forward {
             "More to review above"
         } else if others {
             "More to review below"
@@ -286,8 +284,9 @@ impl Model {
         {
             "All reviewed"
         } else {
-            ""
-        });
+            return;
+        };
+        self.stands(how);
     }
 
     /// `s`, or `a` as lazygit switches between hunks and lines: scroll mode on or off, where `j`
@@ -295,7 +294,6 @@ impl Model {
     pub(super) fn toggle_scroll_mode(&mut self) {
         self.scroll_mode = !self.scroll_mode;
         self.scrolled_from = self.scroll_mode.then(|| self.cursor.on.clone());
-        self.set_status("");
     }
 
     /// Esc in scroll mode: returns to the place where scrolling began.
@@ -306,7 +304,6 @@ impl Model {
             self.go_to(from.clone());
         }
         self.reveal_cursor();
-        self.set_status("");
     }
 
     /// Ctrl+D and Ctrl+U: scroll half a page in the diff or the buffer.
@@ -374,7 +371,7 @@ impl Model {
     /// on each Enter on that hunk again, the next.
     pub(super) fn diff_activate(&mut self, frame: &super::PresentedFrame) {
         if frame.layout_pending {
-            self.set_view_status("Still loading");
+            self.stands("Still loading");
             return;
         }
         if let Some(entry) = frame.data_entry {
@@ -397,7 +394,7 @@ impl Model {
                 if let Some(link) = links.get(next) {
                     self.follow(link);
                     if links.len() > 1 {
-                        self.set_status(format!("Move {}/{}", next + 1, links.len()));
+                        self.stands(format!("Move {}/{}", next + 1, links.len()));
                     }
                 }
             }
@@ -426,7 +423,6 @@ impl Model {
         } else {
             self.land_on_link(link);
         }
-        self.set_status("");
     }
 
     /// Selects the hunk holding the end of a move that `link` names, with the move's note there
@@ -646,7 +642,7 @@ impl Model {
     pub(super) fn yank_unit_id(&mut self, unit: Option<UnitId>) {
         if let Some(unit) = unit {
             self.effect(Effect::Copy(unit.to_string()));
-            self.set_status(format!("Copied {unit}"));
+            self.notice(format!("Copied {unit}"));
         } else {
             self.say_no_hunk();
         }

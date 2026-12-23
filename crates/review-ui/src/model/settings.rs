@@ -816,7 +816,7 @@ impl Model {
         };
         self.apply_look(look, &remembered);
         // Two styles can look alike on the lines that show.
-        self.set_status(said);
+        self.notice(said);
     }
 
     /// `S`: the next diff style, plain, bold, soft and then the user's, remembered.
@@ -840,8 +840,8 @@ impl Model {
             value: layout.name().into(),
         }];
         self.apply_look(look, &remembered);
-        if layout == DiffLayout::SideBySide && !self.side_by_side() && self.failed_at.is_none() {
-            self.set_status("Too narrow for side by side");
+        if layout == DiffLayout::SideBySide && !self.side_by_side() {
+            self.stands("Too narrow for side by side");
         }
     }
 
@@ -1081,7 +1081,6 @@ impl Model {
     /// Writes `remembered` to the configuration in the background; the status line says only
     /// that the write fails, as the window shows what was applied.
     fn remember(&mut self, remembered: &[Remembered]) {
-        self.set_status("");
         self.save_config(remembered.to_vec(), "Setting not saved".to_owned());
     }
 
