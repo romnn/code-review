@@ -1140,12 +1140,12 @@ impl Model {
             .say(failure.into(), said::Kind::Failure(Instant::now()));
     }
 
-    /// Takes in input of the reviewer, a key or a press: it answers what the last frame
-    /// showed, so the messages that frame showed and a copy's flash end, and it may change
-    /// how the capture stands and move other text into the flash's range.
+    /// Takes in input of the reviewer: it answers what the last frame showed, so the messages
+    /// that frame showed and a copy's flash end, and it may change how the capture stands and
+    /// move other text into the flash's range.
     ///
-    /// An action and a press on text do so themselves; a front end calls it for every key, as
-    /// a text field may take one, or nothing.
+    /// An action, a press on text and text entered in a field do so themselves; a front end
+    /// calls it for every key, as one may do none of them, such as move a field's caret.
     pub fn answer_frame(&mut self) {
         self.selecting.copied = None;
         let shown = self.presented_frame.as_ref().map_or(0, |frame| frame.said);

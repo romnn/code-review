@@ -140,6 +140,7 @@ impl Model {
         if held.is_none_or(|held| held == text) {
             return;
         }
+        self.answer_frame();
         match field {
             // The tree narrows to the query, keeping the cursor on its node when it still
             // shows and otherwise moving it to the nearest file that matches.

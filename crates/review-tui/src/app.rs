@@ -530,7 +530,6 @@ impl App {
     /// A bracketed paste: text for the field taking typing; anywhere else it is dropped with a
     /// note, never typed as keys, so a pasted space never approves anything.
     pub fn paste(&mut self, text: &str) {
-        self.update(Model::answer_frame);
         match self.model().presented_field() {
             Some(field) => {
                 self.follow_field(field);
@@ -1311,7 +1310,7 @@ impl App {
                 diff: drawn.diff,
                 buffer,
                 picker,
-                said: drawn.said.shown(panes.overlay),
+                said: drawn.said,
             });
         self.panes = Some(panes);
         let dropped = self.update(|model| {

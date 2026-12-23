@@ -27,17 +27,20 @@ const HINT_GAP: u16 = 2;
 pub struct Said {
     /// How far it shows them, as review-ui fits it.
     count: u64,
-    /// The status with them.
+    /// The cells of the status with them.
     area: Rect,
+    /// What those cells read.
+    text: String,
 }
 
 impl Said {
-    /// How far the frame shows them with `overlay` drawn after them: not at all under it.
-    pub fn shown(&self, overlay: Option<Rect>) -> u64 {
-        if overlay.is_some_and(|overlay| overlay.intersects(self.area)) {
-            0
-        } else {
+    /// How far the frame shows them once everything is drawn: not at all when something was
+    /// drawn over their cells.
+    pub fn shown(&self, painter: &Painter<'_>) -> u64 {
+        if painter.text_at(self.area.x, self.area.y, self.area.width) == self.text {
             self.count
+        } else {
+            0
         }
     }
 }
@@ -55,7 +58,11 @@ pub fn status(
     now: Instant,
 ) -> Said {
     if area.height == 0 {
-        return Said { count: 0, area };
+        return Said {
+            count: 0,
+            area,
+            text: String::new(),
+        };
     }
     let left = code.saturating_add(1).clamp(area.x, area.right());
     let room = StatusRoom {
@@ -72,8 +79,8 @@ pub fn status(
     if let Some(place) = &status.place {
         painter.piece(left, area.y, to_end(left), place, bg);
     }
-    let text = at(status.text_at);
-    let mut x = text;
+    let start = at(status.text_at);
+    let mut x = start;
     for piece in &status.text {
         x += painter.piece(x, area.y, to_end(x), piece, bg);
     }
@@ -89,13 +96,15 @@ pub fn status(
             Brush::piece(&newer.text, notice_bg),
         );
     }
+    let width = x - start;
     Said {
         count: status.said,
         area: Rect {
-            x: text,
-            width: x - text,
+            x: start,
+            width,
             ..area
         },
+        text: painter.text_at(start, area.y, width),
     }
 }
 

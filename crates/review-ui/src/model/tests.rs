@@ -8198,6 +8198,19 @@ fn a_second_press_on_one_frame_says_it_marked_nothing() {
     assert_eq!(host.model().status(), "Already marked");
 }
 
+/// Text that reaches a field without a key, as an input method commits it, ends a message too.
+#[test]
+fn text_entered_in_a_field_ends_a_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    host.present_current();
+    host.dispatch(Action::OpenFind);
+    host.update(|model| model.notice("Copied 1 line"));
+    host.present_current();
+    host.update(|model| model.edit_field(Field::Filter, "検索"));
+    assert_eq!(host.model().status(), "");
+}
+
 /// A failure shows until a frame showed it and a key answered that frame: neither a mark
 /// taken in the same batch nor news takes its place, and then it ends as any message does.
 #[test]
