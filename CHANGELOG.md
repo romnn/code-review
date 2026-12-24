@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.4.1
+
 - **The status line is quiet.** It no longer narrates what the window already shows, such as that
   a hunk was approved, that a file is done and which one is next, or that the last hunk is
   selected, and what it still says takes a few words: `Not marked: still checking`,
@@ -46,9 +48,9 @@
   at its first and last rows, a one-row hunk's at both ends, so hunks of one color that touch,
   such as the edits and re-indented lines of one rewritten statement, still read apart, and the
   selected hunk's bar spans exactly what Space marks. A row approved automatically shows `A`
-  beside its bar, until you reopen it, and the footer counts them as `3 auto-approved (A)`.
-  The bar's room is a cell wider for the `A`. Space no longer marks a hunk whose header or
-  leading context is all that shows; it shows the hunk's code first.
+  beside its bar, until you reopen it. The bar's room is a cell wider for the `A`. Space no
+  longer marks a hunk whose header or leading context is all that shows; it shows the hunk's
+  code first.
 - **A blank line added before new lines reads as part of them.** Lines added where only the new
   version has them, after a new blank line, show as one insertion with that blank line, so the line
   before keeps its own line break and Python and Go no longer show a whitespace change there.
