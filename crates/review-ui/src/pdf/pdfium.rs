@@ -176,20 +176,15 @@ mod tests {
         assert!(ink > 1_000, "{ink} dark pixels in the Japanese line");
     }
 
-    /// The page never finishes rendering, so only the cancellation ends the call before its
-    /// time limit does.
+    /// The token a document opens with is the job's, so cancelling the job ends its next call;
+    /// pdfium-wasm tests that a running one stops too.
     #[test]
-    fn cancelling_a_running_render_interrupts_pdfium() {
-        let pdf = include_bytes!("fixtures/hang.pdf");
+    fn cancelling_a_job_ends_its_render() {
+        let pdf = super::super::testing::pdf(&["One"]);
         let cancel = Cancellation::default();
-        let mut document = open(pdf, limits(cancel.token().unwrap())).unwrap();
-        let result = std::thread::scope(|scope| {
-            scope.spawn(|| {
-                std::thread::sleep(Duration::from_millis(500));
-                cancel.cancel();
-            });
-            render_page(&mut document, 0)
-        });
+        let mut document = open(&pdf, limits(cancel.token().unwrap())).unwrap();
+        cancel.cancel();
+        let result = render_page(&mut document, 0);
         assert!(matches!(result, Err(Fallback::Cancelled)));
         assert!(still_wanted(result, &cancel).is_none());
     }
