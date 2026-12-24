@@ -393,7 +393,7 @@ impl Session {
                     let keystroke = Keystroke::parse(source).map_err(|err| err.to_string())?;
                     let event = keys::key_event(&keystroke)
                         .ok_or_else(|| format!("a terminal cannot send {source}"))?;
-                    self.app.input(Event::Key(event), Instant::now());
+                    self.app.key(&event);
                 }
             }
             Command::Action(name) => {

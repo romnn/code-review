@@ -2423,7 +2423,10 @@ mod tests {
                 row,
                 modifiers: KeyModifiers::NONE,
             };
-            app.mouse(event, at);
+            app.handle(Message::Input {
+                event: Event::Mouse(event),
+                at,
+            });
         }
     }
 
@@ -3851,16 +3854,21 @@ mod tests {
         assert!(!app.quitting());
     }
 
+    /// What was copied since the app's last output was taken.
+    fn copied(app: &mut App) -> Option<String> {
+        app.take_outgoing().into_iter().find_map(|out| match out {
+            Outgoing::Copy(text) => Some(text),
+            _ => None,
+        })
+    }
+
     /// Double clicks the cell at `x`, `y` and returns what that copied.
     fn double_click(app: &mut App, x: u16, y: u16) -> Option<String> {
         let _ = app.take_outgoing();
         let at = Instant::now();
         click_at(app, x, y, at);
         click_at(app, x, y, at);
-        app.take_outgoing().into_iter().find_map(|out| match out {
-            Outgoing::Copy(text) => Some(text),
-            _ => None,
-        })
+        copied(app)
     }
 
     /// The first screen row of `terminal` from `top` on that shows `text`, and the cell where
@@ -3887,8 +3895,8 @@ mod tests {
         settle(&mut app, &receiver, &mut terminal);
         let tree = app.panes.unwrap().sidebar.unwrap().tree;
         let (x, y) = find_cell(&terminal, tree.y, "ci.yaml");
-        let copied = drag_and_copy(&mut app, &mut terminal, (x, y), (x + 1, y));
-        assert_eq!(copied.as_deref(), Some("ci"));
+        let dragged = drag_and_copy(&mut app, &mut terminal, (x, y), (x + 1, y));
+        assert_eq!(dragged.as_deref(), Some("ci"));
 
         app.dispatch(Action::ToggleHelp);
         settle(&mut app, &receiver, &mut terminal);
@@ -3902,7 +3910,14 @@ mod tests {
             "the files' selection under the sheet copies nothing"
         );
         let (x, y) = find_cell(&terminal, 0, "Ctrl+P");
-        assert_eq!(double_click(&mut app, x + 1, y).as_deref(), Some("Ctrl+P"));
+        // Clicks count together by when they came, however soon they are handled.
+        let at = Instant::now();
+        let second = Duration::from_secs(1);
+        click_at(&mut app, x + 1, y, at);
+        click_at(&mut app, x + 1, y, at + second);
+        assert_eq!(copied(&mut app), None);
+        click_at(&mut app, x + 1, y, at + second);
+        assert_eq!(copied(&mut app).as_deref(), Some("Ctrl+P"));
         assert_eq!(said(&app), ["Copied 1 line"]);
         press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
 
@@ -3919,11 +3934,7 @@ mod tests {
         mouse_at(&mut app, MouseEventKind::Up(MouseButton::Left), x + 12, y);
         app.render(&mut terminal).unwrap();
         press(&mut app, KeyCode::Char('y'), KeyModifiers::NONE);
-        let copied = app.take_outgoing().into_iter().find_map(|out| match out {
-            Outgoing::Copy(text) => Some(text),
-            _ => None,
-        });
-        assert_eq!(copied.as_deref(), Some("src/engine.rs"));
+        assert_eq!(copied(&mut app).as_deref(), Some("src/engine.rs"));
         assert_eq!(app.model().overlay, Some(Overlay::Picker));
         // A press on the cell the drag began on is a first click, never the second of a double
         // click, so it starts another drag rather than opening the entry, which a double click
@@ -3945,11 +3956,7 @@ mod tests {
         // Applying it redraws the list, as a frame does between two presses.
         settle(&mut app, &receiver, &mut terminal);
         click_at(&mut app, x, y, at);
-        let copied = app.take_outgoing().into_iter().find_map(|out| match out {
-            Outgoing::Copy(text) => Some(text),
-            _ => None,
-        });
-        assert_eq!(copied.as_deref(), Some("compact"));
+        assert_eq!(copied(&mut app).as_deref(), Some("compact"));
         settle(&mut app, &receiver, &mut terminal);
         assert!(
             app.model().selection().is_some(),

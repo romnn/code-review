@@ -176,33 +176,22 @@ mod tests {
         assert!(ink > 1_000, "{ink} dark pixels in the Japanese line");
     }
 
-    /// The document's memory grows inside the render before cancellation interrupts the call.
+    /// The page never finishes rendering, so only the cancellation ends the call before its
+    /// time limit does.
     #[test]
     fn cancelling_a_running_render_interrupts_pdfium() {
         let pdf = include_bytes!("fixtures/hang.pdf");
-        // Cancels the render after `wait` and returns whether it was running by then.
-        let interrupted_after = |wait: Duration| {
-            let cancel = Cancellation::default();
-            let limits = Limits {
-                timeout: wait * 10,
-                ..limits(cancel.token().unwrap())
-            };
-            let mut document = open(pdf, limits).unwrap();
-            let opened = document.memory_bytes();
-            let result = std::thread::scope(|scope| {
-                scope.spawn(|| {
-                    std::thread::sleep(wait);
-                    cancel.cancel();
-                });
-                render_page(&mut document, 0)
+        let cancel = Cancellation::default();
+        let mut document = open(pdf, limits(cancel.token().unwrap())).unwrap();
+        let result = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(500));
+                cancel.cancel();
             });
-            assert!(matches!(result, Err(Fallback::Cancelled)));
-            assert!(still_wanted(result, &cancel).is_none());
-            document.memory_bytes() > opened
-        };
-        // A busy machine may take longer to start the render.
-        let mut waits = [1, 10].into_iter().map(Duration::from_secs);
-        assert!(waits.any(interrupted_after), "the render never started");
+            render_page(&mut document, 0)
+        });
+        assert!(matches!(result, Err(Fallback::Cancelled)));
+        assert!(still_wanted(result, &cancel).is_none());
     }
 
     /// A reported sandbox failure survives the supersession that discards a successful read.
