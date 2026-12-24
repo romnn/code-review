@@ -8558,7 +8558,7 @@ fn the_watch_brings_a_change_to_the_window() {
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::spawn(move || sender.send(wait.run()).ok());
         let waited = receiver
-            .recv_timeout(Duration::from_secs(10))
+            .recv_timeout(pool::PATIENCE)
             .expect("the watch sees the change");
         host.complete(waited);
         assert_eq!(host.waits.len(), 1, "the next wait starts");
@@ -8600,7 +8600,7 @@ fn a_watch_short_of_the_tree_confirms_its_captures() {
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::spawn(move || sender.send(wait.run()).ok());
         let waited = receiver
-            .recv_timeout(Duration::from_secs(10))
+            .recv_timeout(pool::PATIENCE)
             .expect("the watch sees the directory");
         host.complete(waited);
     }
@@ -8903,7 +8903,7 @@ fn a_wait_for_the_working_tree_never_keeps_the_engine() {
     drop(host);
     assert!(parts.upgrade().is_none(), "the engine outlived the window");
     let waited = receiver
-        .recv_timeout(Duration::from_secs(10))
+        .recv_timeout(pool::PATIENCE)
         .expect("the wait ends");
     assert!(matches!(
         &*waited.outcome,
@@ -9013,7 +9013,7 @@ fn a_change_that_lands_while_quitting_arms_nothing() {
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::spawn(move || sender.send(wait.run()).ok());
     let stirred = receiver
-        .recv_timeout(Duration::from_secs(10))
+        .recv_timeout(pool::PATIENCE)
         .expect("the watch sees the change");
     assert!(matches!(
         &*stirred.outcome,
@@ -12471,13 +12471,13 @@ fn cued_server(host: &mut Host, root: &Path, target: &Path, line: usize, markers
     drop(host.model().parts().servers.insert("rust-analyzer", server));
 }
 
-/// Waits until `path` exists, ten seconds at most.
+/// Waits until `path` exists, [`pool::PATIENCE`] at most.
 #[cfg(target_os = "linux")]
 fn wait_for(path: &Path) {
     let waited = Instant::now();
     while !path.exists() {
         assert!(
-            waited.elapsed() < Duration::from_secs(10),
+            waited.elapsed() < pool::PATIENCE,
             "{} never appears",
             path.display()
         );

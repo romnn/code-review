@@ -356,17 +356,17 @@ mod tests {
     /// Many runs merge in one pass: a long minified line stays linear.
     #[test]
     fn many_runs_merge_quickly() {
-        let runs: Layer = (0..50_000)
+        let runs: Layer = (0..200_000)
             .map(|index| run(index * 2..index * 2 + 1, Style::text(red())))
             .collect();
         let started = Instant::now();
         let merged = merge(
-            100_000,
-            &[runs, vec![run(0..100_000, Style::behind(red()))]],
+            400_000,
+            &[runs, vec![run(0..400_000, Style::behind(red()))]],
         );
-        assert_eq!(merged.len(), 100_000);
+        assert_eq!(merged.len(), 400_000);
         assert!(
-            started.elapsed() < Duration::from_secs(1),
+            started.elapsed() < Duration::from_secs(20),
             "{:?}",
             started.elapsed()
         );

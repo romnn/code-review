@@ -393,7 +393,7 @@ impl Session {
                     let keystroke = Keystroke::parse(source).map_err(|err| err.to_string())?;
                     let event = keys::key_event(&keystroke)
                         .ok_or_else(|| format!("a terminal cannot send {source}"))?;
-                    self.app.input(Event::Key(event));
+                    self.app.key(&event);
                 }
             }
             Command::Action(name) => {
@@ -401,7 +401,7 @@ impl Session {
                     Action::from_name(name).ok_or_else(|| format!("unknown action {name:?}"))?;
                 self.app.dispatch(action);
             }
-            Command::Paste(text) => self.app.input(Event::Paste(text.clone())),
+            Command::Paste(text) => self.app.input(Event::Paste(text.clone()), Instant::now()),
             Command::Click {
                 column,
                 row,
@@ -409,17 +409,20 @@ impl Session {
                 shift,
             } => {
                 let held = held(*shift);
+                // One time for all, so a series never falls apart on a busy machine.
+                let at = Instant::now();
                 for _ in 0..*count {
                     let down = MouseEventKind::Down(MouseButton::Left);
-                    self.app.input(mouse(down, *column, *row, held));
+                    self.app.input(mouse(down, *column, *row, held), at);
                     let up = MouseEventKind::Up(MouseButton::Left);
-                    self.app.input(mouse(up, *column, *row, held));
+                    self.app.input(mouse(up, *column, *row, held), at);
                 }
             }
             Command::Drag([from_column, from_row, to_column, to_row]) => {
                 let none = KeyModifiers::NONE;
                 let down = MouseEventKind::Down(MouseButton::Left);
-                self.app.input(mouse(down, *from_column, *from_row, none));
+                self.app
+                    .input(mouse(down, *from_column, *from_row, none), Instant::now());
                 self.render();
                 // A cell at a time, as a terminal reports a drag.
                 let steps = from_column
@@ -436,10 +439,12 @@ impl Session {
                     let drag = MouseEventKind::Drag(MouseButton::Left);
                     let (column, row) =
                         (along(*from_column, *to_column), along(*from_row, *to_row));
-                    self.app.input(mouse(drag, column, row, none));
+                    self.app
+                        .input(mouse(drag, column, row, none), Instant::now());
                 }
                 let up = MouseEventKind::Up(MouseButton::Left);
-                self.app.input(mouse(up, *to_column, *to_row, none));
+                self.app
+                    .input(mouse(up, *to_column, *to_row, none), Instant::now());
             }
             Command::Wheel { turns, at, shift } => {
                 // Over the middle of the diff unless a cell is named.
@@ -452,7 +457,8 @@ impl Session {
                     MouseEventKind::ScrollUp
                 };
                 for _ in 0..turns.unsigned_abs() {
-                    self.app.input(mouse(kind, column, row, held(*shift)));
+                    self.app
+                        .input(mouse(kind, column, row, held(*shift)), Instant::now());
                 }
             }
             Command::Scroll(rows) => {

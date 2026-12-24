@@ -452,7 +452,8 @@ fn show(
         loop {
             match crossterm::event::read() {
                 Ok(event) => {
-                    if input.send(Message::Input(event)).is_err() {
+                    let at = Instant::now();
+                    if input.send(Message::Input { event, at }).is_err() {
                         break;
                     }
                 }
@@ -591,7 +592,7 @@ fn handle_terminal_batch(
             }
             other => {
                 match &other {
-                    Message::Input(_) | Message::InputEnded(_) | Message::Qa(_) => {
+                    Message::Input { .. } | Message::InputEnded(_) | Message::Qa(_) => {
                         immediate = true;
                     }
                     Message::Done(_) | Message::Graphics(_) | Message::Prepared(_) => {
@@ -600,7 +601,11 @@ fn handle_terminal_batch(
                     #[cfg(unix)]
                     Message::Signal(_) => immediate = true,
                 }
-                if let Message::Input(Event::FocusGained | Event::Resize(..)) = other {
+                if let Message::Input {
+                    event: Event::FocusGained | Event::Resize(..),
+                    ..
+                } = other
+                {
                     // Nothing reads the asks outside tmux.
                     ask_tmux.send(()).ok();
                 }

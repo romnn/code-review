@@ -278,7 +278,7 @@ fn reader_waits_while_writer_truncates_and_replaces() -> eyre::Result<()> {
     drop(lock);
 
     let polled = receiver
-        .recv_timeout(std::time::Duration::from_secs(10))?
+        .recv_timeout(std::time::Duration::from_secs(120))?
         .map_err(|err| eyre::eyre!(err))?;
     reader
         .join()

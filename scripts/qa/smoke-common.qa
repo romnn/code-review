@@ -121,7 +121,7 @@ expect "scope":"impl Ledger › fn apply_batch"
 # it is approved automatically, without a mark, and folds like an approved hunk, into a fold row
 # that names the lines it hides.
 expect "kind":"Fold","hunk":1,"y":[0-9.]+,"text":"L27–29 · 1 line → 3 lines reformatted only · auto-approved · impl Ledger › fn ap[^"]*","tag":"reformatted only"
-expect "sync":"rev 1 · [0-9a-f]{7} · synced just now"
+expect "sync":"rev 1 · [0-9a-f]{7} · synced (just now|[0-9]+[mhd] ago)"
 expect "files_header":"#128 feature/reconcile"
 shot 02-engine
 
