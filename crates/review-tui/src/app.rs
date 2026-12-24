@@ -152,8 +152,8 @@ impl FrameCadence {
 
 /// Something for the main loop to handle.
 pub enum Message {
-    /// A terminal event.
-    Input(Event),
+    /// A terminal event, read at `at`.
+    Input { event: Event, at: Instant },
     /// A background job's completion.
     Done(Completion),
     /// A QA mode command line.
@@ -409,7 +409,7 @@ impl App {
     /// Handles one message of the main loop.
     pub fn handle(&mut self, message: Message) {
         match message {
-            Message::Input(event) => self.input(event),
+            Message::Input { event, at } => self.input(event, at),
             Message::Done(completion) => self.complete(completion),
             // QA lines are the QA loop's, and signals the terminal's main loop's.
             #[cfg(unix)]
@@ -427,13 +427,16 @@ impl App {
         }
     }
 
-    /// Handles a terminal event.
+    /// Handles a terminal event that came at `at`.
+    ///
+    /// A click counts towards a double click by when it came, so a slow frame between two
+    /// presses never makes them two single clicks.
     #[tracing::instrument(skip_all)]
-    pub fn input(&mut self, event: Event) {
+    pub fn input(&mut self, event: Event, at: Instant) {
         match event {
             Event::Key(event) => self.key(&event),
             Event::Paste(text) => self.paste(&text),
-            Event::Mouse(event) => self.mouse(event),
+            Event::Mouse(event) => self.mouse(event, at),
             // The next frame lays out at the new size.
             Event::Resize(..) | Event::FocusGained | Event::FocusLost => {}
         }
@@ -563,8 +566,9 @@ impl App {
         }
     }
 
-    /// A mouse event, as review-gui's pointer acts: under an overlay only the overlay reacts.
-    pub fn mouse(&mut self, event: MouseEvent) {
+    /// A mouse event that came at `at`, as review-gui's pointer acts: under an overlay only the
+    /// overlay reacts.
+    pub fn mouse(&mut self, event: MouseEvent, at: Instant) {
         let Some(panes) = self.panes else {
             return;
         };
@@ -573,8 +577,8 @@ impl App {
             self.pressed = None;
         }
         match self.model().overlay {
-            Some(overlay) => self.overlay_mouse(overlay, &panes, event, position),
-            None => self.main_mouse(&panes, event, position),
+            Some(overlay) => self.overlay_mouse(overlay, &panes, event, position, at),
+            None => self.main_mouse(&panes, event, position, at),
         }
     }
 
@@ -587,6 +591,7 @@ impl App {
         panes: &Panes,
         event: MouseEvent,
         position: Position,
+        at: Instant,
     ) {
         match event.kind {
             MouseEventKind::Down(MouseButton::Left) => {
@@ -599,13 +604,13 @@ impl App {
                     && area.contains(position)
                 {
                     let shift = event.modifiers.contains(KeyModifiers::SHIFT);
-                    self.press_around(Pane::Overlay, area, position, shift);
+                    self.press_around(Pane::Overlay, area, position, shift, at);
                 }
             }
-            MouseEventKind::Drag(MouseButton::Left) => self.drag_to(panes, position),
+            MouseEventKind::Drag(MouseButton::Left) => self.drag_to(panes, position, at),
             MouseEventKind::Up(MouseButton::Left) => {
                 let target = self.clickable_at(position);
-                self.update(|model| model.release_text(pointer(position), target.as_ref()));
+                self.update(|model| model.release_text(pointer(position, at), target.as_ref()));
             }
             MouseEventKind::Up(MouseButton::Right) => self.right_click(position),
             MouseEventKind::Moved if self.model().pressed_pane().is_some() => {
@@ -653,7 +658,7 @@ impl App {
     /// and pans the code of the diff and the buffer sideways, or with Shift; a press acts as
     /// review-gui's does on what is under it, a drag selects text or moves the divider, and a
     /// right click on the selection copies it.
-    fn main_mouse(&mut self, panes: &Panes, event: MouseEvent, position: Position) {
+    fn main_mouse(&mut self, panes: &Panes, event: MouseEvent, position: Position, at: Instant) {
         let list = self.list_at(panes, position);
         let shift = event.modifiers.contains(KeyModifiers::SHIFT);
         let pannable = matches!(list, Some(List::Diff | List::Buffer));
@@ -679,15 +684,15 @@ impl App {
                 };
                 self.pan(list, cells);
             }
-            MouseEventKind::Down(MouseButton::Left) => self.press_at(panes, position, shift),
-            MouseEventKind::Drag(MouseButton::Left) => self.drag_to(panes, position),
+            MouseEventKind::Down(MouseButton::Left) => self.press_at(panes, position, shift, at),
+            MouseEventKind::Drag(MouseButton::Left) => self.drag_to(panes, position, at),
             MouseEventKind::Up(MouseButton::Left) => {
                 let resized = std::mem::take(&mut self.resizing);
                 self.update(|model| {
                     if resized {
                         model.remember_layout();
                     }
-                    model.release_text(pointer(position), None);
+                    model.release_text(pointer(position, at), None);
                 });
             }
             // A right click on the selection copies it, as `y` does, and leaves it as it is.
@@ -769,18 +774,18 @@ impl App {
         self.update(|model| model.right_click(on));
     }
 
-    /// Counts a press on the divider at `position` as a quick series of presses on the same
-    /// cell, and returns which press of the series it is; the model counts clicks on text.
-    fn count_press(&mut self, position: Position) -> usize {
-        let now = Instant::now();
+    /// Counts a press on the divider at `position`, which came at `at`, as a quick series of
+    /// presses on the same cell, and returns which press of the series it is; the model counts
+    /// clicks on text.
+    fn count_press(&mut self, position: Position, at: Instant) -> usize {
         let count = match self.press {
-            Some(last) if last.position == position && now - last.at < DOUBLE_CLICK => {
+            Some(last) if last.position == position && at - last.at < DOUBLE_CLICK => {
                 last.count + 1
             }
             _ => 1,
         };
         self.press = Some(Press {
-            at: now,
+            at,
             position,
             count,
         });
@@ -789,7 +794,7 @@ impl App {
 
     /// A press of the left button at `position`, extending a selection when `shift`: on the
     /// divider it starts a drag or, double, resets the files' width; on text, the text there.
-    fn press_at(&mut self, panes: &Panes, position: Position, shift: bool) {
+    fn press_at(&mut self, panes: &Panes, position: Position, shift: bool, at: Instant) {
         if panes
             .divider
             .is_some_and(|divider| divider.contains(position))
@@ -797,7 +802,7 @@ impl App {
             if !self.model().settings.mouse.navigate {
                 return;
             }
-            if self.count_press(position) >= 2 {
+            if self.count_press(position, at) >= 2 {
                 self.resizing = false;
                 self.update(Model::reset_sidebar_width);
             } else {
@@ -810,7 +815,7 @@ impl App {
             let area = panes.around(pane)?;
             area.contains(position).then_some((pane, area))
         }) {
-            self.press_around(pane, area, position, shift);
+            self.press_around(pane, area, position, shift, at);
             return;
         }
         if !panes.list.contains(position) {
@@ -837,7 +842,7 @@ impl App {
             screen,
             extend: shift,
             target: None,
-            pointer: pointer(position),
+            pointer: pointer(position, at),
         };
         self.press_on(spot, press);
     }
@@ -867,7 +872,7 @@ impl App {
 
     /// The pointer dragged to `position` with the button down: the divider follows it, or the
     /// selection extends there, scrolling a row at a time past the list's edges.
-    fn drag_to(&mut self, panes: &Panes, position: Position) {
+    fn drag_to(&mut self, panes: &Panes, position: Position, at: Instant) {
         if self.resizing {
             let width = review_ui::panes::sidebar_cells(
                 review_ui::panes::SidebarWidth::Set(f32::from(position.x)),
@@ -882,7 +887,7 @@ impl App {
         };
         if let Some(area) = panes.around(pane) {
             let spot = self.around_pos(pane, area, position).map(|(spot, _)| spot);
-            self.drag_over(position, spot);
+            self.drag_over(position, spot, at);
             return;
         }
         let Some(list) = list_of(pane) else {
@@ -906,12 +911,12 @@ impl App {
         let spot = self
             .text_pos(panes, pane, column, position)
             .map(|(spot, _)| spot);
-        self.drag_over(position, spot);
+        self.drag_over(position, spot, at);
     }
 
     /// The pointer dragged to `position`, over `spot` of the pane pressed if over its text at
     /// all: the selection runs from where the press went down to there, as [`drag_ends`] says.
-    fn drag_over(&mut self, position: Position, spot: Option<Spot>) {
+    fn drag_over(&mut self, position: Position, spot: Option<Spot>, at: Instant) {
         let from = self.pressed.clone().or_else(|| {
             let selection = self.model().selection()?;
             Some(Spot::at(selection.anchor))
@@ -925,7 +930,7 @@ impl App {
                 anchor: turns.then_some(anchor),
             }
         });
-        self.update(|model| model.drag_text(pointer(position), reach));
+        self.update(|model| model.drag_text(pointer(position, at), reach));
     }
 
     /// The column of the diff at `x`: a half of the side-by-side diff, or the whole width.
@@ -1013,7 +1018,14 @@ impl App {
 
     /// A press of the left button at `position` on `pane`, drawn in `area`, extending a
     /// selection when `shift`, on what the last frame drew there that a click acts on.
-    fn press_around(&mut self, pane: Pane, area: Rect, position: Position, shift: bool) {
+    fn press_around(
+        &mut self,
+        pane: Pane,
+        area: Rect,
+        position: Position,
+        shift: bool,
+        at: Instant,
+    ) {
         let Some((spot, screen)) = self.around_pos(pane, area, position) else {
             return;
         };
@@ -1025,7 +1037,7 @@ impl App {
             screen,
             extend: shift,
             target,
-            pointer: pointer(position),
+            pointer: pointer(position, at),
         };
         self.press_on(spot, press);
     }
@@ -1519,12 +1531,12 @@ fn glyph_cells(text: &str) -> Vec<Option<Range<usize>>> {
     cells
 }
 
-/// The pointer at the cell `position`, now.
-fn pointer(position: Position) -> Pointer {
+/// The pointer at the cell `position` at `time`.
+fn pointer(position: Position, time: Instant) -> Pointer {
     Pointer {
         x: f32::from(position.x),
         y: f32::from(position.y),
-        time: Instant::now(),
+        time,
     }
 }
 
@@ -1641,7 +1653,7 @@ mod tests {
     }
 
     fn press(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
-        app.input(Event::Key(KeyEvent::new(code, modifiers)));
+        app.input(Event::Key(KeyEvent::new(code, modifiers)), Instant::now());
     }
 
     #[test]
@@ -1793,11 +1805,9 @@ mod tests {
         let (mut app, receiver) = demo(dir.path());
         let mut terminal = Terminal::new(TestBackend::new(160, 50)).unwrap();
         settle(&mut app, &receiver, &mut terminal);
-        let w = || {
-            Message::Input(Event::Key(KeyEvent::new(
-                KeyCode::Char('w'),
-                KeyModifiers::NONE,
-            )))
+        let w = || Message::Input {
+            event: Event::Key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::NONE)),
+            at: Instant::now(),
         };
         app.handle(w());
         assert!(app.model().look().wrap, "w wraps long lines");
@@ -1805,7 +1815,7 @@ mod tests {
         // The saves quitting waits for land, the last of them asking to quit.
         app.update(|model| model.quit(QuitKind::Interactive));
         while !app.quitting() {
-            let message = receiver.recv_timeout(Duration::from_secs(10)).unwrap();
+            let message = receiver.recv_timeout(Duration::from_secs(120)).unwrap();
             app.handle(message);
         }
 
@@ -2247,10 +2257,10 @@ mod tests {
         let (mut app, _receiver) = demo(dir.path());
         let mut terminal = Terminal::new(TestBackend::new(160, 50)).unwrap();
         app.render(&mut terminal).unwrap();
-        app.handle(Message::Input(Event::Key(KeyEvent::new(
-            KeyCode::Char(','),
-            KeyModifiers::NONE,
-        ))));
+        app.handle(Message::Input {
+            event: Event::Key(KeyEvent::new(KeyCode::Char(','), KeyModifiers::NONE)),
+            at: Instant::now(),
+        });
         app.render(&mut terminal).unwrap();
         assert!(matches!(app.model().phase, Phase::Loading));
         let bar = screen(&terminal).pop().unwrap_or_default();
@@ -2390,14 +2400,31 @@ mod tests {
         }
     }
 
-    /// The left button at `column`, `row`, with `modifiers`.
+    /// The mouse at `column`, `row`, now.
     fn mouse_at(app: &mut App, kind: MouseEventKind, column: u16, row: u16) {
-        app.mouse(MouseEvent {
+        let event = MouseEvent {
             kind,
             column,
             row,
             modifiers: KeyModifiers::NONE,
-        });
+        };
+        app.mouse(event, Instant::now());
+    }
+
+    /// A click of the left button on the cell at `column`, `row` that came at `at`.
+    fn click_at(app: &mut App, column: u16, row: u16, at: Instant) {
+        for kind in [
+            MouseEventKind::Down(MouseButton::Left),
+            MouseEventKind::Up(MouseButton::Left),
+        ] {
+            let event = MouseEvent {
+                kind,
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            };
+            app.mouse(event, at);
+        }
     }
 
     /// A drag over code panned sideways selects the characters drawn under the pointer, which
@@ -3633,12 +3660,13 @@ mod tests {
             MouseEventKind::Down(MouseButton::Left),
             MouseEventKind::Up(MouseButton::Left),
         ] {
-            app.mouse(MouseEvent {
+            let event = MouseEvent {
                 kind,
                 column: edge,
                 row: y,
                 modifiers: KeyModifiers::SHIFT,
-            });
+            };
+            app.mouse(event, Instant::now());
         }
         let shown = usize::from(edge - x) + 1;
         let line = code.lines().nth(1).unwrap();
@@ -3793,21 +3821,17 @@ mod tests {
             "the diff starts right of the moved divider"
         );
 
+        // The presses count by when they came, not by when the app handles them.
         let divider = app.panes.unwrap().divider.unwrap();
-        for _ in 0..2 {
-            mouse_at(
-                &mut app,
-                MouseEventKind::Down(MouseButton::Left),
-                divider.x,
-                divider.y,
-            );
-            mouse_at(
-                &mut app,
-                MouseEventKind::Up(MouseButton::Left),
-                divider.x,
-                divider.y,
-            );
-        }
+        let at = Instant::now();
+        click_at(&mut app, divider.x, divider.y, at);
+        click_at(&mut app, divider.x, divider.y, at + DOUBLE_CLICK);
+        settle(&mut app, &receiver, &mut terminal);
+        assert_eq!(width(&app), 41, "two slow presses keep the width");
+        let at = at + DOUBLE_CLICK * 2;
+        click_at(&mut app, divider.x, divider.y, at);
+        settle(&mut app, &receiver, &mut terminal);
+        click_at(&mut app, divider.x, divider.y, at + DOUBLE_CLICK / 2);
         settle(&mut app, &receiver, &mut terminal);
         assert_eq!(width(&app), before, "a double press resets the width");
     }
@@ -3830,10 +3854,9 @@ mod tests {
     /// Double clicks the cell at `x`, `y` and returns what that copied.
     fn double_click(app: &mut App, x: u16, y: u16) -> Option<String> {
         let _ = app.take_outgoing();
-        for _ in 0..2 {
-            mouse_at(app, MouseEventKind::Down(MouseButton::Left), x, y);
-            mouse_at(app, MouseEventKind::Up(MouseButton::Left), x, y);
-        }
+        let at = Instant::now();
+        click_at(app, x, y, at);
+        click_at(app, x, y, at);
         app.take_outgoing().into_iter().find_map(|out| match out {
             Outgoing::Copy(text) => Some(text),
             _ => None,
@@ -3917,12 +3940,11 @@ mod tests {
         settle(&mut app, &receiver, &mut terminal);
         let (x, y) = find_cell(&terminal, 0, "compact");
         let _ = app.take_outgoing();
-        mouse_at(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
-        mouse_at(&mut app, MouseEventKind::Up(MouseButton::Left), x, y);
+        let at = Instant::now();
+        click_at(&mut app, x, y, at);
         // Applying it redraws the list, as a frame does between two presses.
         settle(&mut app, &receiver, &mut terminal);
-        mouse_at(&mut app, MouseEventKind::Down(MouseButton::Left), x, y);
-        mouse_at(&mut app, MouseEventKind::Up(MouseButton::Left), x, y);
+        click_at(&mut app, x, y, at);
         let copied = app.take_outgoing().into_iter().find_map(|out| match out {
             Outgoing::Copy(text) => Some(text),
             _ => None,

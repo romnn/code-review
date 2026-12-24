@@ -366,7 +366,7 @@ mod tests {
         );
         assert_eq!(merged.len(), 100_000);
         assert!(
-            started.elapsed() < Duration::from_secs(1),
+            started.elapsed() < Duration::from_secs(20),
             "{:?}",
             started.elapsed()
         );

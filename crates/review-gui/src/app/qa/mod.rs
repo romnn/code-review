@@ -81,8 +81,11 @@ cfg_select! {
     }
 }
 
+/// How long QA mode waits for anything before the run fails, rather than hang: far longer than
+/// a busy machine takes.
+const PATIENCE: Duration = Duration::from_secs(60);
+
 /// How often QA mode checks whether background work or the next frame is done.
-const FRAME_TIMEOUT: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(4);
 
 /// How long `hover` waits, a little longer than gpui's tooltip delay.
@@ -738,7 +741,7 @@ fn percentiles(samples: &[Duration]) -> Value {
 /// Waits until no background work or animation is pending and a frame has been rendered after
 /// it.
 async fn settle(this: &WeakEntity<ReviewApp>, cx: &mut AsyncWindowContext) -> Result<(), String> {
-    let deadline = Instant::now() + FRAME_TIMEOUT;
+    let deadline = Instant::now() + PATIENCE;
     loop {
         let busy = this
             .update(cx, |this, _| {
@@ -760,7 +763,7 @@ async fn draw_frame(
     this: &WeakEntity<ReviewApp>,
     cx: &mut AsyncWindowContext,
 ) -> Result<(), String> {
-    draw_frame_until(this, cx, Instant::now() + FRAME_TIMEOUT).await
+    draw_frame_until(this, cx, Instant::now() + PATIENCE).await
 }
 
 async fn draw_frame_until(

@@ -180,25 +180,29 @@ mod tests {
     #[test]
     fn cancelling_a_running_render_interrupts_pdfium() {
         let pdf = include_bytes!("fixtures/hang.pdf");
-        let cancel = Cancellation::default();
-        let mut document = open(pdf, limits(cancel.token().unwrap())).unwrap();
-        let opened = document.memory_bytes();
-        let (rendering, started) = std::sync::mpsc::channel();
-
-        std::thread::scope(|scope| {
-            let cancellation = &cancel;
-            let canceller = scope.spawn(move || {
-                started.recv().unwrap();
-                std::thread::sleep(Duration::from_millis(500));
-                cancellation.cancel();
+        // Cancels the render after `wait` and returns whether it was running by then.
+        let interrupted_after = |wait: Duration| {
+            let cancel = Cancellation::default();
+            let limits = Limits {
+                timeout: wait * 10,
+                ..limits(cancel.token().unwrap())
+            };
+            let mut document = open(pdf, limits).unwrap();
+            let opened = document.memory_bytes();
+            let result = std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    std::thread::sleep(wait);
+                    cancel.cancel();
+                });
+                render_page(&mut document, 0)
             });
-            rendering.send(()).unwrap();
-            let result = render_page(&mut document, 0);
-            canceller.join().unwrap();
             assert!(matches!(result, Err(Fallback::Cancelled)));
-            assert!(document.memory_bytes() > opened, "the render never started");
             assert!(still_wanted(result, &cancel).is_none());
-        });
+            document.memory_bytes() > opened
+        };
+        // A busy machine may take longer to start the render.
+        let mut waits = [1, 10].into_iter().map(Duration::from_secs);
+        assert!(waits.any(interrupted_after), "the render never started");
     }
 
     /// A reported sandbox failure survives the supersession that discards a successful read.

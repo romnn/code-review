@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **A double click counts when the app is slow.** The terminal app timed a press when it got to it,
+  so a slow redraw between two presses split a double click into two single ones. It now goes by
+  when the presses came.
+
 ## v0.4.1
 
 - **The status line is quiet.** It no longer narrates what the window already shows, such as that

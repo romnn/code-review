@@ -9,7 +9,7 @@
 //! [`in_qa_sway`] tells, never on the reviewer's own display.
 
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use gpui::AsyncWindowContext;
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
@@ -21,17 +21,11 @@ use wayland_protocols_wlr::virtual_pointer::v1::client::{
     zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1,
 };
 
-use super::POLL;
+use super::{PATIENCE, POLL};
 
 /// `BTN_TASK` from `<linux/input-event-codes.h>`, a mouse button that gpui ignores but whose
 /// press it keeps as the serial that owning the clipboard takes.
 const BTN_TASK: u32 = 0x117;
-
-/// How long the pointer may take to enter the window.
-const ENTER_TIMEOUT: Duration = Duration::from_secs(10);
-
-/// How long `wl-paste` may take to paste.
-const PASTE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Whether the app runs in the sway of its own that `scripts/qa/run.sh` or
 /// `scripts/qa/session.sh` starts, which says so with `CODE_REVIEW_QA_SWAY=1`: only there are
@@ -72,7 +66,7 @@ impl Pointer {
             .map_err(|err| format!("the virtual pointer failed: {err}"))?;
         // The seat gains its pointer only now, so the window asks for it only now, and a press
         // that comes before the pointer enters the window never reaches it.
-        let deadline = Instant::now() + ENTER_TIMEOUT;
+        let deadline = Instant::now() + PATIENCE;
         while !cx
             .update(|window, _| window.is_window_hovered())
             .map_err(|err| err.to_string())?
@@ -105,7 +99,7 @@ pub(super) async fn read(cx: &mut AsyncWindowContext) -> Result<Option<String>, 
         .background_executor()
         .spawn(async {
             Command::new("timeout")
-                .arg(PASTE_TIMEOUT.as_secs().to_string())
+                .arg(PATIENCE.as_secs().to_string())
                 .args([
                     "wl-paste",
                     "--no-newline",
@@ -122,7 +116,7 @@ pub(super) async fn read(cx: &mut AsyncWindowContext) -> Result<Option<String>, 
         Some(124) => {
             return Err(format!(
                 "wl-paste did not paste within {} s",
-                PASTE_TIMEOUT.as_secs()
+                PATIENCE.as_secs()
             ));
         }
         Some(126 | 127) => return Err("cannot run wl-paste: is wl-clipboard installed?".to_owned()),

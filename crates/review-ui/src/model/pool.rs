@@ -116,7 +116,7 @@ impl Pool {
 
 /// How long a test waits for a job to report before it fails, rather than hang.
 #[cfg(test)]
-pub(super) const PATIENCE: std::time::Duration = std::time::Duration::from_secs(30);
+pub(super) const PATIENCE: std::time::Duration = std::time::Duration::from_secs(120);
 
 #[cfg(test)]
 impl Pool {
