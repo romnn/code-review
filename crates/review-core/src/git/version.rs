@@ -65,8 +65,12 @@ impl Version {
         self >= Self::new(2, 35)
     }
 
-    /// Whether git takes `core.fsync`, which replaced `core.fsyncObjectFiles` in 2.36, with the
-    /// method `batch`, new in 2.37.
+    /// Whether git takes `core.fsync`, which replaced `core.fsyncObjectFiles`.
+    pub(super) fn reads_core_fsync(self) -> bool {
+        self >= Self::new(2, 36)
+    }
+
+    /// Whether git takes `batch` for `core.fsyncMethod`.
     pub(super) fn syncs_in_batches(self) -> bool {
         self >= Self::new(2, 37)
     }

@@ -124,21 +124,6 @@ const PRIVATE_CONFIG: [&str; 6] = [
     "core.logAllRefUpdates=false",
 ];
 
-/// Configuration of the commands that write to a private repository, see [`Repo::durable`]: what
-/// they write reaches the disk before git reports it written, so a revision the log records
-/// never names an object or a pin that a crash lost; objects in batches, since a capture can
-/// write thousands.
-const DURABLE_CONFIG: [&str; 4] = [
-    "-c",
-    "core.fsync=objects,derived-metadata,reference",
-    "-c",
-    "core.fsyncMethod=batch",
-];
-
-/// [`DURABLE_CONFIG`] for a git that does not take it: every object reaches the disk, but refs
-/// only when the system writes them there.
-const DURABLE_OBJECTS_CONFIG: [&str; 2] = ["-c", "core.fsyncObjectFiles=true"];
-
 /// The attributes that say whether a file is generated.
 const GENERATED_ATTRIBUTES: [&str; 2] = ["linguist-generated", "diff"];
 
@@ -463,12 +448,27 @@ impl Repo {
     }
 
     /// Has `command`, a git command that writes to a private repository and whose subcommand is
-    /// still to come, write durably; see [`DURABLE_CONFIG`].
+    /// still to come, write durably: what it writes reaches the disk before git reports it
+    /// written, so a revision the log records never names an object or a pin that a crash lost.
+    ///
+    /// A git without `core.fsync` cannot do so for refs, so with one a crash can lose the pin.
     pub(crate) fn durable(&self, command: &mut Command) {
-        if self.version.syncs_in_batches() {
-            command.args(DURABLE_CONFIG);
+        let settings: &[&str] = if self.version.syncs_in_batches() {
+            // A capture can write thousands of objects.
+            &[
+                "core.fsync=objects,derived-metadata,reference",
+                "core.fsyncMethod=batch",
+            ]
+        } else if self.version.reads_core_fsync() {
+            &[
+                "core.fsync=objects,derived-metadata,reference",
+                "core.fsyncMethod=fsync",
+            ]
         } else {
-            command.args(DURABLE_OBJECTS_CONFIG);
+            &["core.fsyncObjectFiles=true"]
+        };
+        for setting in settings {
+            command.args(["-c", setting]);
         }
     }
 
