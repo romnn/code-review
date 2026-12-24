@@ -110,8 +110,10 @@ in full rather than guessing.
 
 Shell out to the `git` CLI rather than linking a git library: it supports every repository layout
 users have (partial clones, worktrees, alternates), matches what `git diff` shows, and keeps the
-engine's dependency tree small enough to embed in another application without version conflicts. The git layer
-produces verified immutable inputs; everything after it is pure analysis over object IDs.
+engine's dependency tree small enough to embed in another application without version conflicts.
+The installed git may be years old, so the engine asks it for its version and uses the options
+that version has, from git 2.34 on. The git layer produces verified immutable inputs; everything
+after it is pure analysis over object IDs.
 
 cr writes nothing into the reviewed repository: no object, ref, lock, index file or date
 ([ADR 4](adr/0004-a-working-tree-review-follows-the-disk-and-records-what-is-marked.md)). Two

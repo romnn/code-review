@@ -8,6 +8,7 @@
 //! directory, which takes what it needs from the reviewed one by an explicit list of objects in
 //! a pack of their own, and reads the reviewed clone's configuration as the clone reads it.
 
+mod attributes;
 mod blobs;
 mod compact;
 mod diff_tree;
@@ -19,6 +20,7 @@ mod scratch;
 mod session;
 mod snapshot;
 mod state;
+mod version;
 
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
@@ -37,6 +39,7 @@ pub(crate) use session::{GitSession, TreeMap};
 pub use snapshot::WorktreeCapture;
 pub(crate) use state::IndexStamp;
 pub use state::{BranchIdentity, Busy, Head};
+use version::Version;
 
 use crate::error::Error;
 use crate::ids::ObjectId;
@@ -97,12 +100,14 @@ impl ChildPermit {
 ///
 /// Hooks and a filesystem monitor are programs the repository's configuration names, and the
 /// engine never runs them: it only reads the reviewed repository and writes its own.
+/// An empty `core.fsmonitor` turns the monitor off in every version, while a git before 2.36 takes
+/// `false` for the name of a program.
 /// Git for Windows takes paths beyond 260 characters, such as those below a review's data.
 pub(crate) const COMMAND_CONFIG: [&str; 6] = [
     "-c",
     "core.hooksPath=/dev/null",
     "-c",
-    "core.fsmonitor=false",
+    "core.fsmonitor=",
     "-c",
     "core.longpaths=true",
 ];
@@ -119,16 +124,8 @@ const PRIVATE_CONFIG: [&str; 6] = [
     "core.logAllRefUpdates=false",
 ];
 
-/// Configuration of the commands that write to a private repository, see [`durable`]: what
-/// they write reaches the disk before git reports it written, so a revision the log records
-/// never names an object or a pin that a crash lost; objects in batches, since a capture can
-/// write thousands.
-const DURABLE_CONFIG: [&str; 4] = [
-    "-c",
-    "core.fsync=objects,derived-metadata,reference",
-    "-c",
-    "core.fsyncMethod=batch",
-];
+/// The attributes that say whether a file is generated.
+const GENERATED_ATTRIBUTES: [&str; 2] = ["linguist-generated", "diff"];
 
 /// How many files rename detection compares at most, fixed rather than `diff.renameLimit`.
 const RENAME_LIMIT: &str = "-l1000";
@@ -258,6 +255,8 @@ pub(crate) const MAX_BOUNDED_STDOUT_BYTES: usize = 8 << 20;
 /// review's archive ([`crate::Review::snapshots`]).
 #[derive(Debug, Clone)]
 pub struct Repo {
+    /// The installed git's version when the repository was opened.
+    version: Version,
     work_tree: Option<PathBuf>,
     git_dir: PathBuf,
     /// The directory holding objects and refs, shared by all worktrees of one clone.
@@ -361,10 +360,12 @@ impl Repo {
     ///
     /// # Errors
     ///
-    /// Returns an error when `path` is not inside a git repository or `git` cannot run.
+    /// Returns [`Error::GitTooOld`] when the installed git is too old, and an error when `path`
+    /// is not inside a git repository or `git` cannot run.
     #[tracing::instrument(skip_all)]
     pub fn discover(path: &Path) -> Result<Self, Error> {
-        let probe = Self {
+        let mut probe = Self {
+            version: Version::OLDEST,
             work_tree: Some(path.to_path_buf()),
             git_dir: PathBuf::new(),
             common_dir: PathBuf::new(),
@@ -373,6 +374,7 @@ impl Repo {
             clone: None,
             lease: None,
         };
+        probe.version = Version::installed(probe.unbound())?;
         let git_dir = probe.run_text(["rev-parse", "--absolute-git-dir"])?;
         let common_dir =
             probe.run_text(["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
@@ -385,6 +387,7 @@ impl Repo {
             ))
         };
         Ok(Self {
+            version: probe.version,
             work_tree,
             git_dir: PathBuf::from(git_dir),
             common_dir: PathBuf::from(common_dir),
@@ -442,6 +445,31 @@ impl Repo {
             .into_iter()
             .map(|(key, value)| (key.into(), value.into()))
             .collect();
+    }
+
+    /// Has `command`, a git command that writes to a private repository and whose subcommand is
+    /// still to come, write durably: what it writes reaches the disk before git reports it
+    /// written, so a revision the log records never names an object or a pin that a crash lost.
+    ///
+    /// A git without `core.fsync` cannot do so for refs, so with one a crash can lose the pin.
+    pub(crate) fn durable(&self, command: &mut Command) {
+        let settings: &[&str] = if self.version.syncs_in_batches() {
+            // A capture can write thousands of objects.
+            &[
+                "core.fsync=objects,derived-metadata,reference",
+                "core.fsyncMethod=batch",
+            ]
+        } else if self.version.reads_core_fsync() {
+            &[
+                "core.fsync=objects,derived-metadata,reference",
+                "core.fsyncMethod=fsync",
+            ]
+        } else {
+            &["core.fsyncObjectFiles=true"]
+        };
+        for setting in settings {
+            command.args(["-c", setting]);
+        }
     }
 
     /// Adds the variables of [`Self::set_command_env`] to `command`'s environment.
@@ -1341,19 +1369,23 @@ impl Repo {
         if paths.is_empty() {
             return Ok(HashMap::new());
         }
-        let output = self.run_with_paths(
-            &[
-                "check-attr",
-                "-z",
-                "--stdin",
-                "--source",
-                rev.as_str(),
-                "linguist-generated",
-                "diff",
-            ],
-            paths.iter().map(|path| path.as_bytes()),
-            &[0],
-        )?;
+        let input = nul_terminated(paths.iter().map(|path| path.as_bytes()));
+        let output = attributes::check_at(
+            self.version,
+            || self.command(),
+            rev,
+            &GENERATED_ATTRIBUTES,
+            |command, args| {
+                Self::run_command_with_input_tracked(
+                    command,
+                    args,
+                    &input,
+                    &[0],
+                    #[cfg(test)]
+                    self.child_counter(),
+                )
+            },
+        )??;
         Ok(parse_generated_attributes(&output.stdout))
     }
 
@@ -1369,43 +1401,25 @@ impl Repo {
         if paths.is_empty() {
             return Some(HashMap::new());
         }
-        let mut input = Vec::new();
-        for path in paths {
-            input.extend_from_slice(path.as_bytes());
-            input.push(0);
-        }
-        let stdout = Self::run_command_with_input_bounded(
-            self.command(),
-            &[
-                "check-attr",
-                "-z",
-                "--stdin",
-                "--source",
-                rev.as_str(),
-                "linguist-generated",
-                "diff",
-            ],
-            &input,
-            max_stdout_bytes,
-            #[cfg(test)]
-            self.child_counter(),
-        )?;
+        let input = nul_terminated(paths.iter().map(|path| path.as_bytes()));
+        let stdout = attributes::check_at(
+            self.version,
+            || self.command(),
+            rev,
+            &GENERATED_ATTRIBUTES,
+            |command, args| {
+                Self::run_command_with_input_bounded(
+                    command,
+                    args,
+                    &input,
+                    max_stdout_bytes,
+                    #[cfg(test)]
+                    self.child_counter(),
+                )
+            },
+        )
+        .ok()??;
         Some(parse_generated_attributes(&stdout))
-    }
-
-    /// Runs this repository's git command with NUL-terminated `paths` on stdin.
-    fn run_with_paths<'a>(
-        &self,
-        args: &[&str],
-        paths: impl IntoIterator<Item = &'a [u8]>,
-        success: &[i32],
-    ) -> Result<Output, Error> {
-        let mut input = Vec::new();
-        for path in paths {
-            input.extend_from_slice(path);
-            input.push(0);
-        }
-        self.run_with_input(args, &input, success)
     }
 
     /// Runs this repository's git command with `input` on stdin.
@@ -1433,12 +1447,7 @@ impl Repo {
         paths: impl IntoIterator<Item = &'a [u8]>,
         success: &[i32],
     ) -> Result<Output, Error> {
-        let mut input = Vec::new();
-        for path in paths {
-            input.extend_from_slice(path);
-            input.push(0);
-        }
-        Self::run_command_with_input(command, args, &input, success)
+        Self::run_command_with_input(command, args, &nul_terminated(paths), success)
     }
 
     /// Runs `command` with `args`, writing `input` to its standard input, and returns its
@@ -1781,12 +1790,6 @@ impl Repo {
     }
 }
 
-/// Has `command`, a git command that writes to a private repository and whose subcommand is
-/// still to come, write durably; see [`DURABLE_CONFIG`].
-pub(crate) fn durable(command: &mut Command) {
-    command.args(DURABLE_CONFIG);
-}
-
 /// Whether git commands keep the variable `name` of cr's environment or of the variables an
 /// embedder sets: any but `GIT_*`, and of those only what [`TRANSPORT_ENV`] names, and what
 /// [`CONFIG_ENV`] names unless the command runs in a `private` repository.
@@ -1837,6 +1840,16 @@ fn parse_oid_lines(stdout: &[u8]) -> Result<Vec<ObjectId>, Error> {
         .filter(|line| !line.is_empty())
         .map(|line| ObjectId::parse(line.trim()).map_err(Error::from))
         .collect()
+}
+
+/// Returns `paths` with a NUL after each, as git reads them with `-z --stdin`.
+fn nul_terminated<'a>(paths: impl IntoIterator<Item = &'a [u8]>) -> Vec<u8> {
+    let mut input = Vec::new();
+    for path in paths {
+        input.extend_from_slice(path);
+        input.push(0);
+    }
+    input
 }
 
 /// Parses `check-attr -z` output (`path NUL attribute NUL value NUL`) into whether each path is

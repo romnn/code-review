@@ -16,6 +16,7 @@ use std::process::Command;
 
 use indoc::formatdoc;
 
+use super::version::Version;
 use super::{PrivateRepo, Repo};
 use crate::error::Error;
 use crate::ids::ObjectId;
@@ -88,6 +89,7 @@ impl Scratch {
         let dir = private.scratch().join(crate::random::hex(12));
         let mut scratch = Self {
             repo: Repo {
+                version: source.version,
                 work_tree: None,
                 git_dir: dir.clone(),
                 common_dir: dir.clone(),
@@ -185,17 +187,22 @@ impl Scratch {
     /// Returns a git command that runs in this directory on the copy of the index, in the
     /// working tree, with the private repository's object database as its only one.
     ///
-    /// What it writes there is durable (see [`super::durable`]), whatever it is: expanding a
+    /// What it writes there is durable (see [`Repo::durable`]), whatever it is: expanding a
     /// sparse index writes trees, which a later capture finds and takes as they are.
     pub(crate) fn command(&self) -> Command {
         let mut command = self.repo.unbound();
-        super::durable(&mut command);
+        self.repo.durable(&mut command);
         command
             .env("GIT_DIR", self.repo.git_dir())
             .env("GIT_WORK_TREE", &self.work_tree)
             .env("GIT_INDEX_FILE", self.index())
             .env("GIT_OBJECT_DIRECTORY", &self.objects);
         command
+    }
+
+    /// Returns the version of the git that runs the commands.
+    pub(super) fn version(&self) -> Version {
+        self.repo.version
     }
 
     /// Returns the worktree's `HEAD`, or `None` when it is unborn.
@@ -220,17 +227,22 @@ impl Scratch {
     /// so the listing tells it to expect them, and fails on any error git reports, such as
     /// `error: invalid object` for a directory whose tree is missing, which git drops and
     /// lists nothing of; a warning, such as for a deprecated setting, counts for nothing.
+    ///
+    /// A git that cannot list a sparse index's directories expands them instead, whose trees
+    /// are not here yet, so there the listing of a sparse index fails.
     #[tracing::instrument(skip_all)]
     fn index_objects(&mut self) -> Result<Vec<ObjectId>, Error> {
-        let args = [
+        let mut args = vec![
             "-c",
             "sparse.expectFilesOutsideOfPatterns=true",
             "ls-files",
             "--stage",
-            "--sparse",
             "-z",
         ];
-        let listed = Repo::run_command(self.command(), args)?;
+        if self.version().lists_sparse_directories() {
+            args.push("--sparse");
+        }
+        let listed = Repo::run_command(self.command(), &args)?;
         if listed
             .stderr
             .split(|&byte| byte == b'\n')

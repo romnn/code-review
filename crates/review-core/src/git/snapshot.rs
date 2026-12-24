@@ -5,9 +5,10 @@
 //! only object database, after importing the objects of `HEAD` and of the index it lacks.
 
 use std::collections::BTreeSet;
+use std::process::Command;
 
 use super::scratch::{Objects, Scratch};
-use super::{Busy, PrivateRepo, Repo, durable};
+use super::{Busy, PrivateRepo, Repo, attributes};
 use crate::error::Error;
 use crate::ids::ObjectId;
 
@@ -110,7 +111,7 @@ impl PrivateRepo {
     /// Returns an error when git cannot write the tree or the commit.
     pub(crate) fn empty_tree_commit(&self) -> Result<ObjectId, Error> {
         let mut hash_object = self.repo().command();
-        durable(&mut hash_object);
+        self.repo().durable(&mut hash_object);
         let tree = Repo::run_command_with_input(
             hash_object,
             &["hash-object", "-w", "-t", "tree", "--stdin"],
@@ -130,7 +131,7 @@ impl PrivateRepo {
         message: &str,
     ) -> Result<ObjectId, Error> {
         let mut commit_tree = self.repo().command();
-        durable(&mut commit_tree);
+        self.repo().durable(&mut commit_tree);
         commit_tree.envs(SNAPSHOT_ENV);
         let mut args = vec![
             "-c".to_owned(),
@@ -327,22 +328,9 @@ fn filtered_paths(
     if paths.is_empty() {
         return Ok(filtered);
     }
-    let mut sources: Vec<Vec<&str>> = vec![Vec::new(), vec!["--cached"]];
-    if let Some(head) = head {
-        sources.push(vec!["--source", head.as_str()]);
-    }
-    for source in sources {
-        let args: Vec<&str> = ["check-attr", "-z", "--stdin"]
-            .into_iter()
-            .chain(source)
-            .chain(["filter"])
-            .collect();
-        let output = Repo::run_command_with_paths(
-            scratch.command(),
-            &args,
-            paths.iter().map(Vec::as_slice),
-            &[0],
-        )?;
+    let mut look_up = |command: Command, args: &[&str]| -> Result<(), Error> {
+        let output =
+            Repo::run_command_with_paths(command, args, paths.iter().map(Vec::as_slice), &[0])?;
         let fields: Vec<&[u8]> = output.stdout.split(|&byte| byte == 0).collect();
         let (records, _) = fields.as_chunks::<3>();
         for [path, _, value] in records {
@@ -350,6 +338,24 @@ fn filtered_paths(
                 filtered.insert(path.to_vec());
             }
         }
+        Ok(())
+    };
+    look_up(
+        scratch.command(),
+        &["check-attr", "-z", "--stdin", "filter"],
+    )?;
+    look_up(
+        scratch.command(),
+        &["check-attr", "-z", "--stdin", "--cached", "filter"],
+    )?;
+    if let Some(head) = head {
+        attributes::check_at(
+            scratch.version(),
+            || scratch.command(),
+            head,
+            &["filter"],
+            look_up,
+        )??;
     }
     Ok(filtered)
 }

@@ -41,6 +41,7 @@ impl PrivateRepo {
         refuse_inside(path, source)?;
         let private = Self {
             repo: Repo {
+                version: source.version,
                 work_tree: None,
                 git_dir: path.to_path_buf(),
                 common_dir: path.to_path_buf(),
@@ -55,7 +56,7 @@ impl PrivateRepo {
             // No template, which could name hooks or alternates of its own.
             let format = format!("--object-format={}", private.format);
             let mut init = private.repo.unbound();
-            super::durable(&mut init);
+            private.repo.durable(&mut init);
             init.args(["init", "--quiet", "--bare", "--template=", &format])
                 .arg(path);
             Repo::run_command(init, [] as [&str; 0])?;
@@ -749,7 +750,7 @@ pub(super) fn copy_pack(
         .map_err(|err| spawn_error("pack-objects", err))?;
     let packed = pack.stdout.take().map_or_else(Stdio::null, Stdio::from);
     let mut index = to.command();
-    super::durable(&mut index);
+    to.durable(&mut index);
     let index = index
         .args(["index-pack", "--stdin"])
         .stdin(packed)

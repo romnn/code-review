@@ -100,7 +100,11 @@ pub(crate) fn committed(files: &[(&str, &str)]) -> eyre::Result<tempfile::TempDi
     let repo = tempfile::tempdir()?;
     git(repo.path(), &["init", "--quiet", "--initial-branch=main"])?;
     for (path, text) in files {
-        std::fs::write(repo.path().join(path), text)?;
+        let path = repo.path().join(path);
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(path, text)?;
     }
     git(repo.path(), &["add", "--all"])?;
     git(
