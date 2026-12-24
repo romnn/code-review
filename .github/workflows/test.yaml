@@ -67,6 +67,10 @@ jobs:
               run: >-
                   cargo nextest run -P default -p review-ui --no-default-features --no-tests warn
                   --no-fail-fast
+            # The runners' git is new, so only this notices an option that a git in use lacks.
+            - name: Tests with the oldest supported git
+              if: runner.os == 'Linux'
+              run: task test:old-git -- --no-fail-fast
             - name: Doc-tests
               run: task test:doc
             # The built-in demo walked key by key. It draws off screen, so it needs no terminal, and

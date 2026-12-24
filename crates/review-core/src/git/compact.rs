@@ -10,7 +10,7 @@
 use std::ffi::OsStr;
 use std::path::Path;
 
-use super::{PrivateRepo, Repo, durable, object_lines};
+use super::{PrivateRepo, Repo, object_lines};
 use crate::error::Error;
 use crate::ids::ObjectId;
 use crate::store;
@@ -95,7 +95,7 @@ impl PrivateRepo {
             let staged_packs = staged.join("pack");
             store::create_dir(&staged_packs)?;
             let mut pack = self.repo().command();
-            durable(&mut pack);
+            self.repo().durable(&mut pack);
             // Nothing of the clone's configuration, and one pack whatever its size.
             pack.env("GIT_CONFIG_COUNT", "0");
             let written = Repo::run_command_with_input(

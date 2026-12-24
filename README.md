@@ -46,9 +46,9 @@ cargo install --locked --git https://github.com/romnn/code-review review-cli
 
 Prebuilt binaries for macOS, Linux and Windows are on the
 [releases page](https://github.com/romnn/code-review/releases); on Linux, the `_gnu` archives need
-glibc 2.28 or newer, and the others are static binaries. A build from source needs `git`, a
-C and C++ compiler, and network; the [guide](docs/guide.md#building-from-source) says how to build
-offline.
+glibc 2.28 or newer, and the others are static binaries. `cr` runs the `git` you have, which must
+be 2.34 or newer. A build from source needs `git`, a C and C++ compiler, and network; the
+[guide](docs/guide.md#building-from-source) says how to build offline.
 
 ## Quick start
 

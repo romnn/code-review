@@ -43,7 +43,7 @@ impl PrivateRepo {
     /// Runs `git update-ref --stdin -z` on the NUL-separated commands of `input`.
     fn ref_transaction(&self, input: &[u8]) -> Result<(), Error> {
         let mut command = self.repo().command();
-        super::durable(&mut command);
+        self.repo().durable(&mut command);
         Repo::run_command_with_input(
             command,
             &["update-ref", "--no-deref", "--stdin", "-z"],

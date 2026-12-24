@@ -43,6 +43,39 @@ tasks:
         cmds:
             - cargo fc nextest run -P default --all-targets --no-tests warn {{.CLI_ARGS}}
 
+    test:old-git:
+        desc: "run the engine's tests that use git with the oldest one it supports"
+        cmds:
+            - task: build:old-git
+            # A git before 2.35 cannot list a sparse index, so the capture of one fails.
+            - >-
+                PATH="{{.ROOT_DIR}}/target/old-git/bin:$PATH"
+                cargo nextest run -P default -p review-core --all-features
+                -E '(binary(acceptance) | test(/^(git|review)::/))
+                - test(=isolation::a_cold_sparse_capture_takes_the_trees_its_index_names)'
+                {{.CLI_ARGS}}
+
+    build:old-git:
+        desc: "build the oldest git the engine supports under target/old-git"
+        internal: true
+        vars:
+            # `Version::OLDEST` in crates/review-core/src/git/version.rs.
+            VERSION: "2.34.1"
+            SHA256: "3a0755dd1cfab71a24dd96df3498c29cd0acd13b04f3d08bf933e81286db802c"
+        status:
+            - test "$(target/old-git/bin/git --version)" = "git version {{.VERSION}}"
+        cmds:
+            - mkdir -p target/old-git/src
+            - >-
+                curl -sSfL --retry 5 -o target/old-git/git.tar.xz
+                https://mirrors.edge.kernel.org/pub/software/scm/git/git-{{.VERSION}}.tar.xz
+            - echo "{{.SHA256}}  target/old-git/git.tar.xz" | sha256sum --check
+            - tar -xJf target/old-git/git.tar.xz -C target/old-git/src --strip-components=1
+            - >-
+                make -s -j "$(nproc)" -C target/old-git/src prefix="{{.ROOT_DIR}}/target/old-git"
+                CFLAGS="-O1 -std=gnu11" NO_CURL=1 NO_EXPAT=1 NO_GETTEXT=1 NO_OPENSSL=1 NO_PERL=1
+                NO_PYTHON=1 NO_TCLTK=1 install
+
     test:doc:
         desc: "run doc-tests"
         cmds:

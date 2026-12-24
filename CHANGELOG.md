@@ -5,6 +5,9 @@
 - **A double click counts when the app is slow.** The terminal app timed a press when it got to it,
   so a slow redraw between two presses split a double click into two single ones. It now goes by
   when the presses came.
+- **`cr` works with git 2.34 and newer.** It failed with `unknown option` on a git before 2.40, such
+  as that of Ubuntu 22.04 or Debian 12. It now uses the options the installed git has, and says
+  which version to install when that is too old.
 
 ## v0.4.1
 

@@ -19,6 +19,14 @@ pub enum Error {
         #[source]
         source: std::io::Error,
     },
+    /// The installed git lacks options the engine needs.
+    #[error("git {installed} is too old: install git {oldest} or newer")]
+    GitTooOld {
+        /// The installed git's version.
+        installed: String,
+        /// The oldest version that works.
+        oldest: String,
+    },
     /// A `git` or `gh` process exited unsuccessfully.
     #[error("{program} {args} failed: {stderr}")]
     CommandFailed {
