@@ -17,7 +17,7 @@ use super::effects::{Because, Outcome, Subject};
 use super::pool::Lane;
 use super::selected::ApprovalAdvance;
 use super::trust::Decision;
-use super::{Effect, Mode, Model, Quitting, Replaced, SyncStep, live, overview, plural};
+use super::{Effect, Mode, Model, Quitting, Replaced, SyncStep, live, plural};
 use crate::rows;
 use crate::state::{self, Mark, MarkJob};
 
@@ -771,7 +771,6 @@ impl Model {
             return;
         };
         snapshot.history = Arc::new(history);
-        self.revisions = overview::summarize(&snapshot.history, snapshot.policy);
         let newer = snapshot.newer();
         match newer {
             Some(_) if self.following() => self.capture(false),

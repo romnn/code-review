@@ -35,7 +35,7 @@ use notify::event::{
 };
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher as _};
 use parking_lot::Mutex;
-use review_core::git::IgnoreRules;
+use review_core::git::{IgnoreRules, Ignores};
 
 /// How long the working tree must stay quiet before a burst of changes counts as one.
 const QUIET: Duration = Duration::from_millis(150);
@@ -138,6 +138,10 @@ pub struct Waiter {
     places: Places,
     /// What git ignores in the working tree.
     rules: IgnoreRules,
+    /// The rules as last read, until the index or a `.gitignore` changes: reading them copies
+    /// the index and looks up every object it names, which a file written all the time, such as
+    /// a log, would ask for with each write.
+    ignores: Option<Ignores>,
     /// Why the watch may have missed changes since the last wait, such as a refused watch.
     problem: Option<String>,
     /// The branches and remote-tracking branches `packed-refs` held when last read, so a
@@ -220,6 +224,7 @@ impl Watch {
             shared: Arc::downgrade(&shared),
             places,
             rules,
+            ignores: None,
             problem: None,
             stirred: None,
         };
@@ -391,6 +396,7 @@ impl Waiter {
     /// it made along the way.
     fn counts(&mut self, burst: Vec<notify::Result<Event>>) -> bool {
         let mut counts = false;
+        let mut index = false;
         let mut rewalk = false;
         let mut paths: Vec<String> = Vec::new();
         let mut made: Vec<String> = Vec::new();
@@ -425,12 +431,7 @@ impl Waiter {
                         ) {
                             gone.push(path.clone());
                         }
-                        // Git records no directory's times or permissions, and an entry made
-                        // in or removed from a directory has an event of its own; Windows
-                        // reports a directory's new modification time, at times seconds late.
-                        if matches!(event.kind, EventKind::Modify(kind) if !matches!(kind, ModifyKind::Name(_)))
-                            && is_plain_directory(path)
-                        {
+                        if self.only_touched(event.kind, path) {
                             continue;
                         }
                         if relative.rsplit('/').next() == Some(".gitignore") {
@@ -445,16 +446,18 @@ impl Waiter {
                             paths.push(relative);
                         }
                     }
-                    place => counts |= self.git_counts(&place, event.kind, path, &mut refs_made),
+                    place => {
+                        index |= matches!(place, Place::GitInput);
+                        counts |= self.git_counts(&place, event.kind, path, &mut refs_made);
+                    }
                 }
             }
         }
+        if index || rewalk {
+            self.ignores = None;
+        }
         if !paths.is_empty() {
-            let ignored = self
-                .rules
-                .read()
-                .and_then(|copy| copy.ignored(paths.iter().map(String::as_str)));
-            match ignored {
+            match self.ignored(&paths) {
                 Ok(ignored) => {
                     counts |= paths.iter().any(|path| !ignored.contains(path));
                     made.retain(|directory| !ignored.contains(&format!("{directory}/")));
@@ -501,6 +504,31 @@ impl Waiter {
 }
 
 impl Waiter {
+    /// Whether an event at `path` is about nothing but a directory's times or permissions, which
+    /// git records none of: an entry made in or removed from a directory has an event of its
+    /// own, and Windows reports a directory's new modification time, at times seconds late.
+    ///
+    /// A directory without a watch of its own is no such case, since its new permissions may let
+    /// it be watched now.
+    fn only_touched(&self, kind: EventKind, path: &Path) -> bool {
+        let touched = matches!(kind, EventKind::Modify(kind) if !matches!(kind, ModifyKind::Name(_)))
+            && is_plain_directory(path);
+        let watched = |shared: Arc<Shared>| shared.watched.lock().contains(path);
+        touched && (!PER_DIRECTORY || self.shared.upgrade().is_some_and(watched))
+    }
+
+    /// Returns those of `paths` that git ignores, by the rules as last read; rules that fail to
+    /// answer are read again the next time.
+    fn ignored(&mut self, paths: &[String]) -> Result<HashSet<String>, review_core::Error> {
+        let rules = match self.ignores.take() {
+            Some(rules) => rules,
+            None => self.rules.read()?,
+        };
+        let ignored = rules.ignored(paths.iter().map(String::as_str))?;
+        self.ignores = Some(rules);
+        Ok(ignored)
+    }
+
     /// Whether an event at `path` in a git directory, at `place`, changed what a capture
     /// records or compares with; a ref directory it made joins `refs_made`.
     fn git_counts(
@@ -600,8 +628,7 @@ impl Shared {
                 Ok(()) => {
                     directories.insert(path);
                 }
-                // A directory removed since the walk has nothing left to watch.
-                Err(err) if matches!(err.kind, notify::ErrorKind::PathNotFound) => {}
+                Err(err) if out_of_sight(&err) => {}
                 Err(err) => return Err(err.into()),
             }
         }
@@ -632,11 +659,21 @@ impl Shared {
                 Ok(()) => {
                     directories.insert(path);
                 }
-                Err(err) if matches!(err.kind, notify::ErrorKind::PathNotFound) => {}
+                Err(err) if out_of_sight(&err) => {}
                 Err(err) => return Err(err.into()),
             }
         }
         Ok(())
+    }
+}
+
+/// Whether a watch was refused for a directory that holds nothing to see: one removed since the
+/// walk, or one the user may not look into, whose files git cannot read either.
+fn out_of_sight(err: &notify::Error) -> bool {
+    match &err.kind {
+        notify::ErrorKind::PathNotFound => true,
+        notify::ErrorKind::Io(err) => err.kind() == std::io::ErrorKind::PermissionDenied,
+        _ => false,
     }
 }
 
@@ -742,11 +779,11 @@ fn forward(sender: Sender<notify::Result<Event>>) -> impl Fn(notify::Result<Even
     }
 }
 
-/// Whether the event is about a directory that exists now: one made or moved in.
+/// Whether the event is about a directory that exists now: one made, moved in or opened up.
 fn is_directory(kind: EventKind, path: &Path) -> bool {
     match kind {
         EventKind::Create(CreateKind::Folder) | EventKind::Remove(RemoveKind::Folder) => true,
-        EventKind::Create(_) | EventKind::Modify(ModifyKind::Name(_)) => is_plain_directory(path),
+        EventKind::Create(_) | EventKind::Modify(_) => is_plain_directory(path),
         _ => false,
     }
 }
@@ -1056,26 +1093,61 @@ mod tests {
         wakes(&mut waiter, "a link changed in place");
     }
 
-    /// A directory made later that cannot be watched, here one nobody may read, leaves the
-    /// watch short of covering the tree, and it says so.
+    /// A directory the user may not look into leaves the rest watched, and is watched itself once
+    /// it opens up; a watch can start with one there.
     #[cfg(target_os = "linux")]
     #[test]
-    fn a_directory_that_cannot_be_watched_leaves_the_watch_short() {
-        use std::os::unix::fs::DirBuilderExt as _;
+    fn a_directory_is_watched_once_it_can_be_looked_into() {
+        use std::os::unix::fs::PermissionsExt as _;
 
         let tree = Tree::new();
-        let (watch, mut waiter) = tree.watch();
-        assert!(watch.covers_all());
-        std::fs::DirBuilder::new()
-            .mode(0o000)
-            .create(tree.path("src/sealed"))
-            .unwrap();
+        let set_mode = |mode| {
+            let permissions = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(tree.path("src/sealed"), permissions).unwrap();
+        };
+        tree.write("src/sealed/one.rs", "\n");
+        set_mode(0o000);
         if std::fs::read_dir(tree.path("src/sealed")).is_ok() {
             eprintln!("skipped: permissions do not apply to this user");
             return;
         }
-        wakes(&mut waiter, "a directory made");
-        assert!(!watch.covers_all());
+        let (watch, mut waiter) = tree.watch();
+        assert!(watch.covers_all());
+        tree.write("src/lib.rs", "fn main() { edited(); }\n");
+        wakes(&mut waiter, "an edit beside the sealed directory");
+
+        set_mode(0o755);
+        wakes(&mut waiter, "the directory opened up");
+        tree.write("src/sealed/one.rs", "edited\n");
+        wakes(&mut waiter, "an edit in it");
+        assert!(watch.covers_all());
+    }
+
+    /// Writes to an ignored file are judged by one copy of the rules, which a changed rule
+    /// replaces.
+    #[test]
+    fn one_copy_of_the_rules_lasts_until_they_change() {
+        let tree = Tree::new();
+        let review = tree.review();
+        let copies = || -> Vec<PathBuf> {
+            let scratch = review.snapshots().git_dir().join("scratch");
+            let entries = std::fs::read_dir(scratch).into_iter().flatten();
+            entries.map(|entry| entry.unwrap().path()).collect()
+        };
+        let (_watch, mut waiter) = tree.watch();
+        tree.write("debug.log", "one\n");
+        stays_asleep(&mut waiter, "an ignored file");
+        let first = copies();
+        assert_eq!(first.len(), 1);
+        tree.write("debug.log", "two\n");
+        stays_asleep(&mut waiter, "the ignored file written again");
+        assert_eq!(copies(), first);
+
+        tree.write(".gitignore", "target/\n");
+        wakes(&mut waiter, "an ignore rule");
+        tree.write("debug.log", "three\n");
+        wakes(&mut waiter, "the file, which no rule ignores any more");
+        assert_ne!(copies(), first);
     }
 
     /// A capture reads the working tree and the index, and writes only into a private
@@ -1201,6 +1273,7 @@ mod tests {
                 common_dir: tree.path(".git"),
             },
             rules: tree.review().ignore_rules(),
+            ignores: None,
             problem: None,
             packed: Vec::new(),
             stirred: None,

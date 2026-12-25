@@ -78,7 +78,8 @@ processes left behind.
   so the listing tells git to expect files outside the sparse patterns and fails on anything
   git reports.
   Then changed files are staged, the tree written and the synthetic commit made in the archive.
-  The watch's ignore queries read such a copy too, one per walk of the tree.
+  The watch's ignore queries read such a copy too, one per walk of the tree, and one for its
+  events that lasts until the index or a `.gitignore` changes.
   The subject, the index's date and size and git's busy state are read before and after, and a
   capture is discarded when they moved.
   A capture derives no history and pins nothing: whoever builds on it holds the review, whose

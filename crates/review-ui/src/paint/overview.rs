@@ -10,7 +10,7 @@ use crate::color::Hsla;
 use crate::markdown::{self, Block, Inline, Span};
 use crate::model::loading::Activity;
 use crate::model::overview::RevisionSummary;
-use crate::model::{Model, Trust};
+use crate::model::{Model, Trust, plural};
 
 /// How many characters of a commit ID show.
 const COMMIT_ID_CHARS: usize = 10;
@@ -477,8 +477,11 @@ fn revision_row(revision: &RevisionSummary, palette: &Palette) -> RevisionRow {
         head: Piece::new(revision.head.clone(), palette.faint),
         summary: Piece::new(
             format!(
-                "{} units · {} new · {} changed since reviewed · {} reviewed",
-                revision.units, revision.new, revision.changed, revision.reviewed
+                "{} · {} new · {} changed since reviewed · {} reviewed",
+                plural(revision.units, "unit"),
+                revision.new,
+                revision.changed,
+                revision.reviewed
             ),
             palette.dim,
         ),
