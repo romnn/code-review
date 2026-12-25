@@ -10,6 +10,7 @@
 
 mod attributes;
 mod blobs;
+mod cli;
 mod compact;
 mod diff_tree;
 pub(crate) mod fetch;
@@ -29,13 +30,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 
-pub(crate) use blobs::LazyBlobReader;
 pub use blobs::{Blob, BlobReader, MAX_TEXT_BLOB_BYTES};
+pub(crate) use blobs::{LazyBatchCheck, LazyBlobReader};
 #[cfg(test)]
 pub(crate) use compact::Step;
 pub use diff_tree::{ChangeStatus, EntryType, FileMode, RawChange, RawSide};
 pub use ignore::{IgnoreRules, Ignores};
-pub(crate) use private::{LazyBatchCheck, PrivateRepo, refuse_inside};
+pub(crate) use private::{PrivateRepo, refuse_inside};
 pub(crate) use session::{GitSession, TreeMap};
 pub use snapshot::{LeftOut, WorktreeCapture};
 pub(crate) use state::IndexStamp;
@@ -1134,7 +1135,7 @@ impl Repo {
     ///
     /// Returns an error when the process cannot be started.
     pub fn blob_reader(&self) -> Result<BlobReader, Error> {
-        BlobReader::spawn(self)
+        BlobReader::open(self)
     }
 
     /// Returns the size in bytes of the object `oid`, without reading its content, which a
@@ -1646,7 +1647,7 @@ impl Repo {
     }
 
     /// Lists the remotes that have a URL, by name, with the one git fetches from as configured,
-    /// before any `insteadOf` rewrite, which [`Self::fetch_url`] applies.
+    /// before any `insteadOf` rewrite, which `fetch_url` applies.
     ///
     /// They come from the configuration, since `git remote` also lists a remote that only has
     /// other settings, such as a `remote.origin.prune` for every repository.

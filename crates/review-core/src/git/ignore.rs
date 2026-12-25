@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use super::scratch::{Objects, Scratch};
+use super::cli::ignore::IgnoreCheck;
 use super::{PrivateRepo, Repo};
 use crate::error::Error;
 
@@ -21,7 +21,13 @@ pub struct IgnoreRules {
 /// database of its own, which goes with it, so asking adds nothing to the archive.
 #[derive(Debug)]
 pub struct Ignores {
-    scratch: Scratch,
+    rules: Box<dyn JudgeIgnored>,
+}
+
+/// What git ignores of a working tree, by the rules and the index as they were at one moment.
+pub(super) trait JudgeIgnored: std::fmt::Debug + Send {
+    /// Returns those of `paths` that are ignored; see [`Ignores::ignored`].
+    fn ignored(&self, paths: &mut dyn Iterator<Item = &str>) -> Result<HashSet<String>, Error>;
 }
 
 impl IgnoreRules {
@@ -44,7 +50,7 @@ impl IgnoreRules {
     /// Returns an error for a repository without a working tree, and when git fails.
     pub fn read(&self) -> Result<Ignores, Error> {
         Ok(Ignores {
-            scratch: Scratch::new(&self.archive, &self.source, Objects::Disposable)?,
+            rules: Box::new(IgnoreCheck::new(&self.archive, &self.source)?),
         })
     }
 }
@@ -71,18 +77,6 @@ impl Ignores {
         if paths.peek().is_none() {
             return Ok(HashSet::new());
         }
-        // Exit status 1 means that none of the paths is ignored.
-        let output = Repo::run_command_with_paths(
-            self.scratch.command(),
-            &["check-ignore", "-z", "--stdin"],
-            paths.map(str::as_bytes),
-            &[0, 1],
-        )?;
-        Ok(output
-            .stdout
-            .split(|&byte| byte == 0)
-            .filter(|path| !path.is_empty())
-            .map(|path| String::from_utf8_lossy(path).into_owned())
-            .collect())
+        self.rules.ignored(&mut paths)
     }
 }
