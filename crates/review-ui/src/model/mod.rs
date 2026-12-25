@@ -552,6 +552,8 @@ pub struct Model {
     pub info: Option<review_core::ReviewInfo>,
     /// Every revision, for the overview.
     pub revisions: Vec<overview::RevisionSummary>,
+    /// The notes that lost their unit in the shown revision, for the overview.
+    pub outdated_notes: Vec<review_core::ResolvedNote>,
     /// The file tree with pending marks applied.
     pub tree: Vec<TreeNode>,
     /// The cells the tree's widest row takes, from [`crate::paint::files::tree_cells`].
@@ -756,6 +758,7 @@ impl Model {
             requested: state::Outstanding::default(),
             info: None,
             revisions: Vec::new(),
+            outdated_notes: Vec::new(),
             tree: Vec::new(),
             tree_cells: 0,
             tree_collapsed: HashSet::new(),
@@ -1289,6 +1292,9 @@ impl Model {
             (None, Some(checking)) => checking.files(self.shown_completion()),
             (None, None) => return,
         };
+        let mut notes = self.view().map(|view| view.notes()).unwrap_or_default();
+        notes.retain(review_core::ResolvedNote::is_outdated);
+        self.outdated_notes = notes;
         self.reproject(|model| {
             model.tree = review_core::tree::file_tree(&files);
             model.tree_cells =

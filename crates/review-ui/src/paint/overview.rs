@@ -2,7 +2,7 @@
 //! the commits), its progress and its revisions.
 
 use review_core::github::PullRequestState;
-use review_core::{Ancestry, BaseRef, ReviewInfo};
+use review_core::{Ancestry, BaseRef, NoteAttachment, ReviewInfo};
 
 use super::header::{Meter, meter};
 use super::{Palette, Piece, Run, Style, Styled, Weight};
@@ -24,6 +24,10 @@ pub struct Overview {
     pub progress_title: Piece,
     /// The review's progress.
     pub progress: Meter,
+    /// The `Outdated notes` section's title.
+    pub notes_title: Piece,
+    /// The notes that lost their hunk; without any, the section is left out.
+    pub notes: Vec<NoteRow>,
     /// The `Revisions` section's title.
     pub revisions_title: Piece,
     /// The revisions, newest first.
@@ -87,6 +91,15 @@ pub struct Pill {
     pub text: Piece,
     /// The background.
     pub background: Hsla,
+}
+
+/// A note that lost its hunk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoteRow {
+    /// The file it was on and the unit it was written on.
+    pub origin: Piece,
+    /// The lines of its text, under its origin.
+    pub lines: Vec<Piece>,
 }
 
 /// A commit of the reviewed range.
@@ -212,6 +225,22 @@ pub fn overview(model: &Model, palette: &Palette) -> Overview {
         about,
         progress_title: section("Progress"),
         progress: meter(palette, reviewed, total),
+        notes_title: section("Outdated notes"),
+        notes: model
+            .outdated_notes
+            .iter()
+            .filter_map(|note| match &note.attached {
+                NoteAttachment::File { path } => Some(NoteRow {
+                    origin: Piece::new(format!("{path} · {}", note.written_on), palette.dim),
+                    lines: note
+                        .text
+                        .lines()
+                        .map(|line| Piece::new(line, palette.text))
+                        .collect(),
+                }),
+                NoteAttachment::Unit { .. } => None,
+            })
+            .collect(),
         revisions_title: section("Revisions"),
         revisions: model
             .revisions

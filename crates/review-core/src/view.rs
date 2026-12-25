@@ -359,7 +359,8 @@ pub enum NoteAttachment {
     },
     /// The chain ended or split, so the note falls back to the file and is outdated.
     File {
-        /// The last path the note's unit had.
+        /// The file the note's unit was in, by its path in the viewed revision, or by its last one
+        /// when that revision does not change it.
         path: String,
     },
 }
@@ -1356,7 +1357,7 @@ impl<'h> RevisionView<'h> {
                 _ => None,
             };
             let Some(next) = next else {
-                let path = self
+                let last = self
                     .history
                     .view(current.revision())
                     .and_then(|view| {
@@ -1364,7 +1365,17 @@ impl<'h> RevisionView<'h> {
                             .map(|file| file.display_path().to_owned())
                     })
                     .unwrap_or_default();
-                return NoteAttachment::File { path };
+                let files = &self.diff.files;
+                let renamed =
+                    |file: &&FileChange| file.old.as_ref().is_some_and(|old| old.path == last);
+                let file = files
+                    .iter()
+                    .find(|file| file.display_path() == last)
+                    .or_else(|| files.iter().find(renamed));
+                let path = file.map(|file| file.display_path().to_owned());
+                return NoteAttachment::File {
+                    path: path.unwrap_or(last),
+                };
             };
             current = next;
         }
@@ -1772,11 +1783,7 @@ impl Changes<'_> {
     ///
     /// Returns [`Error::NoChangedFiles`] when no unit matches.
     pub fn units_under(&self, paths: &[String]) -> Result<Vec<UnitId>, Error> {
-        let matches = |path: &str| {
-            paths
-                .iter()
-                .any(|node| node == "." || crate::tree::is_under(path, node))
-        };
+        let matches = |path: &str| paths.iter().any(|node| crate::tree::is_under(path, node));
         let units: Vec<UnitId> = self
             .diff
             .files

@@ -984,7 +984,9 @@ run only while that comparison still has it, the same current lines at the same 
 the same reviewed lines.
 
 Notes follow the same chains. A note whose chain ends, or splits ambiguously, attaches to the file
-and is flagged as outdated, keeping its original revision and text as provenance.
+and is flagged as outdated, keeping its original revision and text as provenance. It shows at the
+top of the file's diff, and in the overview, `cr show` and `cr export` with the unit it was written
+on, also once the file has no changes left.
 
 The history is derived by applying the log's records in log order. A review keeps the history it
 last read and reads only the records appended since, applying them to it and deriving review state

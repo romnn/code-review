@@ -8,6 +8,7 @@ use std::time::Duration;
 use clap::ValueEnum;
 use color_eyre::eyre::{self, OptionExt as _, WrapErr as _};
 use review_core::github::{self, CheckoutPullRequest};
+use review_core::tree::is_under;
 use review_core::walkthrough::{partition, prompt};
 use review_core::{
     Capture, History, MarkVerdict, MoveId, ParseIdError, Recorded, Repo, Review, ReviewKey,
@@ -413,27 +414,27 @@ pub fn show(context: &Context, options: &ShowOptions) -> eyre::Result<()> {
         let selected = parts.steps.get(index).cloned().ok_or_eyre("no such step")?;
         parts.steps = vec![selected];
     }
-    let named: Option<BTreeSet<UnitId>> = match &options.file {
-        Some(path) => {
-            let paths = context.repository_paths(&review, std::slice::from_ref(path))?;
-            let units = view.units_under(&paths)?;
-            Some(units.into_iter().collect())
+    let mut outdated_notes = review_core::export::export(&view, review.key()).outdated_notes;
+    if let Some(path) = &options.file {
+        let paths = context.repository_paths(&review, std::slice::from_ref(path))?;
+        let named: BTreeSet<UnitId> = view.units_under(&paths)?.into_iter().collect();
+        for step in &mut parts.steps {
+            step.units.retain(|unit| named.contains(unit));
         }
-        None => None,
-    };
-    for step in &mut parts.steps {
-        step.units.retain(|unit| {
-            let in_file = named.as_ref().is_none_or(|units| units.contains(unit));
-            let needs_review =
-                !options.unreviewed || view.standing(*unit).is_ok_and(Standing::needs_review);
-            in_file && needs_review
-        });
+        outdated_notes.retain(|note| paths.iter().any(|path| is_under(&note.path, path)));
+    }
+    if options.unreviewed {
+        for step in &mut parts.steps {
+            step.units
+                .retain(|&unit| view.standing(unit).is_ok_and(Standing::needs_review));
+        }
     }
     parts.steps.retain(|step| !step.units.is_empty());
     let shown = render::Shown {
         key: review.key(),
         view: &view,
         parts: &parts,
+        outdated_notes: &outdated_notes,
         recorded: recorded.as_ref(),
     };
     if context.json {

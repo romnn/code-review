@@ -5,6 +5,7 @@ use std::ops::Range;
 
 use color_eyre::eyre;
 use review_core::analysis::{EntrySide, NoiseCategory, Proof, UnitKind};
+use review_core::export::OutdatedNote;
 use review_core::walkthrough::{Partition, StepKind};
 use review_core::{
     Collapse, Delta, DiffLineKind, Interdiff, LineEnding, Location, NoteAttachment, Recorded,
@@ -201,16 +202,19 @@ pub struct Shown<'a> {
     pub view: &'a RevisionView<'a>,
     /// Its units in steps, as far as the options keep them.
     pub parts: &'a Partition,
+    /// The notes that lost their unit, as far as the options keep them.
+    pub outdated_notes: &'a [OutdatedNote],
     /// What the command recorded of the checkout before showing it, if it did.
     pub recorded: Option<&'a Recorded>,
 }
 
-/// Renders the steps of a partition with each unit's change.
+/// Renders the steps of a partition with each unit's change, and the notes that lost theirs.
 pub fn show(page: &mut Page, shown: &Shown<'_>, expand: bool) -> eyre::Result<()> {
     let Shown {
         key,
         view,
         parts,
+        outdated_notes,
         recorded,
     } = *shown;
     capture(page, recorded);
@@ -281,6 +285,15 @@ pub fn show(page: &mut Page, shown: &Shown<'_>, expand: bool) -> eyre::Result<()
                 format_args!("{count} {} units collapsed", category.name()),
             );
         }
+    }
+    if !outdated_notes.is_empty() {
+        page.end_line();
+        page.styled(&[Style::Bold], "== Outdated notes ==");
+        page.end_line();
+    }
+    for note in outdated_notes {
+        let about = format_args!("  {} (written on {})", note.path, note.written_on);
+        note_lines(page, about, &note.text);
     }
     for warning in &parts.warnings {
         page.line(format_args!("warning: {warning}"));
@@ -387,18 +400,26 @@ fn render_unit(
     }
     for note in view.notes() {
         if note.attached == (NoteAttachment::Unit { unit }) {
-            let mut lines = note.text.lines();
-            page.line(format_args!(
-                "    note ({}): {}",
-                note.written_on,
-                lines.next().unwrap_or_default()
-            ));
-            for line in lines {
-                page.line(format_args!("      {line}"));
-            }
+            note_lines(
+                page,
+                format_args!("    note ({})", note.written_on),
+                &note.text,
+            );
         }
     }
     Ok(())
+}
+
+/// Writes a note after what it is `about`, its later lines indented below it.
+fn note_lines(page: &mut Page, about: fmt::Arguments<'_>, text: &str) {
+    let mut lines = text.lines();
+    page.line(format_args!(
+        "{about}: {}",
+        lines.next().unwrap_or_default()
+    ));
+    for line in lines {
+        page.line(format_args!("      {line}"));
+    }
 }
 
 /// Writes a chunk that changed since it was reviewed as what changed on top of the reviewed
@@ -559,6 +580,8 @@ pub struct ShowJson<'a> {
     filtered: &'a [String],
     title: Option<String>,
     steps: Vec<StepJson>,
+    /// The notes that lost their unit, which no step has.
+    outdated_notes: &'a [OutdatedNote],
     warnings: Vec<String>,
 }
 
@@ -567,6 +590,7 @@ pub fn show_json<'a>(shown: &Shown<'a>) -> eyre::Result<ShowJson<'a>> {
         key,
         view,
         parts,
+        outdated_notes,
         recorded,
     } = *shown;
     let notes = view.notes();
@@ -627,6 +651,7 @@ pub fn show_json<'a>(shown: &Shown<'a>) -> eyre::Result<ShowJson<'a>> {
         filtered: recorded.map_or(&[], |recorded| recorded.filtered.as_slice()),
         title: parts.title.clone(),
         steps,
+        outdated_notes,
         warnings: parts.warnings.clone(),
     })
 }

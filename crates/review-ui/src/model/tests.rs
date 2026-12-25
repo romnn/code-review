@@ -18958,6 +18958,80 @@ fn recorded_checkout(dir: &Path, stale: bool) -> (Host, std::path::PathBuf) {
     (Host::opening(loaded, settings()), repo)
 }
 
+/// A note whose hunk split shows at the top of its file's diff, saying which unit it was written
+/// on, and in the overview, which still has it once the file has no changes left.
+#[test]
+fn a_note_that_lost_its_hunk_still_shows() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git_in(&repo, &["init", "--quiet", "--initial-branch=main"]);
+    std::fs::write(repo.join("a.rs"), statements(&[], "0")).unwrap();
+    git_in(&repo, &["add", "--all"]);
+    git_in(&repo, &["commit", "--quiet", "-m", "base"]);
+    git_in(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    let data = dir.path().join("data");
+    let checkout = || review_core::Repo::discover(&repo).unwrap();
+    {
+        let review = Review::open_checkout(&data, checkout()).unwrap();
+        std::fs::write(repo.join("a.rs"), statements(&[10, 11, 12], "1")).unwrap();
+        review.refresh().unwrap();
+        let history = review.history().unwrap();
+        let view = history.current_view().unwrap();
+        let unit = view.units_of_file("a.rs")[0];
+        review
+            .note(
+                &view,
+                unit,
+                indoc! {"
+            must stay
+            positive"},
+            )
+            .unwrap();
+    }
+    let overview = |host: &Host| {
+        let palette = crate::paint::Palette::of(host.model());
+        let notes = crate::paint::overview::overview(host.model(), &palette).notes;
+        notes
+            .into_iter()
+            .map(|note| {
+                let lines: Vec<String> = note.lines.into_iter().map(|line| line.text).collect();
+                (note.origin.text, lines)
+            })
+            .collect::<Vec<_>>()
+    };
+
+    // On its hunk, the note is no news for the overview.
+    let loaded = crate::launch::open_checkout(&data, checkout()).unwrap();
+    let mut host = Host::open_loaded(loaded, settings());
+    host.settle();
+    assert_eq!(note_tags(host.model()), ["note · revision 1"]);
+    assert_eq!(overview(&host), []);
+
+    std::fs::write(repo.join("a.rs"), statements(&[10, 12], "1")).unwrap();
+    host.update(Model::changed);
+    host.settle();
+    let texts = row_texts(&host);
+    assert!(
+        texts[1..].starts_with(&[
+            "must stay [outdated note · u1-0000]".to_owned(),
+            "positive".to_owned()
+        ]),
+        "the note leads the file's diff: {texts:#?}"
+    );
+    let kept = [(
+        "a.rs · u1-0000".to_owned(),
+        ["must stay", "positive"].map(str::to_owned).to_vec(),
+    )];
+    assert_eq!(overview(&host), kept);
+
+    std::fs::write(repo.join("a.rs"), statements(&[], "0")).unwrap();
+    host.update(Model::changed);
+    host.settle();
+    assert_eq!(file_paths(&host.model().tree), Vec::<&str>::new());
+    assert_eq!(overview(&host), kept);
+}
+
 /// Runs the jobs that verify the review behind its pending view: the replay and the confirmed
 /// capture in the background lane, and the lookup of the pull request on a thread of its own,
 /// landing each while every other job waits, until the verified review waits for its frame.

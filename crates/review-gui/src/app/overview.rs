@@ -227,6 +227,19 @@ impl ReviewApp {
             .child(progress_meter(content.progress, cell, |counts| {
                 piece(row(), counts)
             }))
+            .when(!content.notes.is_empty(), |body| {
+                body.child(self.section(row(), content.notes_title))
+            })
+            .children(content.notes.into_iter().map(|note| {
+                v_flex()
+                    .py(px(GRID))
+                    .child(shown(row(), note.origin))
+                    .children(
+                        note.lines
+                            .into_iter()
+                            .map(|line| shown(row(), line).pl(px(GRID * 4.0))),
+                    )
+            }))
             .child(self.section(row(), content.revisions_title))
             .children(content.revisions.into_iter().map(|revision| {
                 let line = row();

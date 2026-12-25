@@ -1107,6 +1107,60 @@ fn show_on_a_clean_main_says_nothing_is_to_review() -> eyre::Result<()> {
     Ok(())
 }
 
+/// A note whose hunk split or went away shows after the changes, in `cr show` and its `--json`,
+/// with the file it was on and the unit it was written on, and only for the files asked for.
+#[test]
+fn show_keeps_a_note_that_lost_its_hunk() -> eyre::Result<()> {
+    let base = indoc! {"
+        one
+        two
+        three
+        four
+    "};
+    let text = indoc! {"
+        must stay
+        positive"};
+    let changed = base
+        .replace("one", "1")
+        .replace("two", "2")
+        .replace("three", "3");
+    let files = [("a.txt", base), ("b.txt", "b\n")];
+    let repo_dir = repo_with_change(&files, &[("a.txt", &changed), ("b.txt", "c\n")])?;
+    let data_dir = tempfile::tempdir()?;
+    let (repo, data) = (repo_dir.path(), data_dir.path());
+    let first = cr_json(repo, data, &["show", "--file", "a.txt"])?;
+    let unit = shown_ids(&first).concat();
+    cr(repo, data, &["note", &unit, text])?;
+
+    // The middle line is as it was before, which leaves two hunks.
+    write_files(repo, &[("a.txt", &changed.replace("2\n", "two\n"))])?;
+    let shown = cr(repo, data, &["show", "--color", "never"])?;
+    let section = formatdoc! {"
+
+        == Outdated notes ==
+          a.txt (written on {unit}): must stay
+              positive
+    "};
+    assert!(shown.ends_with(&section), "{shown}");
+    let json = cr_json(repo, data, &["show"])?;
+    let note = serde_json::json!({
+        "path": "a.txt", "written_on": unit, "text": text,
+    });
+    assert_eq!(json["outdated_notes"], serde_json::json!([note]));
+    let kept = |file: &str| -> eyre::Result<Option<usize>> {
+        let json = cr_json(repo, data, &["show", "--file", file])?;
+        Ok(json["outdated_notes"].as_array().map(Vec::len))
+    };
+    assert_eq!((kept("a.txt")?, kept("b.txt")?), (Some(1), Some(0)));
+
+    // Nothing of the file's changes is left.
+    write_files(repo, &[("a.txt", base)])?;
+    let shown = cr(repo, data, &["show", "--color", "never"])?;
+    assert!(shown.ends_with(&section), "{shown}");
+    assert_eq!(kept(".")?, Some(1));
+    Ok(())
+}
+
 /// Reviewed code, paths and notes print with their control characters as codes, by the rule the
 /// apps show them by, so none erases, reorders or makes up a line of the output, whichever
 /// command prints them; only `cr`'s own styles are escapes, and `--json` has the text as it is.

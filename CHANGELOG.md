@@ -30,6 +30,10 @@
 - **A partial clone's remote is found.** After `git clone --filter=blob:none`, `cr` did not see the
   remote, so it looked up no pull request, and with a second remote it compared with the local
   default branch, which hid unpushed commits.
+- **A note stays when its hunk goes.** A note disappeared from the apps and `cr show` as soon as its
+  hunk split, merged with another or went away. It now shows at the top of its file's diff as
+  outdated, and in the overview and `cr show`, also once the file has no changes left. In
+  `cr show --json` it is under `outdated_notes`.
 - **`cr show | head` ends quietly.** A command whose reader stopped reading ended in a crash report.
 
 ## v0.4.1

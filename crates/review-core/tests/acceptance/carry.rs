@@ -1349,7 +1349,8 @@ fn merged_chunks_reopen_and_notes_keep_provenance() -> eyre::Result<()> {
     Ok(())
 }
 
-/// A reviewed chunk that splits in two reopens both parts, and its note falls back to the file.
+/// A reviewed chunk that splits in two reopens both parts, and its note falls back to the file,
+/// whatever the file is named later.
 #[test]
 fn split_chunk_reopens() -> eyre::Result<()> {
     let repo = TestRepo::new()?;
@@ -1394,6 +1395,18 @@ fn split_chunk_reopens() -> eyre::Result<()> {
     );
     let notes = history.view(second)?.notes();
     assert!(notes[0].is_outdated());
+
+    // The note follows its file's rename, so it stays with the file's changes.
+    repo.git(&["mv", "src/lib.rs", "src/core.rs"])?;
+    repo.commit("rename")?;
+    let third = refresh(&review)?;
+    let notes = review.history()?.view(third)?.notes();
+    assert_that!(
+        notes[0].attached,
+        eq(&NoteAttachment::File {
+            path: "src/core.rs".to_owned()
+        })
+    );
     Ok(())
 }
 
