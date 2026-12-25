@@ -6834,6 +6834,7 @@ dependencies = [
  "mimalloc",
  "review-core",
  "review-tui",
+ "review-ui",
  "serde",
  "serde_json",
  "tempfile",

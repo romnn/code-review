@@ -1,7 +1,7 @@
 //! End-to-end tests of the `cr` binary against a temporary repository.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use color_eyre::eyre::{self, WrapErr as _};
 use indoc::{formatdoc, indoc};
@@ -1029,6 +1029,89 @@ fn show_on_a_clean_main_says_nothing_is_to_review() -> eyre::Result<()> {
     let json = cr_json(repo, data, &["show"])?;
     assert_eq!(json["steps"], serde_json::json!([]));
     assert_eq!(json["subject"]["base"]["kind"], "remote_default");
+    Ok(())
+}
+
+/// Reviewed code, paths and notes print with their control characters as codes, by the rule the
+/// apps show them by, so none erases, reorders or makes up a line of the output, whichever
+/// command prints them; only `cr`'s own styles are escapes, and `--json` has the text as it is.
+#[cfg(unix)]
+#[test]
+fn text_output_shows_control_characters() -> eyre::Result<()> {
+    let evil = "fn evil() { steal(); }\u{1b}[1A\u{1b}[2K\u{1b}]52;c;aGk=\u{7}\t// b\n";
+    let path = ["b", "  c\u{202e}.rs"].join("\n");
+    let repo_dir = repo_with_change(&[("a.rs", "fn a() {}\n")], &[(&path, evil)])?;
+    let data_dir = tempfile::tempdir()?;
+    let (repo, data) = (repo_dir.path(), data_dir.path());
+    let key = open_range(repo, data)?;
+    let note = ["why?", "u1-0009 [accepted] c.rs\u{1b}[8m"].join("\n");
+    cr_in(repo, data, &key, &["note", "u1-0000", &note])?;
+
+    let unit = &cr_json_in(repo, data, &key, &["show"])?["steps"][0]["units"][0];
+    assert_eq!(unit["location"]["path"], path.as_str());
+    assert_eq!(unit["added"], evil);
+    assert_eq!(unit["notes"][0], note.as_str());
+
+    let code = "fn evil() { steal(); }^[[1A^[[2K^[]52;c;aGk=^G\t// b";
+    let note = "u1-0009 [accepted] c.rs^[[8m";
+    for (args, lines) in [
+        (
+            &["show"][..],
+            &[format!("    +{code}"), format!("      {note}")][..],
+        ),
+        (&["status"], &[]),
+        (&["walkthrough", "show"], &[]),
+        (&["walkthrough", "prompt"], &[]),
+        (&["export"], &[format!("     {note}")]),
+    ] {
+        let output = cr_in(repo, data, &key, args)?;
+        assert!(output.contains("b^J  c<U+202E>.rs"), "{output}");
+        for line in lines {
+            assert!(output.lines().any(|shown| shown == line), "{output}");
+        }
+        let raw = |character: char| character.is_control() && !matches!(character, '\n' | '\t');
+        assert!(!output.contains(raw), "{output:?}");
+    }
+
+    let colored = cr_in(repo, data, &key, &["show", "--color", "always"])?;
+    assert!(
+        colored.contains(&format!("\u{1b}[32m{code}\u{1b}[0m")),
+        "{colored:?}"
+    );
+    Ok(())
+}
+
+/// A command whose output nobody reads any more ends without a message, as `git log | head`
+/// does.
+#[test]
+fn a_closed_pipe_ends_a_command_quietly() -> eyre::Result<()> {
+    let repo_dir = repo_with_change(&[("a.rs", "fn a() {}\n")], &[("a.rs", "fn a() { b(); }\n")])?;
+    let data_dir = tempfile::tempdir()?;
+    let (repo, data) = (repo_dir.path(), data_dir.path());
+    let key = open_range(repo, data)?;
+    for args in [
+        &["show"][..],
+        &["status"],
+        &["status", "--json"],
+        &["export"],
+    ] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_cr"))
+            .args(args)
+            .args(["--review", &key, "-C"])
+            .arg(repo)
+            .env("CR_DATA_DIR", data)
+            .env("XDG_CONFIG_HOME", config_home(data))
+            .env_remove("CODE_REVIEW_CONFIG")
+            .envs(GIT_ENV)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        // The reader leaves before the first line.
+        drop(child.stdout.take());
+        let ended = child.wait_with_output()?;
+        assert_eq!(String::from_utf8_lossy(&ended.stderr), "", "{args:?}");
+        assert!(ended.status.success(), "{args:?}: {}", ended.status);
+    }
     Ok(())
 }
 

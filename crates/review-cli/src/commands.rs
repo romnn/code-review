@@ -15,8 +15,9 @@ use review_core::{
 };
 use serde::Serialize;
 
+use crate::output::{self, Page};
 use crate::reference::Reference;
-use crate::render::{self, Painter};
+use crate::render;
 use crate::{ColorChoice, ExportFormat, GlobalOptions};
 
 /// How long looking up the checked-out branch's pull request with `gh` may take.
@@ -47,7 +48,8 @@ pub struct Context {
     /// IDs are known to be its own.
     named: bool,
     json: bool,
-    painter: Painter,
+    /// Whether text output is colored.
+    color: bool,
     /// Which units still need review in every view the commands read.
     policy: ReviewPolicy,
 }
@@ -67,9 +69,7 @@ impl Context {
                 review: Some(review.key().as_str().to_owned()),
                 named: true,
                 json: options.json,
-                painter: Painter {
-                    color: color_enabled(options),
-                },
+                color: color_enabled(options),
                 policy: policy(options),
             });
         }
@@ -81,14 +81,13 @@ impl Context {
             )
             .ok_or_eyre("cannot find a data directory; pass --data-dir")?,
         };
-        let color = color_enabled(options);
         Ok(Self {
             data_dir,
             repo_dir: options.repo.clone(),
             review: options.review.clone(),
             named: options.review.is_some(),
             json: options.json,
-            painter: Painter { color },
+            color: color_enabled(options),
             policy: policy(options),
         })
     }
@@ -237,9 +236,24 @@ fn demo_request(options: &GlobalOptions) -> eyre::Result<Option<review_core::dem
     })
 }
 
+/// Prints `text` on a line of its own.
+fn say(text: impl std::fmt::Display) -> eyre::Result<()> {
+    let mut page = Page::new(false);
+    page.line(text);
+    page.print()
+}
+
+/// A document on a page of its own.
+fn document(lines: &[String]) -> Page {
+    let mut page = Page::new(false);
+    for line in lines {
+        page.line(line);
+    }
+    page
+}
+
 fn print_json<T: Serialize>(value: &T) -> eyre::Result<()> {
-    println!("{}", serde_json::to_string_pretty(value)?);
-    Ok(())
+    output::print(&format!("{}\n", serde_json::to_string_pretty(value)?))
 }
 
 /// Returns the view of the revision `revision` names in `review`; without one, of the
@@ -298,8 +312,9 @@ pub fn open(context: &Context, target: Option<&str>, worktree: Option<&str>) -> 
             status,
         });
     }
-    print!("{}", render::open_summary(review.key(), &recorded, &status));
-    Ok(())
+    let mut page = Page::new(context.color);
+    render::open_summary(&mut page, review.key(), &recorded, &status);
+    page.print()
 }
 
 /// The document `cr status --json` prints.
@@ -334,9 +349,10 @@ pub fn status(context: &Context, revision: Option<&RevisionReference>) -> eyre::
             status,
         });
     }
-    print!("{}", render::capture(recorded.as_ref()));
-    print!("{}", render::status(review.key(), &status));
-    Ok(())
+    let mut page = Page::new(context.color);
+    render::capture(&mut page, recorded.as_ref());
+    render::status(&mut page, review.key(), &status);
+    page.print()
 }
 
 /// What `cr show` renders.
@@ -388,8 +404,9 @@ pub fn show(context: &Context, options: &ShowOptions) -> eyre::Result<()> {
     if context.json {
         return print_json(&render::show_json(&shown)?);
     }
-    print!("{}", render::show(&shown, options.expand, context.painter)?);
-    Ok(())
+    let mut page = Page::new(context.color);
+    render::show(&mut page, &shown, options.expand)?;
+    page.print()
 }
 
 #[derive(Serialize)]
@@ -556,8 +573,11 @@ fn print_marked(
                 .collect(),
         });
     }
-    println!("marked {} units {}", marked.len(), verdict.name());
-    Ok(())
+    say(format_args!(
+        "marked {} units {}",
+        marked.len(),
+        verdict.name()
+    ))
 }
 
 pub fn note(context: &Context, unit: &str, text: &str) -> eyre::Result<()> {
@@ -574,8 +594,7 @@ pub fn note(context: &Context, unit: &str, text: &str) -> eyre::Result<()> {
     if context.json {
         return print_json(&serde_json::json!({ "unit": unit, "note": text }));
     }
-    println!("noted {unit}");
-    Ok(())
+    say(format_args!("noted {unit}"))
 }
 
 pub fn drop_review(context: &Context, review: &str) -> eyre::Result<()> {
@@ -584,8 +603,7 @@ pub fn drop_review(context: &Context, review: &str) -> eyre::Result<()> {
     if context.json {
         return print_json(&serde_json::json!({ "dropped": key }));
     }
-    println!("dropped {key}");
-    Ok(())
+    say(format_args!("dropped {key}"))
 }
 
 pub fn export(
@@ -601,22 +619,20 @@ pub fn export(
     if context.json || format == ExportFormat::Json {
         return print_json(&exported);
     }
-    print!("{}", exported.to_markdown());
-    Ok(())
+    document(&exported.to_markdown()).print()
 }
 
 pub fn walkthrough_prompt(context: &Context) -> eyre::Result<()> {
     let Shown { review, recorded } = context.load_shown(None)?;
     let history = review.history()?;
-    let text = prompt(
+    let page = document(&prompt(
         &pick_view(context, &review, &history, None, recorded.as_ref())?,
         review.key(),
-    );
+    ));
     if context.json {
-        return print_json(&serde_json::json!({ "prompt": text }));
+        return print_json(&serde_json::json!({ "prompt": page.text() }));
     }
-    print!("{text}");
-    Ok(())
+    page.print()
 }
 
 pub fn walkthrough_import(context: &Context, file: &Path) -> eyre::Result<()> {
@@ -634,8 +650,9 @@ pub fn walkthrough_import(context: &Context, file: &Path) -> eyre::Result<()> {
     if context.json {
         return print_json(&serde_json::json!({ "imported_for_revision": revision }));
     }
-    println!("imported a walkthrough for revision {revision}");
-    Ok(())
+    say(format_args!(
+        "imported a walkthrough for revision {revision}"
+    ))
 }
 
 pub fn walkthrough_show(
@@ -649,8 +666,9 @@ pub fn walkthrough_show(
     if context.json {
         return print_json(&render::partition_json(review.key(), &parts));
     }
-    print!("{}", render::partition(&view, &parts));
-    Ok(())
+    let mut page = Page::new(context.color);
+    render::partition(&mut page, &view, &parts);
+    page.print()
 }
 
 pub fn watch(context: &Context, interval: u64, count: Option<u64>) -> eyre::Result<()> {
@@ -666,19 +684,17 @@ pub fn watch(context: &Context, interval: u64, count: Option<u64>) -> eyre::Resu
                     .status();
                 let number = render::tagged(review.key(), recorded.number);
                 if context.json {
-                    println!(
-                        "{}",
-                        serde_json::to_string(&serde_json::json!({
-                            "revision": number,
-                            "recorded": recorded,
-                            "status": status,
-                        }))?
-                    );
+                    let polled = serde_json::json!({
+                        "revision": number,
+                        "recorded": recorded,
+                        "status": status,
+                    });
+                    output::print(&format!("{polled}\n"))?;
                 } else {
-                    println!(
+                    say(format_args!(
                         "New revision {number}: {} new and {} changed units",
                         status.total.new, status.total.changed
-                    );
+                    ))?;
                 }
             }
             Ok(_) => {}
@@ -748,7 +764,7 @@ mod tests {
             review: None,
             named: false,
             json: false,
-            painter: Painter { color: false },
+            color: false,
             policy: ReviewPolicy::MARKS_ONLY,
         };
         let history = review.history()?;

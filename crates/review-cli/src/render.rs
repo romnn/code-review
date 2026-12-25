@@ -1,6 +1,6 @@
 //! Text and JSON rendering of reviews.
 
-use std::fmt::Write as _;
+use std::fmt;
 use std::ops::Range;
 
 use color_eyre::eyre;
@@ -12,78 +12,38 @@ use review_core::{
     SinceReviewed, SplitLine, Standing, Status, Subject, Tagged, UnitId, UnitState, filtered_note,
     split_line_ending,
 };
+use review_ui::paint::display::display_width;
 use serde::Serialize;
 
-/// Applies ANSI styles when color is enabled.
-#[derive(Debug, Clone, Copy)]
-pub struct Painter {
-    pub color: bool,
-}
+use crate::output::{Page, Style};
 
-impl Painter {
-    fn paint(self, code: &str, text: &str) -> String {
-        if self.color {
-            format!("\x1b[{code}m{text}\x1b[0m")
-        } else {
-            text.to_owned()
-        }
-    }
-
-    fn red(self, text: &str) -> String {
-        self.paint("31", text)
-    }
-
-    fn green(self, text: &str) -> String {
-        self.paint("32", text)
-    }
-
-    fn yellow(self, text: &str) -> String {
-        self.paint("33", text)
-    }
-
-    fn bold(self, text: &str) -> String {
-        self.paint("1", text)
-    }
-
-    fn dim(self, text: &str) -> String {
-        self.paint("2", text)
-    }
-}
-
-pub fn open_summary(key: &ReviewKey, recorded: &Recorded, status: &Status) -> String {
-    let mut out = String::new();
+pub fn open_summary(page: &mut Page, key: &ReviewKey, recorded: &Recorded, status: &Status) {
     let verb = if recorded.created {
         "recorded"
     } else {
         "unchanged at"
     };
-    // Writing to a `String` cannot fail.
-    writeln!(
-        out,
+    page.line(format_args!(
         "{key}: {verb} revision {} (base {}, head {})",
         tagged(key, recorded.number),
         recorded.base.short(),
         recorded.head.short()
-    )
-    .ok();
-    out.push_str(&capture(Some(recorded)));
+    ));
+    capture(page, Some(recorded));
     if recorded.merge_bases.len() > 1 {
-        writeln!(
-            out,
+        page.line(format_args!(
             "warning: {} merge bases; using the first, {}",
             recorded.merge_bases.len(),
             recorded.base.short()
-        )
-        .ok();
+        ));
     }
-    out.push_str(&totals(status));
-    out
+    page.line(totals(status));
 }
 
 fn totals(status: &Status) -> String {
     let total = &status.total;
     format!(
-        "{} units: {} new, {} changed since reviewed, {} reviewed, {} accepted, {} flagged, {} approved automatically; collapsed: {} noise, {} formatting-only, {} moved\n",
+        "{} units: {} new, {} changed since reviewed, {} reviewed, {} accepted, {} flagged, {} approved automatically; collapsed: {} noise, {} formatting-only, {} moved",
         total.units,
         total.new,
         total.changed,
@@ -104,19 +64,16 @@ pub fn tagged<T>(key: &ReviewKey, id: T) -> Tagged<T> {
 
 /// Says what a recorded capture of a working tree was of, and which files it could not
 /// capture; nothing for a revision recorded otherwise.
-pub fn capture(recorded: Option<&Recorded>) -> String {
-    let mut out = String::new();
+pub fn capture(page: &mut Page, recorded: Option<&Recorded>) {
     let Some(recorded) = recorded else {
-        return out;
+        return;
     };
-    // Writing to a `String` cannot fail.
     if let Some(subject) = &recorded.subject {
-        writeln!(out, "{}", subject.summary()).ok();
+        page.line(subject.summary());
     }
     if let Some(note) = filtered_note(recorded.filtered.len()) {
-        writeln!(out, "{note}").ok();
+        page.line(note);
     }
-    out
 }
 
 /// Says why a revision has nothing to review, from what its capture was of when it is one.
@@ -127,52 +84,42 @@ fn nothing_to_review(recorded: Option<&Recorded>) -> String {
     }
 }
 
-pub fn status(key: &ReviewKey, status: &Status) -> String {
-    let mut out = format!(
+pub fn status(page: &mut Page, key: &ReviewKey, status: &Status) {
+    page.line(format_args!(
         "revision {}: {}",
         tagged(key, status.revision),
         totals(status)
-    );
-    let width = status
-        .files
-        .iter()
-        .map(|file| file.path.len())
-        .max()
-        .unwrap_or(4)
-        .max(4);
-    // Writing to a `String` cannot fail.
-    writeln!(
-        out,
-        "\n{:<width$}  {:>5} {:>7} {:>8} {:>8} {:>7} {:>4} {:>5}",
+    ));
+    let paths = status.files.iter().map(|file| display_width(&file.path));
+    let width = paths.max().unwrap_or(4).max(4);
+    page.end_line();
+    page.line(format_args!(
+        "{:<width$}  {:>5} {:>7} {:>8} {:>8} {:>7} {:>4} {:>5}",
         "file", "new", "changed", "reviewed", "accepted", "flagged", "auto", "noise"
-    )
-    .ok();
+    ));
     for file in &status.files {
         let counts = &file.counts;
-        writeln!(
-            out,
-            "{:<width$}  {:>5} {:>7} {:>8} {:>8} {:>7} {:>4} {:>5}",
-            file.path,
+        page.add(&file.path);
+        page.line(format_args!(
+            "{:pad$}  {:>5} {:>7} {:>8} {:>8} {:>7} {:>4} {:>5}",
+            "",
             counts.new,
             counts.changed,
             counts.reviewed,
             counts.accepted,
             counts.flagged,
             counts.auto_approved,
-            counts.noise
-        )
-        .ok();
+            counts.noise,
+            pad = width - display_width(&file.path),
+        ));
     }
-    out
 }
 
-pub fn partition(view: &RevisionView<'_>, parts: &Partition) -> String {
-    let mut out = String::new();
-    // Writing to a `String` cannot fail.
+pub fn partition(page: &mut Page, view: &RevisionView<'_>, parts: &Partition) {
     if let (Some(title), Some(written_for)) = (&parts.title, parts.written_for) {
-        writeln!(out, "{title} (written for revision {written_for})").ok();
+        page.line(format_args!("{title} (written for revision {written_for})"));
     } else {
-        writeln!(out, "default order (no walkthrough imported)").ok();
+        page.line("default order (no walkthrough imported)");
     }
     for (index, step) in parts.steps.iter().enumerate() {
         let reviewed = step
@@ -180,22 +127,19 @@ pub fn partition(view: &RevisionView<'_>, parts: &Partition) -> String {
             .iter()
             .filter(|&&unit| view.standing(unit).is_ok_and(Standing::is_reviewed))
             .count();
-        writeln!(
-            out,
+        page.line(format_args!(
             "{:>3}. {} [{reviewed}/{}]",
             index + 1,
             step.title,
             step.units.len()
-        )
-        .ok();
-        if !step.why.is_empty() {
-            writeln!(out, "     {}", step.why).ok();
+        ));
+        for line in step.why.lines() {
+            page.line(format_args!("     {line}"));
         }
     }
     for warning in &parts.warnings {
-        writeln!(out, "warning: {warning}").ok();
+        page.line(format_args!("warning: {warning}"));
     }
-    out
 }
 
 /// A unit's standing as its line shows it: its review state, or that it was approved
@@ -262,36 +206,34 @@ pub struct Shown<'a> {
 }
 
 /// Renders the steps of a partition with each unit's change.
-pub fn show(shown: &Shown<'_>, expand: bool, painter: Painter) -> eyre::Result<String> {
+pub fn show(page: &mut Page, shown: &Shown<'_>, expand: bool) -> eyre::Result<()> {
     let Shown {
         key,
         view,
         parts,
         recorded,
     } = *shown;
-    let mut out = capture(recorded);
+    capture(page, recorded);
     let record = view.record();
-    // Writing to a `String` cannot fail.
-    writeln!(
-        out,
+    page.line(format_args!(
         "revision {} (base {}, head {})",
         tagged(key, view.number()),
         record.map_or("?", |record| record.base.short()),
         record.map_or("?", |record| record.head.short())
-    )
-    .ok();
+    ));
     if view.unit_ids().is_empty() {
-        writeln!(out, "{}", nothing_to_review(recorded)).ok();
+        page.line(nothing_to_review(recorded));
     }
     for (index, step) in parts.steps.iter().enumerate() {
-        writeln!(
-            out,
-            "\n{}",
-            painter.bold(&format!("== {}. {} ==", index + 1, step.title))
-        )
-        .ok();
-        if !step.why.is_empty() {
-            writeln!(out, "{}", painter.dim(&step.why)).ok();
+        page.end_line();
+        page.styled(
+            &[Style::Bold],
+            format_args!("== {}. {} ==", index + 1, step.title),
+        );
+        page.end_line();
+        for line in step.why.lines() {
+            page.styled(&[Style::Dim], line);
+            page.end_line();
         }
         let mut hidden_formatting = 0;
         let mut hidden_approved = 0;
@@ -302,17 +244,15 @@ pub fn show(shown: &Shown<'_>, expand: bool, painter: Painter) -> eyre::Result<S
             let since = view.since_reviewed(unit)?;
             match view.collapse(unit)? {
                 Some(Collapse::Noise(category)) if !expand => hidden_noise.push(category),
-                _ if since.is_some() => {
-                    render_unit(&mut out, view, tagged(key, unit), since, painter)?;
-                }
+                _ if since.is_some() => render_unit(page, view, tagged(key, unit), since)?,
                 Some(Collapse::FormattingOnly) if !expand => {
                     hidden_formatting += 1;
                     hidden_approved += usize::from(view.standing(unit)? == Standing::AutoApproved);
                 }
                 Some(Collapse::Moved(_)) if !expand => {
-                    render_move_line(&mut out, view, tagged(key, unit), painter)?;
+                    render_move_line(page, view, tagged(key, unit))?;
                 }
-                _ => render_unit(&mut out, view, tagged(key, unit), since, painter)?,
+                _ => render_unit(page, view, tagged(key, unit), since)?,
             }
         }
         if hidden_formatting > 0 {
@@ -321,14 +261,11 @@ pub fn show(shown: &Shown<'_>, expand: bool, painter: Painter) -> eyre::Result<S
                 all if all == hidden_formatting => ", approved automatically".to_owned(),
                 some => format!(", {some} approved automatically"),
             };
-            writeln!(
-                out,
-                "  {}",
-                painter.dim(&format!(
-                    "{hidden_formatting} formatting-only units hidden{approved}"
-                ))
-            )
-            .ok();
+            dim_line(
+                page,
+                "  ",
+                format_args!("{hidden_formatting} formatting-only units hidden{approved}"),
+            );
         }
         hidden_noise.sort();
         let mut categories = hidden_noise.clone();
@@ -338,25 +275,30 @@ pub fn show(shown: &Shown<'_>, expand: bool, painter: Painter) -> eyre::Result<S
                 .iter()
                 .filter(|&&noise| noise == category)
                 .count();
-            writeln!(
-                out,
-                "  {}",
-                painter.dim(&format!("{count} {} units collapsed", category.name()))
-            )
-            .ok();
+            dim_line(
+                page,
+                "  ",
+                format_args!("{count} {} units collapsed", category.name()),
+            );
         }
     }
     for warning in &parts.warnings {
-        writeln!(out, "warning: {warning}").ok();
+        page.line(format_args!("warning: {warning}"));
     }
-    Ok(out)
+    Ok(())
+}
+
+/// Writes `text`, dim, on a line of its own after `indent`.
+fn dim_line(page: &mut Page, indent: &str, text: impl fmt::Display) {
+    page.add(indent);
+    page.styled(&[Style::Dim], text);
+    page.end_line();
 }
 
 fn render_move_line(
-    out: &mut String,
+    page: &mut Page,
     view: &RevisionView<'_>,
     tagged: Tagged<UnitId>,
-    painter: Painter,
 ) -> eyre::Result<()> {
     let unit = tagged.id;
     let state = standing_label(view, unit)?;
@@ -365,49 +307,36 @@ fn render_move_line(
         _ => None,
     }
     .unwrap_or_else(|| "collapsed".to_owned());
-    // Writing to a `String` cannot fail.
-    writeln!(
-        out,
-        "  {tagged} [{state}] {} {}",
-        location_text(&view.location(unit)?),
-        painter.dim(&description)
-    )
-    .ok();
+    let location = location_text(&view.location(unit)?);
+    dim_line(
+        page,
+        &format!("  {tagged} [{state}] {location} "),
+        description,
+    );
     Ok(())
 }
 
 /// Writes a unit; `since` is what it shows when it changed since it was reviewed.
 fn render_unit(
-    out: &mut String,
+    page: &mut Page,
     view: &RevisionView<'_>,
     tagged: Tagged<UnitId>,
     since: Option<SinceReviewed<'_>>,
-    painter: Painter,
 ) -> eyre::Result<()> {
     let unit = tagged.id;
     let record = view.unit(unit)?;
-    let label = standing_label(view, unit)?;
-    let label = if view.standing(unit)?.is_reviewed() {
-        painter.dim(&label)
-    } else {
-        painter.yellow(&label)
-    };
-    // Writing to a `String` cannot fail.
-    writeln!(
-        out,
-        "  {} [{label}] {}",
-        painter.bold(&tagged.to_string()),
-        location_text(&view.location(unit)?)
-    )
-    .ok();
+    let reviewed = view.standing(unit)?.is_reviewed();
+    page.add("  ");
+    page.styled(&[Style::Bold], tagged);
+    page.add(" [");
+    let tone = if reviewed { Style::Dim } else { Style::Yellow };
+    page.styled(&[tone], standing_label(view, unit)?);
+    page.line(format_args!("] {}", location_text(&view.location(unit)?)));
     match (&record.kind, since) {
-        (UnitKind::Chunk(_), Some(SinceReviewed::Delta(delta))) => {
-            render_delta(out, &delta, painter);
-        }
+        (UnitKind::Chunk(_), Some(SinceReviewed::Delta(delta))) => render_delta(page, &delta),
         (UnitKind::Chunk(chunk), since) => {
             // A unit that counts as reviewed, as one only reformatted since may, needs no reason
             // for showing whole.
-            let reviewed = view.standing(unit)?.is_reviewed();
             if let Some(SinceReviewed::Whole(reopened)) = since.filter(|_| !reviewed) {
                 let why = match reopened {
                     Reopened::TargetMoved => "the target branch moved since it was reviewed",
@@ -419,65 +348,54 @@ fn render_unit(
                     }
                     Reopened::Flagged => "changed since it was flagged",
                 };
-                writeln!(
-                    out,
-                    "    {}",
-                    painter.dim(&format!("{why}; the whole change:"))
-                )
-                .ok();
+                dim_line(page, "    ", format_args!("{why}; the whole change:"));
             }
-            render_lines(
-                out,
-                &chunk.removed,
-                &chunk.removed_highlights(),
-                '-',
-                painter,
-            );
-            render_lines(out, &chunk.added, &chunk.added_highlights(), '+', painter);
+            render_lines(page, &chunk.removed, &chunk.removed_highlights(), '-');
+            render_lines(page, &chunk.added, &chunk.added_highlights(), '+');
             if chunk.whitespace_only && !record.formatting_only() {
-                writeln!(
-                    out,
-                    "    {}",
-                    painter.dim("(whitespace only; not proven equivalent)")
-                )
-                .ok();
+                dim_line(page, "    ", "(whitespace only; not proven equivalent)");
             }
         }
         (UnitKind::File(_), _) => {
-            writeln!(out, "    {}", view.describe(unit)?.unwrap_or_default()).ok();
+            page.line(format_args!(
+                "    {}",
+                view.describe(unit)?.unwrap_or_default()
+            ));
         }
     }
     for found in &view.moves_touching(unit) {
         let description = found.describe_for(unit).unwrap_or_default();
         if found.target.unit == unit {
-            writeln!(
-                out,
-                "    {}",
-                painter.dim(&format!("{description}; edits:"))
-            )
-            .ok();
+            dim_line(page, "    ", format_args!("{description}; edits:"));
             if let Some(inner) = found.inner() {
-                render_diff_lines(out, &inner, painter);
+                render_diff_lines(page, &inner);
             }
         } else {
-            writeln!(out, "    {}", painter.dim(&description)).ok();
+            dim_line(page, "    ", description);
         }
     }
     for copied in view.copies_into(unit) {
         let (lines, origin) = (&copied.location, &copied.origin);
-        writeln!(
-            out,
-            "    {}",
-            painter.dim(&format!(
+        dim_line(
+            page,
+            "    ",
+            format_args!(
                 "lines {}-{} copied from {}:{}-{}",
                 lines.line, lines.end_line, origin.path, origin.line, origin.end_line
-            ))
-        )
-        .ok();
+            ),
+        );
     }
     for note in view.notes() {
         if note.attached == (NoteAttachment::Unit { unit }) {
-            writeln!(out, "    note ({}): {}", note.written_on, note.text).ok();
+            let mut lines = note.text.lines();
+            page.line(format_args!(
+                "    note ({}): {}",
+                note.written_on,
+                lines.next().unwrap_or_default()
+            ));
+            for line in lines {
+                page.line(format_args!("      {line}"));
+            }
         }
     }
     Ok(())
@@ -486,7 +404,7 @@ fn render_unit(
 /// Writes a chunk that changed since it was reviewed as what changed on top of the reviewed
 /// change: each changed run's reviewed and current lines, with up to [`DELTA_CONTEXT`] of the
 /// lines the same as reviewed around it, and a count of the others.
-fn render_delta(out: &mut String, delta: &Delta<'_>, painter: Painter) {
+fn render_delta(page: &mut Page, delta: &Delta<'_>) {
     let current = delta.after;
     let lines: Vec<&str> = current.added.split_inclusive('\n').collect();
     let start = current.new.start;
@@ -498,35 +416,19 @@ fn render_delta(out: &mut String, delta: &Delta<'_>, painter: Painter) {
         let head = if index == 0 { 0 } else { DELTA_CONTEXT };
         let tail = if run.is_some() { DELTA_CONTEXT } else { 0 };
         if kept.len() > head + tail + 1 {
-            render_lines(
-                out,
-                &kept.get(..head).unwrap_or_default().concat(),
-                &[],
-                ' ',
-                painter,
-            );
+            let before = kept.get(..head).unwrap_or_default().concat();
+            render_lines(page, &before, &[], ' ');
             let hidden = kept.len() - head - tail;
-            // Writing to a `String` cannot fail.
-            writeln!(
-                out,
-                "    {}",
-                painter.dim(&format!("⋯ {hidden} lines as reviewed"))
-            )
-            .ok();
-            render_lines(
-                out,
-                &kept.get(kept.len() - tail..).unwrap_or_default().concat(),
-                &[],
-                ' ',
-                painter,
-            );
+            dim_line(page, "    ", format_args!("⋯ {hidden} lines as reviewed"));
+            let after = kept.get(kept.len() - tail..).unwrap_or_default().concat();
+            render_lines(page, &after, &[], ' ');
         } else {
-            render_lines(out, &kept.concat(), &[], ' ', painter);
+            render_lines(page, &kept.concat(), &[], ' ');
         }
         if let Some(run) = run {
             let run = run.to_chunk();
-            render_lines(out, &run.removed, &run.removed_highlights(), '-', painter);
-            render_lines(out, &run.added, &run.added_highlights(), '+', painter);
+            render_lines(page, &run.removed, &run.removed_highlights(), '-');
+            render_lines(page, &run.added, &run.added_highlights(), '+');
             line = run.new.end();
         }
     }
@@ -537,18 +439,20 @@ fn render_delta(out: &mut String, delta: &Delta<'_>, painter: Painter) {
 const DELTA_CONTEXT: usize = 3;
 
 /// Writes the lines of a move's inner diff.
-fn render_diff_lines(out: &mut String, diff: &SideDiff, painter: Painter) {
+fn render_diff_lines(page: &mut Page, diff: &SideDiff) {
     for line in &diff.lines {
-        let text = format!("{}{}", line.text, crlf_marker(line.ending));
-        let rendered = match line.kind {
-            DiffLineKind::Same => format!("       {text}"),
-            DiffLineKind::Old => painter.red(&format!("     - {text}")),
-            DiffLineKind::New => painter.green(&format!("     + {text}")),
+        let (styles, sign): (&[Style], _) = match line.kind {
+            DiffLineKind::Same => (&[], ' '),
+            DiffLineKind::Old => (&[Style::Red], '-'),
+            DiffLineKind::New => (&[Style::Green], '+'),
         };
-        // Writing to a `String` cannot fail.
-        writeln!(out, "{rendered}").ok();
+        page.styled(
+            styles,
+            format_args!("     {sign} {}{}", line.text, crlf_marker(line.ending)),
+        );
+        page.end_line();
         if line.ending == LineEnding::Missing {
-            writeln!(out, "       {}", painter.dim(NO_FINAL_NEWLINE)).ok();
+            dim_line(page, "       ", NO_FINAL_NEWLINE);
         }
     }
 }
@@ -566,45 +470,17 @@ fn crlf_marker(ending: LineEnding) -> &'static str {
 }
 
 /// Writes the lines of one chunk side with `sign`, highlights, and line-ending markers.
-fn render_lines(
-    out: &mut String,
-    text: &str,
-    highlights: &[Range<usize>],
-    sign: char,
-    painter: Painter,
-) {
-    for line in highlighted_lines(text, highlights, painter) {
-        let rendered = format!("{sign}{}{}", line.text, crlf_marker(line.ending));
-        let colored = match sign {
-            '-' => painter.red(&rendered),
-            '+' => painter.green(&rendered),
-            _ => rendered,
-        };
-        // Writing to a `String` cannot fail.
-        writeln!(out, "    {colored}").ok();
-        if line.ending == LineEnding::Missing {
-            writeln!(out, "    {}", painter.dim(NO_FINAL_NEWLINE)).ok();
-        }
-    }
-}
-
-/// A rendered line and how it ended.
-struct RenderedLine {
-    text: String,
-    ending: LineEnding,
-}
-
-/// Splits `text` into lines without terminators, with the highlighted byte ranges emphasized.
-fn highlighted_lines(
-    text: &str,
-    highlights: &[Range<usize>],
-    painter: Painter,
-) -> Vec<RenderedLine> {
-    let mut lines = Vec::new();
+fn render_lines(page: &mut Page, text: &str, highlights: &[Range<usize>], sign: char) {
+    let (plain, highlighted): (&[Style], &[Style]) = match sign {
+        '-' => (&[Style::Red], &[Style::Red, Style::Inverse]),
+        '+' => (&[Style::Green], &[Style::Green, Style::Inverse]),
+        _ => (&[], &[Style::Inverse]),
+    };
     let mut offset = 0;
     for line in text.split_inclusive('\n') {
         let SplitLine { content, ending } = split_line_ending(line);
-        let mut rendered = String::new();
+        page.add("    ");
+        page.styled(plain, sign);
         let mut position = 0;
         for range in highlights {
             let start = range.start.saturating_sub(offset).min(content.len());
@@ -612,23 +488,23 @@ fn highlighted_lines(
             if range.end <= offset || start >= end || start < position {
                 continue;
             }
-            let (Some(before), Some(highlighted)) =
+            let (Some(before), Some(changed)) =
                 (content.get(position..start), content.get(start..end))
             else {
                 continue;
             };
-            rendered.push_str(before);
-            rendered.push_str(&painter.paint("7", highlighted));
+            page.styled(plain, before);
+            page.styled(highlighted, changed);
             position = end;
         }
-        rendered.push_str(content.get(position..).unwrap_or_default());
-        lines.push(RenderedLine {
-            text: rendered,
-            ending,
-        });
+        let rest = content.get(position..).unwrap_or_default();
+        page.styled(plain, format_args!("{rest}{}", crlf_marker(ending)));
+        page.end_line();
+        if ending == LineEnding::Missing {
+            dim_line(page, "    ", NO_FINAL_NEWLINE);
+        }
         offset += line.len();
     }
-    lines
 }
 
 /// One unit in `cr show --json`.
@@ -805,13 +681,13 @@ mod tests {
     use super::*;
 
     fn rendered(text: &str, sign: char) -> String {
-        let mut out = String::new();
-        render_lines(&mut out, text, &[], sign, Painter { color: false });
-        out
+        let mut page = Page::new(false);
+        render_lines(&mut page, text, &[], sign);
+        page.text().to_owned()
     }
 
     /// A missing final newline and CRLF terminators get explicit markers, so changing only the
-    /// line ending never renders as two identical lines, and lone carriage returns are kept.
+    /// line ending never renders as two identical lines, and lone carriage returns show.
     #[test]
     fn line_endings_are_visible() {
         assert_eq!(rendered("value\n", '-'), "    -value\n");
@@ -823,6 +699,6 @@ mod tests {
             "}
         );
         assert_eq!(rendered("value\r\n", '+'), "    +value␍\n");
-        assert_eq!(rendered("value\r\r\n", '+'), "    +value\r␍\n");
+        assert_eq!(rendered("value\r\r\n", '+'), "    +value^M␍\n");
     }
 }

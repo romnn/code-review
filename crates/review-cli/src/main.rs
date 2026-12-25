@@ -3,6 +3,7 @@
 mod app;
 mod commands;
 mod config;
+mod output;
 mod reference;
 mod render;
 
