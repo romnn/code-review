@@ -62,22 +62,11 @@ impl FetchRepo {
 
     /// Makes what `source` has known here, so that a fetch asks the remote only for the rest.
     ///
-    /// Git dates an object of `source` anew when it writes one equal to it here, so nothing may
-    /// be written here but packs, which is how private repositories keep what they fetch.
-    ///
-    /// A clone without its whole history or without some of its objects, a partial one, lends
-    /// nothing: the remote would leave out what such a clone only seems to have.
+    /// Git dates an object of `source` anew when it writes one equal to it here, so a fetch
+    /// keeps what it receives as a pack, and nothing else may be written here.
     pub(crate) fn borrow(&self, source: &Repo) -> Result<(), Error> {
-        let objects = source.common_dir().join("objects");
-        let packs = crate::store::entries(&objects.join("pack"))?;
-        let partial = packs
-            .iter()
-            .any(|path| path.extension().is_some_and(|kind| kind == "promisor"));
-        if partial || !source.has_whole_history()? {
-            return Ok(());
-        }
         let alternates = self.private.objects().join("info/alternates");
-        let line = format!("{}\n", objects.display());
+        let line = format!("{}\n", source.common_dir().join("objects").display());
         std::fs::write(&alternates, line).map_err(|err| Error::io("write", &alternates, err))
     }
 
@@ -94,11 +83,16 @@ impl FetchRepo {
         options: &[&str],
     ) -> Result<(), Error> {
         let mut args: Vec<String> = [
+            "-c",
+            "fetch.unpackLimit=1",
+            "-c",
+            "transfer.unpackLimit=1",
             "fetch",
             "--quiet",
             "--no-tags",
             "--no-write-fetch-head",
             "--no-recurse-submodules",
+            "--no-write-commit-graph",
             "--no-filter",
             "--refmap=",
         ]

@@ -114,17 +114,14 @@ pub(crate) const COMMAND_CONFIG: [&str; 6] = [
 
 /// Configuration every git command run in a private repository gets besides
 /// [`COMMAND_CONFIG`], after the clone's so that it wins: the repository collects no garbage on
-/// its own and keeps no reflogs, so what it holds and for how long is cr's decision, and it keeps
-/// what it fetches as a pack (see [`FetchRepo::borrow`]).
-const PRIVATE_CONFIG: [&str; 8] = [
+/// its own and keeps no reflogs, so what it holds and for how long is cr's decision.
+const PRIVATE_CONFIG: [&str; 6] = [
     "-c",
     "gc.auto=0",
     "-c",
     "maintenance.auto=false",
     "-c",
     "core.logAllRefUpdates=false",
-    "-c",
-    "fetch.unpackLimit=1",
 ];
 
 /// The attributes that say whether a file is generated.
@@ -179,9 +176,11 @@ const CONFIG_ENV: [&str; 6] = [
 /// Keys of the clone's configuration, by name, or by section for a name ending in `.`, that a
 /// private repository's commands never take: those that describe the clone's own repository,
 /// the includes already read, the hooks configuration defines, which `core.hooksPath` does not
-/// turn off, the filter drivers, which no command cr runs may start, and the setting
-/// `core.fsync` replaced, which has git warn on every command.
-const UNSHARED_CONFIG: [&str; 9] = [
+/// turn off, the filter drivers and the command that lists the refs of a borrowed repository,
+/// which no command cr runs may start, and the setting `core.fsync` replaced, which has git warn
+/// on every command.
+const UNSHARED_CONFIG: [&str; 10] = [
+    "core.alternaterefscommand",
     "core.bare",
     "core.fsyncobjectfiles",
     "core.repositoryformatversion",
