@@ -106,7 +106,7 @@ mod pull_requests {
     use review_core::{BranchIdentity, Error, Repo, Review, ReviewTarget};
 
     use super::feature_repo;
-    use crate::common::git_in;
+    use crate::common::{TestRepo, git_in};
 
     /// A repository environment whose `gh` is a shell script running `body`, ahead of `PATH`.
     fn fake_gh(repo: &mut Repo, scratch: &std::path::Path, body: &str) -> eyre::Result<()> {
@@ -228,6 +228,70 @@ mod pull_requests {
         expect_that!(recorded.base.as_str(), eq(pushed.as_str()));
         expect_that!(recorded.head.as_str(), eq(pushed.as_str()));
         expect_that!(fetch.exists(), eq(true));
+        Ok(())
+    }
+
+    /// A pull request that is no longer open is compared with the commit the forge keeps as its
+    /// base: a merge commit put its head into the branch it merged into, which may be deleted
+    /// since.
+    #[gtest]
+    fn a_merged_pull_request_still_shows_its_changes() -> eyre::Result<()> {
+        let test = feature_repo()?;
+        let head = test.git(&["rev-parse", "feature"])?;
+        let base = test.git(&["rev-parse", "main"])?;
+        let scratch = tempfile::tempdir()?;
+        let forge = scratch.path().join("forge.git");
+        let forge_path = forge.to_string_lossy();
+        test.git(&["clone", "-q", "--bare", ".", &forge_path])?;
+        git_in(&forge, &["update-ref", "refs/heads/develop", &base])?;
+        git_in(&forge, &["update-ref", "refs/pull/7/head", &head])?;
+        let url = "https://example.invalid/owner/repo.git";
+        let rewrite = format!("url.{forge_path}.insteadOf");
+        test.git(&["remote", "add", "origin", url])?;
+        test.git(&["config", &rewrite, url])?;
+        let mut repo = Repo::discover(test.path())?;
+        answering_gh(&mut repo, scratch.path(), "feature")?;
+        let target = ReviewTarget::parse("https://example.invalid/owner/repo/pull/7", &repo)?;
+        let review = Review::open(test.data_dir(), repo.clone(), target.clone())?;
+        expect_that!(review.refresh()?.base.as_str(), eq(base.as_str()));
+
+        // It merges with a merge commit, which contains the head, during the review.
+        let tree = git_in(&forge, &["rev-parse", &format!("{head}^{{tree}}")])?;
+        let merge = [
+            "commit-tree",
+            &tree,
+            "-p",
+            &base,
+            "-p",
+            &head,
+            "-m",
+            "merge",
+        ];
+        let merged = git_in(&forge, &merge)?;
+        git_in(&forge, &["update-ref", "refs/heads/develop", &merged])?;
+        let json = pull_request_json("feature", "MERGED");
+        let answers = formatdoc! {r#"
+            if [ "$1" = api ]; then
+                echo '{{"base":{{"sha":"{base}"}}}}'
+            else
+                echo '{json}'
+            fi
+        "#};
+        fake_gh(&mut repo, scratch.path(), &answers)?;
+        expect_that!(review.refresh()?.created, eq(false));
+
+        // Another clone, without any of its commits, opens it once its base branch is gone.
+        git_in(&forge, &["update-ref", "-d", "refs/heads/develop"])?;
+        let clone = TestRepo::new()?;
+        clone.write("unrelated.rs", "fn unrelated() {}\n")?;
+        clone.commit("unrelated")?;
+        clone.git(&["remote", "add", "origin", url])?;
+        clone.git(&["config", &rewrite, url])?;
+        let mut repo = Repo::discover(clone.path())?;
+        fake_gh(&mut repo, scratch.path(), &answers)?;
+        let recorded = Review::open(clone.data_dir(), repo, target)?.refresh()?;
+        expect_that!(recorded.base.as_str(), eq(base.as_str()));
+        expect_that!(recorded.head.as_str(), eq(head.as_str()));
         Ok(())
     }
 

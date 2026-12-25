@@ -870,7 +870,8 @@ impl Review {
                 let info = github::view(&self.repo, &url)?;
                 let parsed = github::parse_url(&info.url)
                     .ok_or_else(|| Error::InvalidTarget(info.url.clone()))?;
-                let refs = github::PullRequestRefs::new(&self.repo, &parsed, &info.base_ref_name)?;
+                let base = github::base_of(&self.repo, &parsed, &info)?;
+                let refs = github::PullRequestRefs::new(&self.repo, &parsed, base)?;
                 let input = self.pull_request_input(&refs, last.as_ref(), &admit)?;
                 self.record_revision_reporting(
                     input,
