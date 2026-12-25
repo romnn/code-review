@@ -664,9 +664,9 @@ pub struct Model {
     /// Marks, decisions on trust and captures waiting for the engine, saved one at a time in
     /// order.
     saves: VecDeque<marks::Save>,
-    /// The unit whose ID is copied once its capture is recorded, unless something else is
-    /// copied first.
-    copying: Option<UnitId>,
+    /// How many copies were asked for: a unit ID that waited for its capture to be recorded is
+    /// copied only while nothing was asked for since.
+    copies: u64,
     /// Whether a mark or a decision on trust is being saved.
     saving: bool,
     /// Whether a revocation takes effect in the engine's language servers' owner, whose record
@@ -813,7 +813,7 @@ impl Model {
             pulls: pulls::Pulls::default(),
             replaced: None,
             saves: VecDeque::new(),
-            copying: None,
+            copies: 0,
             saving: false,
             revoking: false,
             config_edits: VecDeque::new(),
