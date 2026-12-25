@@ -1,6 +1,7 @@
 //! Ref transactions in a private repository.
 
-use super::{PrivateRepo, Repo};
+use super::PrivateRepo;
+use super::cli::Cli;
 use crate::error::Error;
 use crate::ids::ObjectId;
 
@@ -42,9 +43,9 @@ impl PrivateRepo {
 
     /// Runs `git update-ref --stdin -z` on the NUL-separated commands of `input`.
     fn ref_transaction(&self, input: &[u8]) -> Result<(), Error> {
-        let mut command = self.repo().command();
-        self.repo().durable(&mut command);
-        Repo::run_command_with_input(
+        let mut command = self.repo().cli.command();
+        self.repo().cli.durable(&mut command);
+        Cli::run_command_with_input(
             command,
             &["update-ref", "--no-deref", "--stdin", "-z"],
             input,

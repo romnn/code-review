@@ -45,6 +45,7 @@ pub(super) trait SizeBlobs: Send {
 /// makes those objects local.
 pub struct BlobReader {
     blobs: Box<dyn ReadBlobs>,
+    // Fields drop in order, so the reader ends before the review may be let go.
     #[expect(
         dead_code,
         reason = "it holds the review whose archive it reads open for as long as it reads"
@@ -55,7 +56,7 @@ pub struct BlobReader {
 impl BlobReader {
     pub(super) fn open(repo: &Repo) -> Result<Self, Error> {
         Ok(Self {
-            blobs: Box::new(BatchReader::spawn(repo)?),
+            blobs: Box::new(BatchReader::spawn(&repo.cli)?),
             lease: repo.lease.clone(),
         })
     }
@@ -137,7 +138,7 @@ impl LazyBatchCheck {
         let sizes = if let Some(sizes) = self.sizes.as_mut() {
             sizes
         } else {
-            let Ok(check) = BatchCheck::spawn(&self.repo) else {
+            let Ok(check) = BatchCheck::spawn(&self.repo.cli) else {
                 return HashMap::new();
             };
             self.sizes.insert(Box::new(check))

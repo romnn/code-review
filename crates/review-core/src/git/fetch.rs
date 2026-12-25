@@ -2,12 +2,13 @@
 //!
 //! A pull request's commits, and the history a shallow clone lacks to find a merge base, are
 //! fetched into a repository of cr's own whose commands run as the reviewed clone's do (see
-//! [`Repo::clone_context`]), so it reaches remotes as the reviewed repository does.
+//! [`Cli::clone_context`]), so it reaches remotes as the reviewed repository does.
 //! Only the endpoints a review records are imported from it into the review's archive; the
 //! rest of what it fetched goes with it.
 
 use std::path::Path;
 
+use super::cli::Cli;
 use super::{PrivateRepo, RefEntry, Repo};
 use crate::error::Error;
 use crate::ids::ObjectId;
@@ -19,25 +20,7 @@ impl Repo {
         remote: &str,
         refs: &[&str],
     ) -> Result<Vec<RefEntry>, Error> {
-        let mut command = self.git();
-        self.prepare_remote(&mut command);
-        let output = Self::run_command(
-            command,
-            ["ls-remote", "--refs", "--", remote]
-                .into_iter()
-                .chain(refs.iter().copied()),
-        )?;
-        String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .filter_map(|line| line.split_once('\t'))
-            .filter(|&(_, name)| refs.contains(&name))
-            .map(|(target, name)| {
-                Ok(RefEntry {
-                    name: name.to_owned(),
-                    target: ObjectId::parse(target)?,
-                })
-            })
-            .collect()
+        self.cli.advertised_refs(remote, refs)
     }
 }
 
@@ -103,16 +86,21 @@ impl FetchRepo {
         .collect();
         args.push(remote.to_owned());
         args.extend(refspecs.iter().cloned());
-        let mut command = self.repo().git();
-        self.repo().prepare_remote(&mut command);
-        Repo::run_command(command, args)?;
+        let mut command = self.repo().cli.git();
+        self.repo().policy().prepare_remote(&mut command);
+        Cli::run_command(command, args)?;
         Ok(())
     }
 
     /// Copies the history of `tips` the shallow `source` holds, with where it stops, so that
     /// the history can be deepened here.
     pub(crate) fn seed(&self, source: &Repo, tips: &[ObjectId]) -> Result<(), Error> {
-        super::private::copy_pack(source, self.repo(), &["--revs"], super::object_lines(tips))?;
+        super::private::copy_pack(
+            source,
+            self.repo(),
+            &["--revs"],
+            super::cli::object_lines(tips),
+        )?;
         let shallow = source.common_dir().join("shallow");
         let target = self.private.path().join("shallow");
         std::fs::copy(&shallow, &target).map_err(|err| Error::io("copy", &shallow, err))?;

@@ -1,12 +1,16 @@
 //! Looking up attributes as a commit's `.gitattributes` files set them.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Command;
 
-use super::Repo;
-use super::version::Version;
+use super::run::nul_terminated;
+use super::{Cli, Version};
 use crate::error::Error;
 use crate::ids::ObjectId;
+
+/// The attributes that say whether a file is generated.
+const GENERATED_ATTRIBUTES: [&str; 2] = ["linguist-generated", "diff"];
 
 /// Has `run` look up `attributes` as the `.gitattributes` files of `commit` set them, giving it
 /// a command of the repository `command` makes commands for and the arguments of a
@@ -15,7 +19,7 @@ use crate::ids::ObjectId;
 /// # Errors
 ///
 /// Returns an error when git cannot read the commit.
-pub(super) fn check_at<T>(
+pub(in crate::git) fn check_at<T>(
     version: Version,
     command: impl Fn() -> Command,
     commit: &ObjectId,
@@ -50,7 +54,7 @@ impl CommitIndex {
             path: std::env::temp_dir().join(name),
         };
         index.select(&mut command);
-        Repo::run_command(command, ["read-tree", commit.as_str()])?;
+        Cli::run_command(command, ["read-tree", commit.as_str()])?;
         Ok(index)
     }
 
@@ -75,6 +79,83 @@ impl Drop for CommitIndex {
     }
 }
 
+impl Cli {
+    pub(in crate::git) fn generated_attributes(
+        &self,
+        rev: &ObjectId,
+        paths: &[&str],
+    ) -> Result<HashMap<String, bool>, Error> {
+        if paths.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let input = nul_terminated(paths.iter().map(|path| path.as_bytes()));
+        let output = check_at(
+            self.version,
+            || self.command(),
+            rev,
+            &GENERATED_ATTRIBUTES,
+            |command, args| {
+                Self::run_command_with_input_tracked(
+                    command,
+                    args,
+                    &input,
+                    &[0],
+                    #[cfg(test)]
+                    self.child_counter(),
+                )
+            },
+        )??;
+        Ok(parse_generated_attributes(&output.stdout))
+    }
+
+    pub(in crate::git) fn generated_attributes_bounded(
+        &self,
+        rev: &ObjectId,
+        paths: &[&str],
+        max_stdout_bytes: usize,
+    ) -> Option<HashMap<String, bool>> {
+        if paths.is_empty() {
+            return Some(HashMap::new());
+        }
+        let input = nul_terminated(paths.iter().map(|path| path.as_bytes()));
+        let stdout = check_at(
+            self.version,
+            || self.command(),
+            rev,
+            &GENERATED_ATTRIBUTES,
+            |command, args| {
+                Self::run_command_with_input_bounded(
+                    command,
+                    args,
+                    &input,
+                    max_stdout_bytes,
+                    #[cfg(test)]
+                    self.child_counter(),
+                )
+            },
+        )
+        .ok()??;
+        Some(parse_generated_attributes(&stdout))
+    }
+}
+
+/// Parses `check-attr -z` output (`path NUL attribute NUL value NUL`) into whether each path is
+/// generated: `linguist-generated` set or true, or `diff` unset.
+fn parse_generated_attributes(stdout: &[u8]) -> HashMap<String, bool> {
+    let mut generated: HashMap<String, bool> = HashMap::new();
+    let fields: Vec<&[u8]> = stdout.split(|&byte| byte == 0).collect();
+    let (records, _) = fields.as_chunks::<3>();
+    for [path, attribute, value] in records {
+        let path = String::from_utf8_lossy(path).into_owned();
+        let is_generated = matches!(
+            (*attribute, *value),
+            (b"linguist-generated", b"set" | b"true") | (b"diff", b"unset")
+        );
+        *generated.entry(path).or_default() |= is_generated;
+    }
+    generated
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -84,6 +165,7 @@ mod tests {
     use color_eyre::eyre;
 
     use super::*;
+    use crate::git::Repo;
     use crate::testing;
 
     /// Returns when each file below `dir` was last modified.
@@ -125,7 +207,7 @@ mod tests {
         let mut index = None;
         let output = check_at(
             Version::OLDEST,
-            || repo.command(),
+            || repo.cli.command(),
             &commit,
             &["filter"],
             |command, args| {
@@ -134,7 +216,7 @@ mod tests {
                     .find(|(name, _)| *name == "GIT_INDEX_FILE")
                     .and_then(|(_, path)| path.map(PathBuf::from));
                 let paths: [&[u8]; 2] = [b"in/a.rs", b"out/deep/a.key"];
-                Repo::run_command_with_paths(command, args, paths, &[0])
+                Cli::run_command_with_paths(command, args, paths, &[0])
             },
         )??;
 

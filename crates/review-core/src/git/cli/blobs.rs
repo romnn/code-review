@@ -3,8 +3,8 @@
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 
+use super::Cli;
 use crate::error::Error;
-use crate::git::Repo;
 use crate::git::blobs::{Blob, MAX_TEXT_BLOB_BYTES, ReadBlobs};
 use crate::ids::ObjectId;
 
@@ -14,7 +14,7 @@ enum Process {
         stdin: ChildStdin,
         stdout: BufReader<ChildStdout>,
         #[cfg(test)]
-        permit: Option<crate::git::ChildPermit>,
+        permit: Option<super::ChildPermit>,
     },
     Closed,
 }
@@ -32,8 +32,8 @@ pub(in crate::git) struct BatchReader {
 }
 
 impl BatchReader {
-    pub(in crate::git) fn spawn(repo: &Repo) -> Result<Self, Error> {
-        let mut child = repo
+    pub(in crate::git) fn spawn(cli: &Cli) -> Result<Self, Error> {
+        let mut child = cli
             .command()
             .args(["cat-file", "--batch"])
             .stdin(Stdio::piped())
@@ -46,7 +46,7 @@ impl BatchReader {
                 source,
             })?;
         #[cfg(test)]
-        let permit = repo.acquire_child_permit();
+        let permit = cli.acquire_child_permit();
         let Some(stdin) = child.stdin.take() else {
             drop(child.kill());
             drop(child.wait());
@@ -230,6 +230,7 @@ mod tests {
     use color_eyre::eyre;
 
     use super::*;
+    use crate::git::Repo;
     use crate::testing;
 
     /// Dropping or terminating a [`BatchReader`] while `git cat-file --batch` is blocked writing a
@@ -244,7 +245,7 @@ mod tests {
 
         // Write a request whose 256 KiB response exceeds the stdout pipe buffer and drop unread.
         {
-            let mut reader = BatchReader::spawn(&repo)?;
+            let mut reader = BatchReader::spawn(&repo.cli)?;
             if let Process::Alive { stdin, .. } = &mut reader.process {
                 writeln!(stdin, "{large_oid}")?;
                 stdin.flush()?;
@@ -252,7 +253,7 @@ mod tests {
         }
 
         // Repeat with explicit `terminate()`, confirming the process marks itself closed and reaps.
-        let mut reader = BatchReader::spawn(&repo)?;
+        let mut reader = BatchReader::spawn(&repo.cli)?;
         if let Process::Alive { stdin, .. } = &mut reader.process {
             writeln!(stdin, "{large_oid}")?;
             stdin.flush()?;

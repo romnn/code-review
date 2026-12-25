@@ -118,15 +118,11 @@ impl Repo {
     ///
     /// Returns an error when git cannot run or prints output the engine cannot parse.
     pub fn head(&self) -> Result<Head, Error> {
-        let branch = match self.run_text(["symbolic-ref", "--quiet", "HEAD"]) {
-            Ok(name) => Some(
-                name.strip_prefix("refs/heads/")
-                    .map_or_else(|| name.clone(), str::to_owned),
-            ),
-            // Exit status 1: `HEAD` is detached.
-            Err(Error::CommandFailed { .. }) => None,
-            Err(err) => return Err(err),
-        };
+        // A detached `HEAD` is no symbolic ref.
+        let branch = self.cli.symbolic_ref("HEAD")?.map(|name| {
+            name.strip_prefix("refs/heads/")
+                .map_or_else(|| name.clone(), str::to_owned)
+        });
         Ok(Head {
             branch,
             commit: self.ref_target("HEAD")?,
@@ -139,32 +135,15 @@ impl Repo {
     ///
     /// Returns an error when git cannot run or prints output the engine cannot parse.
     pub fn branch_identity(&self, branch: &str) -> Result<BranchIdentity, Error> {
-        // `git config --get-regexp` exits with 1 when nothing matches.
-        let output = Self::run_command_with_paths(
-            self.command(),
-            &[
-                "config",
-                "-z",
-                "--get-regexp",
-                r"^(branch\..*\.(remote|merge|pushremote)|remote\.pushdefault)$",
-            ],
-            [],
-            &[0, 1],
-        )?;
-        // Records of `key NL value NUL`, keys with the section and the variable in lowercase
-        // and the branch as it is; the last value of a key wins, as in git.
+        let settings = self
+            .cli
+            .config_matching(r"^(branch\..*\.(remote|merge|pushremote)|remote\.pushdefault)$")?;
+        // The last value of a key wins, as in git.
         let value = |key: &str| {
-            output
-                .stdout
-                .split(|&byte| byte == 0)
-                .filter_map(|record| {
-                    let text = std::str::from_utf8(record).ok()?;
-                    let (name, value) = text.split_once('\n')?;
-                    (name == key).then(|| value.to_owned())
-                })
-                .next_back()
+            let mut named = settings.iter().filter(|(name, _)| name == key);
+            named.next_back().map(|(_, value)| value.clone())
         };
-        let upstream = match self.ref_target(&format!("refs/heads/{branch}@{{upstream}}"))? {
+        let upstream = match self.cli.upstream(branch)? {
             Some(upstream) => Some(upstream),
             None => match self.default_remote()? {
                 Some(remote) => self.ref_target(&format!("refs/remotes/{remote}/{branch}"))?,

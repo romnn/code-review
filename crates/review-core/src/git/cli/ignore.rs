@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 
+use super::Cli;
 use crate::error::Error;
 use crate::git::ignore::JudgeIgnored;
 use crate::git::scratch::{Objects, Scratch};
@@ -23,7 +24,7 @@ impl IgnoreCheck {
 impl JudgeIgnored for IgnoreCheck {
     fn ignored(&self, paths: &mut dyn Iterator<Item = &str>) -> Result<HashSet<String>, Error> {
         // Exit status 1 means that none of the paths is ignored.
-        let output = Repo::run_command_with_paths(
+        let output = Cli::run_command_with_paths(
             self.scratch.command(),
             &["check-ignore", "-z", "--stdin"],
             paths.map(str::as_bytes),

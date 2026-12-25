@@ -9,8 +9,9 @@ use std::process::Command;
 
 use serde::Serialize;
 
+use super::cli::{Cli, check_at};
 use super::scratch::{Objects, Scratch};
-use super::{Busy, PrivateRepo, Repo, attributes, path_text};
+use super::{Busy, PrivateRepo, Repo, path_text};
 use crate::error::Error;
 use crate::ids::ObjectId;
 
@@ -162,9 +163,9 @@ impl PrivateRepo {
     ///
     /// Returns an error when git cannot write the tree or the commit.
     pub(crate) fn empty_tree_commit(&self) -> Result<ObjectId, Error> {
-        let mut hash_object = self.repo().command();
-        self.repo().durable(&mut hash_object);
-        let tree = Repo::run_command_with_input(
+        let mut hash_object = self.repo().cli.command();
+        self.repo().cli.durable(&mut hash_object);
+        let tree = Cli::run_command_with_input(
             hash_object,
             &["hash-object", "-w", "-t", "tree", "--stdin"],
             &[],
@@ -182,8 +183,8 @@ impl PrivateRepo {
         parent: Option<&ObjectId>,
         message: &str,
     ) -> Result<ObjectId, Error> {
-        let mut commit_tree = self.repo().command();
-        self.repo().durable(&mut commit_tree);
+        let mut commit_tree = self.repo().cli.command();
+        self.repo().cli.durable(&mut commit_tree);
         commit_tree.envs(SNAPSHOT_ENV);
         let mut args = vec![
             "-c".to_owned(),
@@ -196,7 +197,7 @@ impl PrivateRepo {
         if let Some(parent) = parent {
             args.extend(["-p".to_owned(), parent.as_str().to_owned()]);
         }
-        let commit = Repo::run_command(commit_tree, args)?;
+        let commit = Cli::run_command(commit_tree, args)?;
         Ok(ObjectId::parse(
             String::from_utf8_lossy(&commit.stdout).trim(),
         )?)
@@ -257,7 +258,7 @@ impl PrivateRepo {
             .collect();
         if !removed.is_empty() {
             tracing::info_span!("update_index_remove", count = removed.len()).in_scope(|| {
-                Repo::run_command_with_paths(
+                Cli::run_command_with_paths(
                     scratch.command(),
                     &["update-index", "--force-remove", "-z", "--stdin"],
                     removed,
@@ -281,7 +282,7 @@ impl PrivateRepo {
         // Every object the index names is here, so writing the tree checks that the tree has
         // all it reaches.
         let tree = tracing::info_span!("write_tree")
-            .in_scope(|| Repo::run_command(scratch.command(), ["write-tree"]))?;
+            .in_scope(|| Cli::run_command(scratch.command(), ["write-tree"]))?;
         let tree = ObjectId::parse(String::from_utf8_lossy(&tree.stdout).trim())?;
         Ok(WorktreeTree {
             tree,
@@ -318,7 +319,7 @@ fn add<'a>(scratch: &Scratch, paths: &[&'a [u8]]) -> Result<Vec<&'a [u8]>, Error
         "--stdin",
     ];
     let given = paths.iter().copied();
-    match Repo::run_command_with_paths(scratch.command(), &args, given, &[0]) {
+    match Cli::run_command_with_paths(scratch.command(), &args, given, &[0]) {
         Ok(_) => Ok(Vec::new()),
         Err(Error::CommandFailed { stderr, .. })
             if stderr.contains("Unable to process path")
@@ -344,7 +345,7 @@ fn add<'a>(scratch: &Scratch, paths: &[&'a [u8]]) -> Result<Vec<&'a [u8]>, Error
 /// only there would run.
 #[tracing::instrument(skip_all)]
 fn changed_paths(scratch: &Scratch) -> Result<Changed, Error> {
-    let modified = Repo::run_command(
+    let modified = Cli::run_command(
         scratch.command(),
         [
             "diff-files",
@@ -353,7 +354,7 @@ fn changed_paths(scratch: &Scratch) -> Result<Changed, Error> {
             "--ignore-submodules=dirty",
         ],
     )?;
-    let untracked = Repo::run_command(
+    let untracked = Cli::run_command(
         scratch.command(),
         [
             "ls-files",
@@ -440,7 +441,7 @@ fn filtered_paths(
     }
     let mut look_up = |command: Command, args: &[&str]| -> Result<(), Error> {
         let output =
-            Repo::run_command_with_paths(command, args, paths.iter().map(Vec::as_slice), &[0])?;
+            Cli::run_command_with_paths(command, args, paths.iter().map(Vec::as_slice), &[0])?;
         let fields: Vec<&[u8]> = output.stdout.split(|&byte| byte == 0).collect();
         let (records, _) = fields.as_chunks::<3>();
         for [path, _, value] in records {
@@ -459,7 +460,7 @@ fn filtered_paths(
         &["check-attr", "-z", "--stdin", "--cached", "filter"],
     )?;
     if let Some(head) = head {
-        attributes::check_at(
+        check_at(
             scratch.version(),
             || scratch.command(),
             head,

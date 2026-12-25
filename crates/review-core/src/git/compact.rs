@@ -10,7 +10,8 @@
 use std::ffi::OsStr;
 use std::path::Path;
 
-use super::{PrivateRepo, Repo, object_lines};
+use super::PrivateRepo;
+use super::cli::{Cli, object_lines};
 use crate::error::Error;
 use crate::ids::ObjectId;
 use crate::store;
@@ -47,7 +48,7 @@ impl PrivateRepo {
         if !self.path().join(COMPACTED).exists() {
             return Ok(true);
         }
-        let output = Repo::run_command(self.repo().command(), ["count-objects", "-v"])?;
+        let output = Cli::run_command(self.repo().cli.command(), ["count-objects", "-v"])?;
         let count = |name: &str| {
             String::from_utf8_lossy(&output.stdout)
                 .lines()
@@ -85,8 +86,8 @@ impl PrivateRepo {
         } else {
             // With the path each object is at, by which git pairs the versions of a file to
             // delta one against the other.
-            let listed = Repo::run_command_with_input(
-                self.repo().command(),
+            let listed = Cli::run_command_with_input(
+                self.repo().cli.command(),
                 &["rev-list", "--objects", "--no-walk=unsorted", "--stdin"],
                 object_lines(roots).as_bytes(),
                 &[0],
@@ -94,11 +95,11 @@ impl PrivateRepo {
             let staged = self.scratch().join(crate::random::hex(12));
             let staged_packs = staged.join("pack");
             store::create_dir(&staged_packs)?;
-            let mut pack = self.repo().command();
-            self.repo().durable(&mut pack);
+            let mut pack = self.repo().cli.command();
+            self.repo().cli.durable(&mut pack);
             // Nothing of the clone's configuration, and one pack whatever its size.
             pack.env("GIT_CONFIG_COUNT", "0");
-            let written = Repo::run_command_with_input(
+            let written = Cli::run_command_with_input(
                 pack,
                 &[
                     "-c",
@@ -114,11 +115,11 @@ impl PrivateRepo {
             let name = written_pack(&written.stdout, &staged_packs)?;
             step(Step::Staged)?;
             // The new pack alone holds every root whole.
-            let mut alone = self.repo().command();
+            let mut alone = self.repo().cli.command();
             alone
                 .env("GIT_OBJECT_DIRECTORY", &staged)
                 .env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES");
-            Repo::run_command_with_input(
+            Cli::run_command_with_input(
                 alone,
                 &["rev-list", "--objects", "--no-walk=unsorted", "--stdin"],
                 object_lines(roots).as_bytes(),
