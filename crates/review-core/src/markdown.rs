@@ -201,10 +201,12 @@ fn words(text: &str, root: Node<'_>) -> Option<Vec<Word>> {
     prose(&mut words, copied..text.len());
     // A space, or a line break alone that the proof's rule takes for one.
     let soft = |before: &Range<usize>, after: &Range<usize>| {
-        let gap = text.get(before.end..after.start).unwrap_or_default();
-        let (before, after) = (text.get(..before.end), text.get(after.start..));
-        let (before, after) = (before.unwrap_or_default(), after.unwrap_or_default());
-        gap == " " || (matches!(gap, "\n" | "\r\n") && is_soft(before, after, Breaks::BeforeWords))
+        let gap = before.end..after.start;
+        match text.get(gap.clone()) {
+            Some(" ") => true,
+            Some("\n" | "\r\n") => is_soft(text, gap, Breaks::BeforeWords),
+            _ => false,
+        }
     };
     Some(
         words
@@ -371,8 +373,7 @@ fn soft_breaks(source: &str, range: Range<usize>, breaks: Breaks) -> Option<Vec<
         let newline = range.start + offset;
         let before = source.get(..newline)?;
         let before = before.strip_suffix('\r').unwrap_or(before);
-        let after = source.get(newline + 1..)?;
-        if before.len() >= copied && is_soft(before, after, breaks) {
+        if before.len() >= copied && is_soft(source, before.len()..newline + 1, breaks) {
             output.extend_from_slice(source.get(copied..before.len())?.as_bytes());
             output.push(b' ');
             copied = newline + 1;
@@ -382,11 +383,13 @@ fn soft_breaks(source: &str, range: Range<usize>, breaks: Breaks) -> Option<Vec<
     Some(output)
 }
 
-/// Whether the line break of a paragraph between the text `before` and `after` it, a CRLF's `\r`
-/// left out, is a soft break that `breaks` takes for a space: it follows a word, not whitespace,
-/// a backslash or a line that marks a block, and a word follows it, or an opening parenthesis
-/// where `breaks` says so.
-fn is_soft(before: &str, after: &str, breaks: Breaks) -> bool {
+/// Whether the line break `gap` of the paragraph `text` is a soft break that `breaks` takes for a
+/// space: it follows a word, not whitespace, a backslash or a line that marks a block, and a
+/// word follows it, or an opening parenthesis where `breaks` says so.
+fn is_soft(text: &str, gap: Range<usize>, breaks: Breaks) -> bool {
+    let (Some(before), Some(after)) = (text.get(..gap.start), text.get(gap.end..)) else {
+        return false;
+    };
     let follows_word = before
         .chars()
         .next_back()
@@ -397,15 +400,23 @@ fn is_soft(before: &str, after: &str, breaks: Breaks) -> bool {
     follows_word && opens && !before.lines().next_back().is_some_and(marks_block)
 }
 
-/// Whether a paragraph's line marks a block to a renderer that extends Markdown, which looks for
-/// the marker alone on its line: an alert such as `[!WARNING]`, a container such as `:::danger`,
-/// or a template tag such as `{% note %}`.
-///
-/// The grammar reads such a line as prose of the paragraph.
+/// Whether a line, which the grammar reads as prose of a paragraph, marks a block to a renderer
+/// that extends Markdown, so that text joined to it unmakes the block or becomes part of its
+/// title.
 fn marks_block(line: &str) -> bool {
     let line = line.trim();
-    line.strip_prefix("[!")
-        .is_some_and(|kind| kind.starts_with(char::is_alphabetic))
-        || line.starts_with(":::")
-        || (line.starts_with('{') && line.ends_with('}'))
+    // GitHub's alerts and Obsidian's callouts, `[!WARNING]`, but not the link `[!WARNING](…)`.
+    let alert = line
+        .strip_prefix("[!")
+        .and_then(|marker| marker.split_once(']'))
+        .is_some_and(|(kind, rest)| {
+            kind.chars().all(char::is_alphabetic) && !rest.starts_with(['(', '['])
+        });
+    // A footnote's definition, `[^1]:`.
+    let footnote = line.starts_with("[^") && line.ends_with("]:");
+    // A container of Docusaurus or Pandoc, `:::danger`, or an admonition of MkDocs, `!!! note`.
+    let container = line.starts_with(":::") || line.starts_with("!!!");
+    // A tag of Liquid, Hugo or Kramdown: `{% note %}`, `{{< note >}}` or `{: .note }`.
+    let tag = ["{%", "{{", "{:"].iter().any(|open| line.starts_with(open)) && line.ends_with('}');
+    alert || footnote || container || tag
 }

@@ -2299,7 +2299,7 @@ fn python_value(parent: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use indoc::indoc;
+    use indoc::{formatdoc, indoc};
 
     use super::*;
 
@@ -5031,67 +5031,53 @@ mod tests {
     }
 
     /// Joining the line that marks a block with its text unmakes the block, so it is formatting
-    /// neither for the per-chunk proof nor since a review, while the block's prose still wraps.
+    /// neither for the per-chunk proof nor since a review, while other lines still wrap.
     #[test]
     fn markdown_keeps_the_break_after_a_line_that_marks_a_block() {
         let proven = |before: &str, after: &str| {
-            let since_review = |text| since_review_canonical(Language::Markdown, text);
-            let chunk = equivalent(Language::Markdown, before, after);
+            let canonical = |text| parse(Language::Markdown, text).unwrap().canonical.unwrap();
+            let since_review = |text| since_review_canonical(Language::Markdown, text).unwrap();
+            let chunk = canonical(before) == canonical(after);
             assert_eq!(since_review(before) == since_review(after), chunk);
             chunk
         };
-        for (block, joined) in [
-            (
-                indoc! {"
-                    > [!WARNING]
-                    > Never run this against production.
-                "},
-                indoc! {"
-                    > [!WARNING] Never run this against production.
-                "},
-            ),
-            (
-                indoc! {"
-                    :::danger
-                    Never run this against production.
-                "},
-                indoc! {"
-                    :::danger Never run this against production.
-                "},
-            ),
-            (
-                indoc! {"
-                    {% note %}
-                    Never run this against production.
-                "},
-                indoc! {"
-                    {% note %} Never run this against production.
-                "},
-            ),
+        for marker in [
+            "[!WARNING]",
+            "[!note]- Folded",
+            "[^limit]:",
+            ":::danger",
+            r#"!!! warning "Deployment""#,
+            "{% note %}",
+            "{{< note >}}",
+            "{: .note }",
         ] {
-            assert!(!proven(block, joined), "{joined}");
+            for text in ["Never run this.", "(Never run this.)"] {
+                let block = formatdoc! {"
+                    > {marker}
+                    > {text}
+                "};
+                let joined = formatdoc! {"
+                    > {marker} {text}
+                "};
+                assert!(!proven(&block, &joined), "{joined}");
+            }
         }
-        assert!(proven(
-            indoc! {"
-                > [!WARNING]
-                > Never run this against production.
-            "},
-            indoc! {"
-                > [!WARNING]
-                > Never run this
-                > against production.
-            "},
-        ));
-        // A badge that starts a line marks no block.
-        assert!(proven(
-            indoc! {"
-                [![build](state.svg)](runs)
-                shows the state.
-            "},
-            indoc! {"
-                [![build](state.svg)](runs) shows the state.
-            "},
-        ));
+        for line in [
+            "[![build](state.svg)](runs)",
+            "[!WARNING](alerts.md) is documented",
+            "{red, green, blue}",
+        ] {
+            let wrapped = formatdoc! {"
+                Colors and alerts:
+                {line}
+                in the guide.
+            "};
+            let joined = formatdoc! {"
+                Colors and alerts:
+                {line} in the guide.
+            "};
+            assert!(proven(&wrapped, &joined), "{joined}");
+        }
     }
 
     #[test]
