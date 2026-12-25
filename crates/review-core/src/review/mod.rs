@@ -911,7 +911,11 @@ impl Review {
                 match self.fetched_pull_request_input(refs, true, admit) {
                     // The remote answers, so the clone does not have all that its refs reach, as
                     // a partial or a damaged one, which only git finds out.
-                    Err(err @ (Error::MissingObject(_) | Error::CommandFailed { .. })) => {
+                    Err(
+                        err @ (Error::MissingObject(_)
+                        | Error::NoMergeBase { .. }
+                        | Error::CommandFailed { .. }),
+                    ) => {
                         tracing::debug!(%err, "the clone's history is not all there");
                     }
                     fetched => return fetched,

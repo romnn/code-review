@@ -243,7 +243,8 @@ mod pull_requests {
     }
 
     /// A pull request opens whatever its clone lacks: file contents of the base in a partial
-    /// clone, the history down to the base in a shallow one, and what a broken ref names.
+    /// clone, the history down to the base in a shallow one and in one that does not say that it
+    /// is, and what a broken ref names.
     #[gtest]
     fn a_pull_request_opens_in_a_clone_that_lacks_some_of_its_history() -> eyre::Result<()> {
         let forge = feature_repo()?;
@@ -258,7 +259,12 @@ mod pull_requests {
         forge.git(&["config", "uploadpack.allowFilter", "true"])?;
 
         let url = format!("file://{}", forge.path().display());
-        for options in [&["--filter=blob:none"][..], &["--depth=1"], &[]] {
+        for (options, damage) in [
+            (&["--filter=blob:none"][..], ""),
+            (&["--depth=1", "--no-single-branch"], ""),
+            (&["--depth=1", "--no-single-branch"], "history missing"),
+            (&[], "broken ref"),
+        ] {
             let dir = tempfile::tempdir()?;
             let clone = dir.path().join("clone");
             let path = clone.to_string_lossy();
@@ -269,7 +275,14 @@ mod pull_requests {
             let origin = "https://example.invalid/owner/repo.git";
             git_in(&clone, &["remote", "set-url", "origin", origin])?;
             git_in(&clone, &["config", &format!("url.{url}.insteadOf"), origin])?;
-            if options.is_empty() {
+            if damage == "history missing" {
+                git_in(
+                    &clone,
+                    &["fetch", "-q", "--depth=1", &url, "refs/pull/7/head"],
+                )?;
+                std::fs::remove_file(clone.join(".git/shallow"))?;
+            }
+            if damage == "broken ref" {
                 std::fs::write(
                     clone.join(".git/refs/heads/broken"),
                     format!("{}\n", "1".repeat(40)),
@@ -281,8 +294,16 @@ mod pull_requests {
             let target = ReviewTarget::parse("https://example.invalid/owner/repo/pull/7", &repo)?;
             let review = Review::open(&dir.path().join("data"), repo, target)?;
             let recorded = review.refresh()?;
-            expect_that!(recorded.base.as_str(), eq(base.as_str()), "{options:?}");
-            expect_that!(recorded.head.as_str(), eq(head.as_str()), "{options:?}");
+            expect_that!(
+                recorded.base.as_str(),
+                eq(base.as_str()),
+                "{options:?} {damage}"
+            );
+            expect_that!(
+                recorded.head.as_str(),
+                eq(head.as_str()),
+                "{options:?} {damage}"
+            );
         }
         Ok(())
     }

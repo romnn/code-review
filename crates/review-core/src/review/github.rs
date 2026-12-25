@@ -683,7 +683,6 @@ mod tests {
         git(forge.path(), &["update-ref", "refs/pull/7/head", "HEAD"])?;
         git(forge.path(), &["reset", "--quiet", "--hard", "HEAD~1"])?;
 
-        std::fs::copy(forge.path().join("a.txt"), clone.path().join("a.txt"))?;
         std::fs::write(clone.path().join("b.txt"), "b\n")?;
         git(clone.path(), &["hash-object", "-w", "b.txt"])?;
         git(clone.path(), &["config", "transfer.unpackLimit", "1000"])?;
