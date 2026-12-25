@@ -107,21 +107,18 @@ pub fn export(view: &RevisionView<'_>, review: &ReviewKey) -> Export {
 }
 
 impl Export {
-    /// Renders the export as a numbered Markdown list.
+    /// Renders the export as the lines of a numbered Markdown list.
+    ///
+    /// A line break in a path stays inside its line, for the caller to show; a note's own lines
+    /// are lines of its list item.
     #[must_use]
-    pub fn to_markdown(&self) -> String {
-        use std::fmt::Write as _;
-
-        let mut markdown = String::new();
-        // Writing to a `String` cannot fail.
-        writeln!(
-            markdown,
-            "# Review of {} (revision {})\n",
-            self.review, self.revision
-        )
-        .ok();
+    pub fn to_markdown(&self) -> Vec<String> {
+        let mut lines = vec![
+            format!("# Review of {} (revision {})", self.review, self.revision),
+            String::new(),
+        ];
         if self.items.is_empty() && self.outdated_notes.is_empty() {
-            writeln!(markdown, "Nothing flagged, accepted or annotated.").ok();
+            lines.push("Nothing flagged, accepted or annotated.".to_owned());
         }
         for item in &self.items {
             let verdict = item.verdict.map_or("note", Verdict::name);
@@ -130,28 +127,30 @@ impl Export {
                 line,
                 end_line,
             } = &item.location;
-            writeln!(
-                markdown,
+            lines.push(format!(
                 "{}. **{verdict}** `{path}:{line}-{end_line}` ({})",
                 item.number, item.unit
-            )
-            .ok();
-            writeln!(markdown, "   `{}`", item.excerpt.replace('`', "'")).ok();
+            ));
+            lines.push(format!("   `{}`", item.excerpt.replace('`', "'")));
             for note in &item.notes {
-                writeln!(markdown, "   - {note}").ok();
+                push_note(&mut lines, "   ", "", note);
             }
         }
         if !self.outdated_notes.is_empty() {
-            writeln!(markdown, "\n## Outdated notes\n").ok();
+            lines.extend(["", "## Outdated notes", ""].map(str::to_owned));
             for note in &self.outdated_notes {
-                writeln!(
-                    markdown,
-                    "- `{}` (written on {}): {}",
-                    note.path, note.written_on, note.text
-                )
-                .ok();
+                let origin = format!("`{}` (written on {}): ", note.path, note.written_on);
+                push_note(&mut lines, "", &origin, &note.text);
             }
         }
-        markdown
+        lines
     }
+}
+
+/// Adds `note` as a list item that starts with `origin`, its later lines indented below it.
+fn push_note(lines: &mut Vec<String>, indent: &str, origin: &str, note: &str) {
+    let mut text = note.lines();
+    let first = text.next().unwrap_or_default();
+    lines.push(format!("{indent}- {origin}{first}"));
+    lines.extend(text.map(|line| format!("{indent}  {line}")));
 }

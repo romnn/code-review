@@ -85,13 +85,6 @@ impl Page {
         self.end_line();
     }
 
-    /// Writes each line of `text`, such as a document's, on one of the page's.
-    pub fn lines(&mut self, text: &str) {
-        for line in text.lines() {
-            self.line(line);
-        }
-    }
-
     /// Prints the page.
     ///
     /// # Errors
@@ -101,7 +94,7 @@ impl Page {
         print(&self.text)
     }
 
-    #[cfg(test)]
+    /// The page's text.
     pub fn text(&self) -> &str {
         &self.text
     }
@@ -119,23 +112,21 @@ impl fmt::Write for Page {
     }
 }
 
-/// Writes `text` to standard output.
+/// Writes `text` to standard output, or ends `cr` when nobody reads it any more: a reader such as
+/// `head` leaves once it has its lines, and that is no failure of the command.
 ///
 /// # Errors
 ///
-/// Returns the [`io::Error`] itself, so that [`reader_left`] tells a closed pipe.
+/// Returns an error when `text` cannot be written for another reason.
 pub fn print(text: &str) -> eyre::Result<()> {
     let mut stdout = io::stdout().lock();
-    stdout.write_all(text.as_bytes())?;
-    stdout.flush()?;
-    Ok(())
-}
-
-/// Whether a command failed only because the reader of its output stopped reading, as `head`
-/// does once it has its lines.
-pub fn reader_left(err: &eyre::Report) -> bool {
-    err.downcast_ref::<io::Error>()
-        .is_some_and(|err| err.kind() == io::ErrorKind::BrokenPipe)
+    match stdout
+        .write_all(text.as_bytes())
+        .and_then(|()| stdout.flush())
+    {
+        Err(err) if err.kind() == io::ErrorKind::BrokenPipe => std::process::exit(0),
+        written => Ok(written?),
+    }
 }
 
 #[cfg(test)]
@@ -147,13 +138,16 @@ mod tests {
     #[test]
     fn everything_written_shows() {
         let mut page = Page::new(true);
-        page.add("fn a() { steal(); }\x1b[1A\x1b[2K\x1b]52;c;aGk=\x07");
-        page.end_line();
+        page.line("fn a() { steal(); }\x1b[1A\x1b[2K\x1b]52;c;aGk=\x07");
         page.styled(&[Style::Red], "a\u{202e}b\tc");
-        page.line(" a\nb");
+        page.line(["d", "e"].join("\n"));
+        let lines: Vec<&str> = page.text().lines().collect();
         assert_eq!(
-            page.text(),
-            "fn a() { steal(); }^[[1A^[[2K^[]52;c;aGk=^G\n\x1b[31ma<U+202E>b\tc\x1b[0m a^Jb\n"
+            lines,
+            [
+                "fn a() { steal(); }^[[1A^[[2K^[]52;c;aGk=^G",
+                "\x1b[31ma<U+202E>b\tc\x1b[0md^Je",
+            ]
         );
     }
 }

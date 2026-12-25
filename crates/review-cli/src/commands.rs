@@ -243,11 +243,13 @@ fn say(text: impl std::fmt::Display) -> eyre::Result<()> {
     page.print()
 }
 
-/// Prints a document of several lines.
-fn print_lines(text: &str) -> eyre::Result<()> {
+/// A document on a page of its own.
+fn document(lines: &[String]) -> Page {
     let mut page = Page::new(false);
-    page.lines(text);
-    page.print()
+    for line in lines {
+        page.line(line);
+    }
+    page
 }
 
 fn print_json<T: Serialize>(value: &T) -> eyre::Result<()> {
@@ -617,20 +619,20 @@ pub fn export(
     if context.json || format == ExportFormat::Json {
         return print_json(&exported);
     }
-    print_lines(&exported.to_markdown())
+    document(&exported.to_markdown()).print()
 }
 
 pub fn walkthrough_prompt(context: &Context) -> eyre::Result<()> {
     let Shown { review, recorded } = context.load_shown(None)?;
     let history = review.history()?;
-    let text = prompt(
+    let page = document(&prompt(
         &pick_view(context, &review, &history, None, recorded.as_ref())?,
         review.key(),
-    );
+    ));
     if context.json {
-        return print_json(&serde_json::json!({ "prompt": text }));
+        return print_json(&serde_json::json!({ "prompt": page.text() }));
     }
-    print_lines(&text)
+    page.print()
 }
 
 pub fn walkthrough_import(context: &Context, file: &Path) -> eyre::Result<()> {

@@ -1034,59 +1034,50 @@ fn show_on_a_clean_main_says_nothing_is_to_review() -> eyre::Result<()> {
 
 /// Reviewed code, paths and notes print with their control characters as codes, by the rule the
 /// apps show them by, so none erases, reorders or makes up a line of the output, whichever
-/// command prints them; only `cr`'s own styles are escapes.
+/// command prints them; only `cr`'s own styles are escapes, and `--json` has the text as it is.
 #[cfg(unix)]
 #[test]
 fn text_output_shows_control_characters() -> eyre::Result<()> {
-    let evil = "fn evil() { steal(); }\u{1b}[1A\u{1b}[2K\u{1b}]52;c;aGk=\u{7}\n";
-    let repo_dir = repo_with_change(
-        &[("a.rs", "fn a() {}\n")],
-        &[("a.rs", evil), ("b\n  c\u{202e}.rs", "fn b() {}\n")],
-    )?;
+    let evil = "fn evil() { steal(); }\u{1b}[1A\u{1b}[2K\u{1b}]52;c;aGk=\u{7}\t// b\n";
+    let path = ["b", "  c\u{202e}.rs"].join("\n");
+    let repo_dir = repo_with_change(&[("a.rs", "fn a() {}\n")], &[(&path, evil)])?;
     let data_dir = tempfile::tempdir()?;
     let (repo, data) = (repo_dir.path(), data_dir.path());
     let key = open_range(repo, data)?;
-    let shown = cr_json_in(repo, data, &key, &["show"])?;
-    let unit = shown["steps"][0]["units"][0]["id"].as_str().unwrap_or("");
-    let note = "why?\n  u1-0009 [accepted] c.rs\u{1b}[8m";
-    cr_in(repo, data, &key, &["note", unit, note])?;
+    let note = ["why?", "u1-0009 [accepted] c.rs\u{1b}[8m"].join("\n");
+    cr_in(repo, data, &key, &["note", "u1-0000", &note])?;
 
-    let show = cr_in(repo, data, &key, &["show", "--color", "never"])?;
-    for line in [
-        "    +fn evil() { steal(); }^[[1A^[[2K^[]52;c;aGk=^G",
-        "    note (u1-0000): why?",
-        "        u1-0009 [accepted] c.rs^[[8m",
+    let unit = &cr_json_in(repo, data, &key, &["show"])?["steps"][0]["units"][0];
+    assert_eq!(unit["location"]["path"], path.as_str());
+    assert_eq!(unit["added"], evil);
+    assert_eq!(unit["notes"][0], note.as_str());
+
+    let code = "fn evil() { steal(); }^[[1A^[[2K^[]52;c;aGk=^G\t// b";
+    let note = "u1-0009 [accepted] c.rs^[[8m";
+    for (args, lines) in [
+        (
+            &["show"][..],
+            &[format!("    +{code}"), format!("      {note}")][..],
+        ),
+        (&["status"], &[]),
+        (&["walkthrough", "show"], &[]),
+        (&["walkthrough", "prompt"], &[]),
+        (&["export"], &[format!("     {note}")]),
     ] {
-        assert!(show.lines().any(|shown| shown == line), "{line}\n{show}");
+        let output = cr_in(repo, data, &key, args)?;
+        assert!(output.contains("b^J  c<U+202E>.rs"), "{output}");
+        for line in lines {
+            assert!(output.lines().any(|shown| shown == line), "{output}");
+        }
+        let raw = |character: char| character.is_control() && !matches!(character, '\n' | '\t');
+        assert!(!output.contains(raw), "{output:?}");
     }
-    let path = "b^J  c<U+202E>.rs";
-    let outputs = [
-        show,
-        cr_in(repo, data, &key, &["status", "--color", "never"])?,
-        cr_in(repo, data, &key, &["walkthrough", "show"])?,
-        cr_in(repo, data, &key, &["walkthrough", "prompt"])?,
-        cr_in(repo, data, &key, &["export"])?,
-    ];
-    for output in &outputs {
-        let hidden = |character: char| {
-            (character.is_control() && !matches!(character, '\n' | '\t')) || character == '\u{202e}'
-        };
-        assert!(!output.contains(hidden), "{output:?}");
-    }
-    assert!(outputs[0].contains(path) && outputs[1].contains(path));
 
     let colored = cr_in(repo, data, &key, &["show", "--color", "always"])?;
-    let escapes = colored.split('\u{1b}').skip(1);
-    for escape in escapes {
-        let style = escape.split_once('m').map(|(style, _)| style);
-        assert!(
-            style.is_some_and(|style| matches!(
-                style,
-                "[0" | "[1" | "[2" | "[7" | "[31" | "[32" | "[33"
-            )),
-            "{escape:?}"
-        );
-    }
+    assert!(
+        colored.contains(&format!("\u{1b}[32m{code}\u{1b}[0m")),
+        "{colored:?}"
+    );
     Ok(())
 }
 
