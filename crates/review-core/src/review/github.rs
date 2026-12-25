@@ -472,6 +472,7 @@ impl PullRequestRefs {
     /// The returned tips come from the fetch, which may have seen refs move since discovery.
     pub(crate) fn fetch(&self, repo: &Repo, root: &Path) -> Result<FetchedPullRequest, Error> {
         let fetched = FetchRepo::new(root, repo)?;
+        fetched.borrow(repo)?;
         let target = match &self.base {
             PullRequestBase::Branch(branch) => branch.as_str(),
             PullRequestBase::Commit(commit) => commit.as_str(),
@@ -654,6 +655,86 @@ mod tests {
             assert!(!clone.path().join(".git/FETCH_HEAD").exists());
         }
         assert_eq!(std::fs::read_dir(scratch.path())?.count(), 0);
+        Ok(())
+    }
+
+    /// A fetch takes only what a whole clone lacks and dates none of its files anew, not even
+    /// the object it has already of what the pull request adds.
+    /// A shallow and a partial clone get everything the snapshots and their merge base need.
+    #[test]
+    fn a_fetch_takes_what_the_clone_lacks() -> color_eyre::eyre::Result<()> {
+        use crate::testing::git;
+
+        let forge = crate::testing::committed(&[("a.txt", "0\n")])?;
+        let commit = |text: &str| {
+            std::fs::write(forge.path().join("a.txt"), text)?;
+            git(
+                forge.path(),
+                &[
+                    "commit",
+                    "--quiet",
+                    "--all",
+                    "--no-verify",
+                    "-m",
+                    text.trim(),
+                ],
+            )
+        };
+        commit("1\n")?;
+        commit("2\n")?;
+        git(forge.path(), &["config", "uploadpack.allowFilter", "true"])?;
+        let target = git(forge.path(), &["rev-parse", "HEAD"])?;
+        commit("pull request\n")?;
+        git(forge.path(), &["update-ref", "refs/pull/7/head", "HEAD"])?;
+        git(forge.path(), &["reset", "--quiet", "--hard", &target])?;
+
+        let url = format!("file://{}", forge.path().display());
+        for options in [&[][..], &["--depth=1"], &["--filter=blob:none"]] {
+            let dir = tempfile::tempdir()?;
+            git(
+                dir.path(),
+                &[&["clone", "--quiet", &url, "clone"], options].concat(),
+            )?;
+            let clone = dir.path().join("clone");
+            std::fs::write(clone.join("same.txt"), "pull request\n")?;
+            git(&clone, &["hash-object", "-w", "same.txt"])?;
+            let objects = clone.join(".git/objects");
+            let dates = || -> std::io::Result<Vec<_>> {
+                let folders = std::fs::read_dir(&objects)?.collect::<Result<Vec<_>, _>>()?;
+                let mut files = Vec::new();
+                for folder in folders {
+                    for file in std::fs::read_dir(folder.path())? {
+                        let file = file?;
+                        files.push((file.path(), file.metadata()?.modified()?));
+                    }
+                }
+                files.sort();
+                Ok(files)
+            };
+            let before = dates()?;
+
+            let repo = Repo::discover(&clone)?;
+            let refs = PullRequestRefs {
+                remote: "origin".to_owned(),
+                head: "refs/pull/7/head".to_owned(),
+                base: PullRequestBase::Branch("refs/heads/main".to_owned()),
+            };
+            let scratch = tempfile::tempdir()?;
+            let fetched = refs.fetch(&repo, scratch.path())?;
+            let PullRequestTips { head, target } = &fetched.tips;
+            let fetched = fetched.repo.repo();
+            assert_eq!(
+                fetched.merge_bases(target, head)?,
+                std::slice::from_ref(target),
+                "{options:?}"
+            );
+            fetched.closure(&[target.clone(), head.clone()])?;
+            assert_eq!(dates()?, before, "{options:?}");
+            if options.is_empty() {
+                let count = git(fetched.git_dir(), &["count-objects", "-v"])?;
+                assert!(count.contains("in-pack: 3\n"), "{count}");
+            }
+        }
         Ok(())
     }
 

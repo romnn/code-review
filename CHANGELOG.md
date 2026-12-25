@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Opening a pull request downloads only what your clone lacks.** `cr` downloaded the repository's
+  whole history whenever it did not have the pull request's latest commit, again after every push. A
+  shallow or partial clone still does.
+- **A pull request opens in a partial clone.** It failed with `object … is missing` when the clone did
+  not have its latest commit.
 - **Files with tens of thousands of edits open in seconds.** Regenerated data and rebuilt bundles took
   a minute or more. A review you started earlier stays slow on such a file: it keeps cutting its hunks
   as before, so that your marks stay.

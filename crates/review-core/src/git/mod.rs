@@ -114,14 +114,17 @@ pub(crate) const COMMAND_CONFIG: [&str; 6] = [
 
 /// Configuration every git command run in a private repository gets besides
 /// [`COMMAND_CONFIG`], after the clone's so that it wins: the repository collects no garbage on
-/// its own and keeps no reflogs, so what it holds and for how long is cr's decision.
-const PRIVATE_CONFIG: [&str; 6] = [
+/// its own and keeps no reflogs, so what it holds and for how long is cr's decision, and it keeps
+/// what it fetches as a pack (see [`FetchRepo::borrow`]).
+const PRIVATE_CONFIG: [&str; 8] = [
     "-c",
     "gc.auto=0",
     "-c",
     "maintenance.auto=false",
     "-c",
     "core.logAllRefUpdates=false",
+    "-c",
+    "fetch.unpackLimit=1",
 ];
 
 /// The attributes that say whether a file is generated.
@@ -832,6 +835,12 @@ impl Repo {
     /// Returns an error when git cannot run.
     pub fn is_shallow(&self) -> Result<bool, Error> {
         Ok(self.run_text(["rev-parse", "--is-shallow-repository"])? == "true")
+    }
+
+    /// Whether the repository has the history of its commits as they were made, neither cut
+    /// short nor grafted.
+    pub(crate) fn has_whole_history(&self) -> Result<bool, Error> {
+        Ok(!self.is_shallow()? && !self.common_dir().join("info/grafts").exists())
     }
 
     /// Returns those of `oids` the repository does not have, in their order.

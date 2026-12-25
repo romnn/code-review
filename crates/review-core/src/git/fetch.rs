@@ -60,9 +60,30 @@ impl FetchRepo {
         self.private.repo()
     }
 
+    /// Makes what `source` has known here, so that a fetch asks the remote only for the rest.
+    ///
+    /// Git dates an object of `source` anew when it writes one equal to it here, so nothing may
+    /// be written here but packs, which is how private repositories keep what they fetch.
+    ///
+    /// A clone without its whole history or without some of its objects, a partial one, lends
+    /// nothing: the remote would leave out what such a clone only seems to have.
+    pub(crate) fn borrow(&self, source: &Repo) -> Result<(), Error> {
+        let objects = source.common_dir().join("objects");
+        let packs = crate::store::entries(&objects.join("pack"))?;
+        let partial = packs
+            .iter()
+            .any(|path| path.extension().is_some_and(|kind| kind == "promisor"));
+        if partial || !source.has_whole_history()? {
+            return Ok(());
+        }
+        let alternates = self.private.objects().join("info/alternates");
+        let line = format!("{}\n", objects.display());
+        std::fs::write(&alternates, line).map_err(|err| Error::io("write", &alternates, err))
+    }
+
     /// Fetches exactly `refspecs` from `remote`, a remote of the reviewed repository or a URL:
-    /// no tags, no `FETCH_HEAD`, no submodules, and an empty `--refmap`, so only the refspecs'
-    /// own destinations move.
+    /// no tags, no `FETCH_HEAD`, no submodules, every object whatever a partial clone filters,
+    /// and an empty `--refmap`, so only the refspecs' own destinations move.
     ///
     /// It reaches the remote over the transports the user allows, and as
     /// [`Repo::forbid_prompts`] has it.
@@ -78,6 +99,7 @@ impl FetchRepo {
             "--no-tags",
             "--no-write-fetch-head",
             "--no-recurse-submodules",
+            "--no-filter",
             "--refmap=",
         ]
         .into_iter()

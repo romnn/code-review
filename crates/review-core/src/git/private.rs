@@ -15,8 +15,9 @@ use crate::store::InUse;
 /// that writes runs against.
 ///
 /// It takes objects from the reviewed repository only by an explicit list of objects in a pack
-/// of their own: never as an alternate, through which git would date the reviewed repository's
-/// objects anew whenever it writes one it finds there.
+/// of their own: as an alternate, git would date the reviewed repository's objects anew whenever
+/// it writes one it finds there, so only a repository that writes nothing but packs has it as
+/// one ([`FetchRepo::borrow`](super::FetchRepo::borrow)).
 /// Its commands run in the reviewed clone's directory with the clone's configuration as the
 /// clone read it when the repository was opened (see [`Repo::clone_context`]), and its
 /// `info/attributes`, so they see files and run git's diff as the clone does.

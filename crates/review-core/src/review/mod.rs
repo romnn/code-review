@@ -941,7 +941,7 @@ impl Review {
         }
 
         // A shallow or grafted graph can give a different merge base from the remote's graph.
-        if self.repo.is_shallow()? || self.repo.common_dir().join("info/grafts").exists() {
+        if !self.repo.has_whole_history()? {
             return Ok(None);
         }
         let merge_bases = match self.repo.merge_bases(&target, &head) {
