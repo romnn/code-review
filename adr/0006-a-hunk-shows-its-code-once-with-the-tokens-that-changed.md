@@ -73,11 +73,10 @@ and the front ends paint it.
   Lines and tokens are first split at those each side has once, in the order both have them,
   and each gap between those again (`text::split_at_unique`); the histogram algorithm runs only
   within the gaps.
-  The Myers algorithm over the whole file is as fast, but pairs lone braces and blank lines of
-  unrelated code.
-  Of 3,411 files changed in this repository's history, 3,301 are cut exactly as before, and the
-  others into as many changed lines.
-  Reviews that recorded the alignment before this one keep it.
+  The Myers algorithm would need no splitting, but pairs lone braces and blank lines of unrelated
+  code.
+  Data whose unchanged lines all repeat has no such line; there, what both sides share is
+  matched from both ends, so only records added or removed far apart in it still cost time each.
 
 - **The alignment is the engine's.** review-core keeps, for every chunk, its whitespace-blind
   token diff as an edit script (`Chunk::edits`): steps that are the same text, layout, changed

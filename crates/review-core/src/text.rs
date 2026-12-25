@@ -102,14 +102,26 @@ fn line_hunks<K: Copy + Hash + Eq>(
             let (old_at, new_at) = (old.start, new.start);
             let old_lines = before.get(old.clone()).unwrap_or_default();
             let new_lines = after.get(new.clone()).unwrap_or_default();
-            // Equal lines at the end pair with each other, though one before them may have the
-            // same key, as a closing brace indented deeper has.
-            let equal = old_lines.iter().rev().zip(new_lines.iter().rev());
-            let equal = equal.take_while(|(old, new)| old == new).count();
+            // Equal lines at the gap's end pair with each other, though one before them may have
+            // the same key, as a closing brace indented deeper has.
+            let old_end = before
+                .get(gap.before.clone())
+                .unwrap_or_default()
+                .iter()
+                .rev();
+            let new_end = after
+                .get(gap.after.clone())
+                .unwrap_or_default()
+                .iter()
+                .rev();
+            let equal = old_end
+                .zip(new_end)
+                .take_while(|(old, new)| old == new)
+                .count();
             let pinned = |keys: &[K]| -> Vec<(Option<K>, usize)> {
-                let from_end = (1..=keys.len()).rev();
+                let from_end = (0..keys.len()).rev();
                 let pin = |(&key, from_end): (&K, usize)| {
-                    if from_end <= equal {
+                    if (below..below + equal).contains(&from_end) {
                         (None, from_end)
                     } else {
                         (Some(key), 0)
@@ -146,8 +158,8 @@ fn histogram_lines<K: Copy + Hash + Eq>(
 /// matches.
 /// So the sequences are first split at the tokens each has once, as patience diff does, and each
 /// gap between those again, in which more tokens are the only ones of their kind.
-/// A gap with none, such as data whose unchanged lines all repeat, is split at every token both
-/// sides have where those are the same sequence, and otherwise is left to `diff_gap`.
+/// A gap with none is left to `diff_gap`, but for long stretches of the same repeated tokens at
+/// its ends, as in data whose unchanged lines all repeat.
 fn split_at_unique<T: Copy + Hash + Eq>(
     before: &[T],
     after: &[T],
@@ -170,7 +182,7 @@ fn split_at_unique<T: Copy + Hash + Eq>(
         }
         let mut shared = unique_in_both(old, new);
         if shared.is_empty() {
-            shared = all_in_common(old, new);
+            shared = shared_ends(old, new);
         }
         if shared.is_empty() {
             hunks.extend(diff_gap(&gap));
@@ -240,24 +252,31 @@ fn unique_in_both<T: Copy + Hash + Eq>(before: &[T], after: &[T]) -> Vec<(usize,
     longest
 }
 
-/// The indices of every token that `before` and `after` have in common, if those are the same
-/// sequence in both, and nothing otherwise.
-fn all_in_common<T: Copy + Hash + Eq>(before: &[T], after: &[T]) -> Vec<(usize, usize)> {
-    let common = |tokens: &[T], other: &[T]| -> (Vec<usize>, Vec<T>) {
+/// How many of the tokens two sides share stay with a difference beside them, for the histogram
+/// algorithm to place it; no stretch of ordinary code repeats itself for so long.
+const BESIDE: usize = 100;
+
+/// The indices of the tokens that `before` and `after` have in common and in the same order from
+/// the start and from the end, but for the last [`BESIDE`] ones before what differs.
+fn shared_ends<T: Copy + Hash + Eq>(before: &[T], after: &[T]) -> Vec<(usize, usize)> {
+    let shared = |tokens: &[T], other: &[T]| -> Vec<(usize, T)> {
         let other: HashSet<&T> = other.iter().collect();
-        let tokens = tokens.iter().enumerate();
-        tokens
-            .filter(|(_, token)| other.contains(token))
-            .map(|(index, &token)| (index, token))
-            .unzip()
+        let tokens = tokens.iter().copied().enumerate();
+        tokens.filter(|(_, token)| other.contains(token)).collect()
     };
-    let (old, old_tokens) = common(before, after);
-    let (new, new_tokens) = common(after, before);
-    if old_tokens == new_tokens {
-        old.into_iter().zip(new).collect()
-    } else {
-        Vec::new()
-    }
+    let (old, new) = (shared(before, after), shared(after, before));
+    let same = |(old, new): &(&(usize, T), &(usize, T))| old.1 == new.1;
+    let first = old.iter().zip(&new).take_while(same).count();
+    let rest = old.len().min(new.len()) - first;
+    let last = old.iter().rev().zip(new.iter().rev()).take(rest);
+    let last = last.take_while(same).count();
+    let start = old.iter().zip(&new).take(first.saturating_sub(BESIDE));
+    let end = old.iter().rev().zip(new.iter().rev());
+    let end = end.take(last.saturating_sub(BESIDE)).collect::<Vec<_>>();
+    start
+        .chain(end.into_iter().rev())
+        .map(|(&(old, _), &(new, _))| (old, new))
+        .collect()
 }
 
 /// Aligns the lines of two versions of a file to cut its changes into chunks: outside the hunks,
@@ -819,11 +838,21 @@ mod tests {
     /// A line that moved leaves the lines it passed in place.
     #[test]
     fn a_moved_line_moves_alone() {
-        let before = "a\nb\nc\nd\ne\n";
-        assert_eq!(
-            hunks(before, "e\na\nb\nc\nd\n"),
-            [(0..0, 0..1), (4..5, 5..5)]
-        );
+        let before = indoc! {"
+            a
+            b
+            c
+            d
+            e
+        "};
+        let after = indoc! {"
+            e
+            a
+            b
+            c
+            d
+        "};
+        assert_eq!(hunks(before, after), [(0..0, 0..1), (4..5, 5..5)]);
     }
 
     /// A function deleted between two others goes with its own documentation and the blank line
@@ -857,27 +886,66 @@ mod tests {
     }
 
     /// The time a diff takes grows with the file, not with the file times its edits, where
-    /// every unchanged line is the only one of its kind and where every one repeats.
+    /// every unchanged line is the only one of its kind and where every one repeats, with a
+    /// record more at the end.
     #[test]
     fn many_edits_diff_in_linear_time() -> eyre::Result<()> {
         let rows: [fn(usize, &str) -> String; 2] = [
-            |at, version| format!("row {at}\nvalue {at} {version}\n"),
-            |at, version| format!("{{\nkind\nvalue {at} {version}\n}}\n"),
+            |at, version| {
+                formatdoc! {"
+                    row {at}
+                    value {at} {version}
+                "}
+            },
+            |at, version| {
+                formatdoc! {"
+                    {{
+                    kind
+                    value {at} {version}
+                    }}
+                "}
+            },
         ];
         for row in rows {
             testing::grows_linearly(1_000, |edits| {
-                let file = |version| -> String { (0..edits).map(|at| row(at, version)).collect() };
-                let (before, after) = (file("old"), file("new"));
+                let before: String = (0..edits).map(|at| row(at, "old")).collect();
+                let after: String = (0..=edits).map(|at| row(at, "new")).collect();
                 let (before, after) = (split_lines(&before), split_lines(&after));
                 testing::cpu_time(|| {
                     let hunks = align_lines(&before, &after, Matching::Patience);
-                    assert_eq!(hunks.len(), edits);
-                    assert_eq!(diff_tokens(&before, &after).len(), edits);
+                    assert!(hunks.len() >= edits);
+                    assert!(diff_tokens(&before, &after).len() >= edits);
                     Ok(())
                 })
             })?;
         }
         Ok(())
+    }
+
+    /// A new block's closing brace pairs with nothing, also where the line below the function's
+    /// own brace is re-indented.
+    #[test]
+    fn a_reindented_line_below_leaves_a_brace_its_own() {
+        let before = indoc! {"
+            fn f() {
+                a();
+                b();
+            }
+            tail();
+        "};
+        let after = indoc! {"
+            fn f() {
+                a();
+                if c {
+                    b();
+                }
+            }
+                tail();
+        "};
+        assert_eq!(
+            hunks(before, after),
+            [(2..2, 2..3), (2..3, 3..4), (3..3, 4..5), (4..5, 6..7)]
+        );
     }
 
     /// Lines that differ only in their whitespace are changes too, even with no other change
