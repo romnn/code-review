@@ -90,63 +90,16 @@ fn line_hunks<K: Copy + Hash + Eq>(
             after: 0..after.len(),
         }];
     }
-    match matching {
-        Matching::Histogram => histogram_lines(before, after, before_keys, after_keys),
-        Matching::Patience => split_at_unique(before_keys, after_keys, |gap| {
-            // The line on each side of the gap, which the versions share, shows the heuristic
-            // where the gap's code stands.
-            let above = usize::from(gap.before.start > 0);
-            let below = usize::from(gap.before.end < before.len());
-            let old = gap.before.start - above..gap.before.end + below;
-            let new = gap.after.start - above..gap.after.end + below;
-            let (old_at, new_at) = (old.start, new.start);
-            let old_lines = before.get(old.clone()).unwrap_or_default();
-            let new_lines = after.get(new.clone()).unwrap_or_default();
-            // Equal lines at the gap's end pair with each other, though one before them may have
-            // the same key, as a closing brace indented deeper has.
-            let old_end = before
-                .get(gap.before.clone())
-                .unwrap_or_default()
-                .iter()
-                .rev();
-            let new_end = after
-                .get(gap.after.clone())
-                .unwrap_or_default()
-                .iter()
-                .rev();
-            let equal = old_end
-                .zip(new_end)
-                .take_while(|(old, new)| old == new)
-                .count();
-            let pinned = |keys: &[K]| -> Vec<(Option<K>, usize)> {
-                let from_end = (0..keys.len()).rev();
-                let pin = |(&key, from_end): (&K, usize)| {
-                    if (below..below + equal).contains(&from_end) {
-                        (None, from_end)
-                    } else {
-                        (Some(key), 0)
-                    }
-                };
-                keys.iter().zip(from_end).map(pin).collect()
-            };
-            let old_keys = pinned(before_keys.get(old).unwrap_or_default());
-            let new_keys = pinned(after_keys.get(new).unwrap_or_default());
-            histogram_lines(old_lines, new_lines, &old_keys, &new_keys)
-                .into_iter()
-                .map(|hunk| hunk.at(old_at, new_at))
-                .collect()
-        }),
-    }
-}
-
-fn histogram_lines<K: Copy + Hash + Eq>(
-    before: &[&str],
-    after: &[&str],
-    before_keys: &[K],
-    after_keys: &[K],
-) -> Vec<Hunk> {
-    let keyed = InternedInput::new(Tokens(before_keys), Tokens(after_keys));
-    let mut diff = Diff::compute(Algorithm::Histogram, &keyed);
+    let mut diff = match matching {
+        Matching::Histogram => {
+            let keyed = InternedInput::new(Tokens(before_keys), Tokens(after_keys));
+            Diff::compute(Algorithm::Histogram, &keyed)
+        }
+        Matching::Patience => {
+            let equal = |old, new| before.get(old) == after.get(new);
+            split_at_unique(before_keys, after_keys, equal)
+        }
+    };
     // The lines themselves decide what may slide, and their indentation where to.
     diff.postprocess_lines(&InternedInput::new(Tokens(before), Tokens(after)));
     collect_hunks(&diff)
@@ -158,19 +111,31 @@ fn histogram_lines<K: Copy + Hash + Eq>(
 /// matches.
 /// So the sequences are first split at the tokens each has once, as patience diff does, and each
 /// gap between those again, in which more tokens are the only ones of their kind.
-/// A gap with none is left to `diff_gap`, but for long stretches of the same repeated tokens at
-/// its ends, as in data whose unchanged lines all repeat.
+/// The histogram algorithm diffs a gap with none, but for long stretches of the same repeated
+/// tokens at its ends, as in data whose unchanged lines all repeat.
+///
+/// `equal` says whether the tokens at two indices stand for the same text, where tokens that
+/// match may not.
 fn split_at_unique<T: Copy + Hash + Eq>(
     before: &[T],
     after: &[T],
-    diff_gap: impl Fn(&Hunk) -> Vec<Hunk>,
-) -> Vec<Hunk> {
+    equal: impl Fn(usize, usize) -> bool,
+) -> Diff {
     let mut hunks = Vec::new();
     let mut gaps = vec![Hunk {
         before: 0..before.len(),
         after: 0..after.len(),
     }];
-    while let Some(gap) = gaps.pop() {
+    while let Some(mut gap) = gaps.pop() {
+        // Equal lines at the end pair with each other, though one before them may match too, as
+        // a closing brace indented deeper does.
+        while !gap.before.is_empty()
+            && !gap.after.is_empty()
+            && equal(gap.before.end - 1, gap.after.end - 1)
+        {
+            gap.before.end -= 1;
+            gap.after.end -= 1;
+        }
         let old = before.get(gap.before.clone()).unwrap_or_default();
         let new = after.get(gap.after.clone()).unwrap_or_default();
         if old == new {
@@ -185,7 +150,10 @@ fn split_at_unique<T: Copy + Hash + Eq>(
             shared = shared_ends(old, new);
         }
         if shared.is_empty() {
-            hunks.extend(diff_gap(&gap));
+            let input = InternedInput::new(Tokens(old), Tokens(new));
+            let diff = Diff::compute(Algorithm::Histogram, &input);
+            let found = collect_hunks(&diff).into_iter();
+            hunks.extend(found.map(|hunk| hunk.at(gap.before.start, gap.after.start)));
             continue;
         }
         // The last gap goes on the stack first, so the hunks come in order.
@@ -203,7 +171,31 @@ fn split_at_unique<T: Copy + Hash + Eq>(
             after: gap.after.start..end.1,
         });
     }
-    hunks
+    as_diff(before.len(), &hunks)
+}
+
+/// The library's diff of sequences, the first `before` long, that differ in `hunks`, for it to
+/// place them where they read best.
+fn as_diff(before: usize, hunks: &[Hunk]) -> Diff {
+    // It takes a diff only from tokens: every pair here has one that nothing else has.
+    let (mut old, mut new) = (Vec::with_capacity(before), Vec::new());
+    let mut tokens = (0..).map(Token);
+    let mut paired = 0;
+    for hunk in hunks {
+        let pairs: Vec<Token> = tokens.by_ref().take(hunk.before.start - paired).collect();
+        old.extend(&pairs);
+        new.extend(&pairs);
+        old.extend(tokens.by_ref().take(hunk.before.len()));
+        new.extend(tokens.by_ref().take(hunk.after.len()));
+        paired = hunk.before.end;
+    }
+    let pairs: Vec<Token> = tokens.by_ref().take(before - paired).collect();
+    old.extend(&pairs);
+    new.extend(&pairs);
+    let mut diff = Diff::default();
+    let count = tokens.next().map_or(u32::MAX, |Token(next)| next);
+    diff.compute_with(Algorithm::Myers, &old, &new, count);
+    diff
 }
 
 /// The indices of the tokens that occur once in `before` and once in `after`, as many of them as
@@ -439,18 +431,10 @@ pub(crate) fn anchorable(line: &str) -> bool {
 
 /// Diffs two token sequences.
 pub(crate) fn diff_tokens<T: Copy + Hash + Eq>(before: &[T], after: &[T]) -> Vec<Hunk> {
-    split_at_unique(before, after, |gap| {
-        let input = InternedInput::new(
-            Tokens(before.get(gap.before.clone()).unwrap_or_default()),
-            Tokens(after.get(gap.after.clone()).unwrap_or_default()),
-        );
-        let mut diff = Diff::compute(Algorithm::Histogram, &input);
-        diff.postprocess_no_heuristic(&input);
-        collect_hunks(&diff)
-            .into_iter()
-            .map(|hunk| hunk.at(gap.before.start, gap.after.start))
-            .collect()
-    })
+    let equal = |old, new| before.get(old) == after.get(new);
+    let mut diff = split_at_unique(before, after, equal);
+    diff.postprocess_no_heuristic(&InternedInput::new(Tokens(before), Tokens(after)));
+    collect_hunks(&diff)
 }
 
 fn collect_hunks(diff: &Diff) -> Vec<Hunk> {
@@ -946,6 +930,28 @@ mod tests {
             hunks(before, after),
             [(2..2, 2..3), (2..3, 3..4), (3..3, 4..5), (4..5, 6..7)]
         );
+    }
+
+    /// Hunks never touch, also in a long stretch of the same line, where one could slide up to
+    /// the next.
+    #[test]
+    fn hunks_in_repeated_lines_never_touch() {
+        let file = |start: &str, braces: usize, end: &str| {
+            [start, &"}\n".repeat(braces), end, &"}\n".repeat(5)].concat()
+        };
+        let before = file("a\n", 101, "old\n");
+        let after = file("b\n", 102, "new\n");
+        let (before, after) = (split_lines(&before), split_lines(&after));
+        for hunks in [
+            diff_lines(&before, &after, Matching::Patience),
+            diff_tokens(&before, &after),
+        ] {
+            let apart = hunks.iter().zip(hunks.iter().skip(1));
+            assert!(
+                apart.into_iter().all(|(left, right)| !touches(left, right)),
+                "{hunks:?}"
+            );
+        }
     }
 
     /// Lines that differ only in their whitespace are changes too, even with no other change
