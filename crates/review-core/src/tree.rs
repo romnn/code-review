@@ -156,10 +156,12 @@ fn flatten(
     (total, strongest)
 }
 
-/// Whether `path` is `node` itself or lies below the directory `node`.
+/// Whether `path` is `node` itself or lies below the directory `node`, which is `.` for the
+/// repository's root.
 #[must_use]
 pub fn is_under(path: &str, node: &str) -> bool {
     path == node
+        || node == "."
         || path
             .strip_prefix(node)
             .is_some_and(|rest| rest.starts_with('/'))
@@ -349,5 +351,6 @@ mod tests {
         assert!(is_under("src/a.rs", "src/a.rs"));
         assert!(!is_under("srcx/a.rs", "src"));
         assert!(!is_under("src", "src/a.rs"));
+        assert!(is_under("src/a.rs", "."));
     }
 }

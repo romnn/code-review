@@ -1147,16 +1147,17 @@ fn show_keeps_a_note_that_lost_its_hunk() -> eyre::Result<()> {
         "path": "a.txt", "written_on": unit, "text": text,
     });
     assert_eq!(json["outdated_notes"], serde_json::json!([note]));
-    for (part, notes) in [("--file=a.txt", 1), ("--file=b.txt", 0), ("--step=2", 0)] {
-        let json = cr_json(repo, data, &["show", part])?;
-        let kept = json["outdated_notes"].as_array().map(Vec::len);
-        assert_eq!(kept, Some(notes), "{part}");
-    }
+    let kept = |file: &str| -> eyre::Result<Option<usize>> {
+        let json = cr_json(repo, data, &["show", "--file", file])?;
+        Ok(json["outdated_notes"].as_array().map(Vec::len))
+    };
+    assert_eq!((kept("a.txt")?, kept("b.txt")?), (Some(1), Some(0)));
 
     // Nothing of the file's changes is left.
     write_files(repo, &[("a.txt", base)])?;
     let shown = cr(repo, data, &["show", "--color", "never"])?;
     assert!(shown.ends_with(&section), "{shown}");
+    assert_eq!(kept(".")?, Some(1));
     Ok(())
 }
 

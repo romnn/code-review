@@ -1783,11 +1783,7 @@ impl Changes<'_> {
     ///
     /// Returns [`Error::NoChangedFiles`] when no unit matches.
     pub fn units_under(&self, paths: &[String]) -> Result<Vec<UnitId>, Error> {
-        let matches = |path: &str| {
-            paths
-                .iter()
-                .any(|node| node == "." || crate::tree::is_under(path, node))
-        };
+        let matches = |path: &str| paths.iter().any(|node| crate::tree::is_under(path, node));
         let units: Vec<UnitId> = self
             .diff
             .files

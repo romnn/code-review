@@ -8,6 +8,7 @@ use std::time::Duration;
 use clap::ValueEnum;
 use color_eyre::eyre::{self, OptionExt as _, WrapErr as _};
 use review_core::github::{self, CheckoutPullRequest};
+use review_core::tree::is_under;
 use review_core::walkthrough::{partition, prompt};
 use review_core::{
     Capture, History, MarkVerdict, MoveId, ParseIdError, Recorded, Repo, Review, ReviewKey,
@@ -413,23 +414,14 @@ pub fn show(context: &Context, options: &ShowOptions) -> eyre::Result<()> {
         let selected = parts.steps.get(index).cloned().ok_or_eyre("no such step")?;
         parts.steps = vec![selected];
     }
+    let mut outdated_notes = review_core::export::export(&view, review.key()).outdated_notes;
     if let Some(path) = &options.file {
         let paths = context.repository_paths(&review, std::slice::from_ref(path))?;
         let named: BTreeSet<UnitId> = view.units_under(&paths)?.into_iter().collect();
         for step in &mut parts.steps {
             step.units.retain(|unit| named.contains(unit));
         }
-    }
-    let mut outdated_notes = review_core::export::export(&view, review.key()).outdated_notes;
-    if options.step.is_some() || options.file.is_some() {
-        // Part of the review shows the notes on its own files.
-        let files: BTreeSet<&str> = parts
-            .steps
-            .iter()
-            .flat_map(|step| &step.units)
-            .filter_map(|&unit| Some(view.file(unit).ok()?.display_path()))
-            .collect();
-        outdated_notes.retain(|note| files.contains(note.path.as_str()));
+        outdated_notes.retain(|note| paths.iter().any(|path| is_under(&note.path, path)));
     }
     if options.unreviewed {
         for step in &mut parts.steps {

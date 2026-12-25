@@ -202,7 +202,7 @@ pub struct Shown<'a> {
     pub view: &'a RevisionView<'a>,
     /// Its units in steps, as far as the options keep them.
     pub parts: &'a Partition,
-    /// The notes on files it shows that lost their unit.
+    /// The notes that lost their unit, as far as the options keep them.
     pub outdated_notes: &'a [OutdatedNote],
     /// What the command recorded of the checkout before showing it, if it did.
     pub recorded: Option<&'a Recorded>,
