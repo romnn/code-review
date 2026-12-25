@@ -5,6 +5,7 @@ use color_eyre::eyre;
 use googletest::prelude::*;
 use indoc::{formatdoc, indoc};
 use review_core::analysis::Proof;
+use review_core::export::export;
 use review_core::{MarkVerdict, ReviewPolicy, Standing, UnitState, Verdict};
 
 use crate::common::{TestRepo, find, mark_all, refresh, summaries};
@@ -291,8 +292,8 @@ fn standings(review: &review_core::Review) -> eyre::Result<(Standing, Standing, 
 }
 
 /// A change only reformatted since its review counts as reviewed with that review's verdict
-/// where formatting-only changes are approved automatically, a flag included, and shows what
-/// changed where only marks decide; no mark is written for it.
+/// where formatting-only changes are approved automatically, a flag included, in the export too,
+/// and shows what changed where only marks decide; no mark is written for it.
 #[test]
 fn a_change_reformatted_since_its_review_follows_the_policy() -> eyre::Result<()> {
     for (verdict, reviewed) in [
@@ -310,6 +311,13 @@ fn a_change_reformatted_since_its_review_follows_the_policy() -> eyre::Result<()
             matches!(state, UnitState::ChangedSinceReviewed { .. }),
             "{state:?}"
         );
+        let history = review.history()?;
+        let exported = |policy| -> eyre::Result<Vec<Option<Verdict>>> {
+            let export = export(&history.current_view_under(policy)?, review.key());
+            Ok(export.items.iter().map(|item| item.verdict).collect())
+        };
+        assert_eq!(exported(AUTO_APPROVE)?, [Some(reviewed)]);
+        assert_eq!(exported(ReviewPolicy::MARKS_ONLY)?, []);
     }
     Ok(())
 }

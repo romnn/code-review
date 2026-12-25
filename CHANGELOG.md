@@ -21,6 +21,8 @@
   line break in a file name could add a line to what `cr export` and `cr walkthrough prompt` tell
   an agent. They now print as the apps show them, such as `^[[2K`, `^J` or `<U+202E>`; `--json`
   has reviewed text as it is.
+- **`cr export` keeps a flag after a reformatting.** A flagged or accepted hunk that was only
+  reformatted since was missing from the export, though `cr status` and the apps counted it.
 - **`cr show | head` ends quietly.** A command whose reader stopped reading ended in a crash report.
 
 ## v0.4.1

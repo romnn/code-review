@@ -4,8 +4,9 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 
-use crate::history::{UnitState, Verdict};
+use crate::history::Verdict;
 use crate::ids::{ReviewKey, RevisionNumber, Tagged, UnitId};
+use crate::standing::Standing;
 use crate::view::{Location, NoteAttachment, RevisionView};
 
 /// Excerpts in exports are cut to this many characters.
@@ -20,7 +21,7 @@ pub struct ExportItem {
     pub unit: Tagged<UnitId>,
     /// Where it is.
     pub location: Location,
-    /// The verdict of a direct or inherited mark that still holds.
+    /// The verdict the unit counts as reviewed with, as [`RevisionView::standing`] has it.
     pub verdict: Option<Verdict>,
     /// The notes attached to the unit.
     pub notes: Vec<String>,
@@ -75,8 +76,8 @@ pub fn export(view: &RevisionView<'_>, review: &ReviewKey) -> Export {
         .unit_ids()
         .into_iter()
         .filter_map(|id| {
-            let verdict = match view.state(id).ok()? {
-                UnitState::Reviewed { verdict, .. } => Some(verdict),
+            let verdict = match view.standing(id).ok()? {
+                Standing::Reviewed(verdict) => Some(verdict),
                 _ => None,
             };
             let unit_notes = notes.remove(&id).unwrap_or_default();
