@@ -1271,7 +1271,7 @@ impl Review {
             .map(|oid| (self.pin_ref(oid), oid.clone()))
             .collect();
         self.archive.update_refs(&pins)?;
-        log.append(&Event::Revision(revision))
+        log.append(&[Event::Revision(revision)])
     }
 
     /// Publishes `analysis`, of a revision just recorded, to the cache unless it holds one,
@@ -1906,7 +1906,7 @@ impl Review {
     fn append(&self, event: &Event) -> Result<(), Error> {
         let lock = LockGuard::acquire(&self.dir.lock())?;
         let (mut log, _) = self.open_log(&lock)?;
-        log.append(event)
+        log.append(std::slice::from_ref(event))
     }
 
     /// Marks units of `view`'s revision, which must be the current revision.
@@ -1944,9 +1944,7 @@ impl Review {
             let lock = LockGuard::acquire(&self.dir.lock())?;
             let (mut log, appended) = self.open_log_after(&lock, view.history())?;
             let recorded = self.settle(&mut log, &appended.events, view, true)?;
-            for event in &events {
-                log.append(event)?;
-            }
+            log.append(&events)?;
             recorded
         };
         self.published(view, recorded);
@@ -2019,7 +2017,7 @@ impl Review {
                 text: approved,
             })
         };
-        log.append(&event)?;
+        log.append(&[event])?;
         // The log closes and the review's lock goes before the analysis is published, which
         // needs neither.
         // ast-grep-ignore: no-explicit-drop
@@ -2113,7 +2111,7 @@ impl Review {
             let lock = LockGuard::acquire(&self.dir.lock())?;
             let (mut log, appended) = self.open_log_after(&lock, view.history())?;
             let recorded = self.settle(&mut log, &appended.events, view, false)?;
-            log.append(&event)?;
+            log.append(&[event])?;
             recorded
         };
         self.published(view, recorded);
@@ -2215,10 +2213,10 @@ fn recorded_alignment(events: &[Event]) -> Alignment {
 /// Returns an error when the log cannot be written.
 fn record_alignment(dir: &ReviewDir, lock: &LockGuard) -> Result<(), Error> {
     let (mut log, _) = LogWriter::open(&dir.events(), lock)?;
-    log.append(&Event::Aligned(AlignedEvent {
+    log.append(&[Event::Aligned(AlignedEvent {
         alignment: Alignment::Code,
         at: store::now_seconds(),
-    }))
+    })])
 }
 
 /// The analysis of `(base, head)` with chunks cut by `alignment` the cache in `dir` holds, if it

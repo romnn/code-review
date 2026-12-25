@@ -204,19 +204,26 @@ impl<'lock> LogWriter<'lock> {
         Ok(bytes.get(..complete).unwrap_or_default())
     }
 
-    /// Appends one event and syncs it to disk before returning.
-    pub(crate) fn append(&mut self, event: &Event) -> Result<(), Error> {
-        let mut record = serde_json::to_vec(event).map_err(|source| Error::Encode {
-            what: "event",
-            source,
-        })?;
-        record.push(b'\n');
-        self.file
+    /// Appends `events` in one write and syncs them to disk before returning, so many take no
+    /// longer than one; when the write fails, the log stays as it was.
+    pub(crate) fn append(&mut self, events: &[Event]) -> Result<(), Error> {
+        let mut records = Vec::new();
+        for event in events {
+            serde_json::to_writer(&mut records, event).map_err(|source| Error::Encode {
+                what: "event",
+                source,
+            })?;
+            records.push(b'\n');
+        }
+        let end = self
+            .file
             .seek(SeekFrom::End(0))
             .map_err(|source| Error::io("seek", &self.path, source))?;
-        self.file
-            .write_all(&record)
-            .map_err(|source| Error::io("append to", &self.path, source))?;
+        if let Err(source) = self.file.write_all(&records) {
+            // Some of them may be in the log already.
+            self.file.set_len(end).ok();
+            return Err(Error::io("append to", &self.path, source));
+        }
         self.file
             .sync_data()
             .map_err(|source| Error::io("sync", &self.path, source))?;
