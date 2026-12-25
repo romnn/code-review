@@ -19032,6 +19032,114 @@ fn a_note_that_lost_its_hunk_still_shows() {
     assert_eq!(overview(&host), kept);
 }
 
+/// The window over a checkout whose `a.rs` has one change, at its bottom, which is selected, in
+/// a capture nothing recorded yet, with the working tree and the review.
+fn unrecorded_hunk(dir: &Path) -> (Host, std::path::PathBuf, Review) {
+    let (mut host, repo) = checkout_host(dir);
+    std::fs::write(repo.join("a.rs"), two_hunks("1", "after")).unwrap();
+    host.update(Model::changed);
+    host.settle();
+    host.dispatch(Action::FocusDiff);
+    host.update(|model| model.select_hunk_at_once(0));
+    host.settle();
+    host.draw();
+    let checkout = review_core::Repo::discover(&repo).unwrap();
+    let review = Review::open_checkout(&dir.join("data"), checkout).unwrap();
+    assert!(review.history().unwrap().current().is_none());
+    (host, repo, review)
+}
+
+/// The ID of the unit of `a.rs` in the last recorded revision, and that ID with the review's tag
+/// as `Y` copies it.
+fn recorded_unit(review: &Review) -> (UnitId, String) {
+    let history = review.history().unwrap();
+    let unit = history.current_view().unwrap().units_of_file("a.rs")[0];
+    let tag = review.key().tag();
+    (unit, review_core::Tagged { id: unit, tag }.to_string())
+}
+
+/// The unit ID that `Y` copies carries the review's tag, and names a recorded revision: a
+/// capture nothing recorded yet is recorded first, so the ID still names its hunk once the
+/// working tree moved on.
+#[test]
+fn a_copied_unit_id_keeps_naming_its_hunk() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, repo, review) = unrecorded_hunk(dir.path());
+    host.dispatch(Action::YankUnitId);
+    assert!(host.copied.is_empty(), "its revision is not recorded yet");
+    host.settle();
+    let (unit, copied) = recorded_unit(&review);
+    assert_eq!(host.copied, [copied]);
+
+    std::fs::write(repo.join("a.rs"), two_hunks("before", "after")).unwrap();
+    review.refresh().unwrap();
+    let history = review.history().unwrap();
+    assert_ne!(history.current(), Some(unit.revision()));
+    let view = history.view(unit.revision()).unwrap();
+    assert!(view.excerpt(unit, 80).unwrap().contains("after"));
+}
+
+/// In a recorded revision, the unit ID is copied at once.
+#[test]
+fn a_recorded_unit_id_is_copied_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (loaded, repo) = {
+        let (_, repo, review) = unrecorded_hunk(dir.path());
+        review.refresh().unwrap();
+        let checkout = review_core::Repo::discover(&repo).unwrap();
+        let data = dir.path().join("data");
+        (crate::launch::open_checkout(&data, checkout).unwrap(), repo)
+    };
+    let mut host = Host::open_loaded(loaded, settings());
+    host.settle();
+    host.dispatch(Action::FocusDiff);
+    host.update(|model| model.select_hunk_at_once(0));
+    host.settle();
+    host.draw();
+    host.dispatch(Action::YankUnitId);
+    let checkout = review_core::Repo::discover(&repo).unwrap();
+    let review = Review::open_checkout(&dir.path().join("data"), checkout).unwrap();
+    assert_eq!(host.copied, [recorded_unit(&review).1]);
+}
+
+/// Of the copies asked for while a unit ID waits for its capture, only the newest lands, a text
+/// or another ID.
+#[test]
+fn only_the_newest_copy_lands() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, _, review) = unrecorded_hunk(dir.path());
+    host.dispatch(Action::YankUnitId);
+    host.dispatch(Action::YankUnitId);
+    host.settle();
+    assert_eq!(host.copied, [recorded_unit(&review).1]);
+
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, ..) = unrecorded_hunk(dir.path());
+    host.dispatch(Action::YankUnitId);
+    host.update(|model| model.copy_text("later".to_owned()));
+    host.settle();
+    assert_eq!(host.copied, ["later"]);
+}
+
+/// A capture whose number another process's capture took can no longer be recorded, so no ID of
+/// it is copied, and the window catches up with what is there now.
+#[test]
+fn a_unit_id_of_an_overtaken_capture_is_not_copied() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, repo, review) = unrecorded_hunk(dir.path());
+    std::fs::write(repo.join("a.rs"), two_hunks("before", "after")).unwrap();
+    review.refresh().unwrap();
+    host.dispatch(Action::YankUnitId);
+    let completion = host.run_job();
+    host.complete(completion);
+    assert!(host.copied.is_empty(), "{:?}", host.copied);
+    let status = status_text(host.model());
+    assert!(status.starts_with("Not copied: "), "{status}");
+
+    host.settle();
+    assert_eq!(host.model().rows.hunks.len(), 2);
+}
+
 /// Runs the jobs that verify the review behind its pending view: the replay and the confirmed
 /// capture in the background lane, and the lookup of the pull request on a thread of its own,
 /// landing each while every other job waits, until the verified review waits for its frame.

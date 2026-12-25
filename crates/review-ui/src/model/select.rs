@@ -532,6 +532,7 @@ impl Model {
     /// text field.
     pub fn copy_text(&mut self, text: String) {
         let lines = text.lines().count().max(1);
+        self.copies += 1;
         // Linux's primary selection too, pasted with the middle button.
         self.effect(Effect::CopyPrimary(text.clone()));
         self.effect(Effect::Copy(text));

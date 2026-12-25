@@ -22,8 +22,8 @@ use review_core::ObjectId;
 use super::buffer::{Definition, Lookup, Unanswered};
 use super::engine::Waiting;
 use super::engine::{Guarded, Reading};
-use super::live::{Captured, Missed, Replaced, WaitedFor};
-use super::marks::{Marked, Refreshed};
+use super::live::{self, Captured, Missed, Replaced, WaitedFor};
+use super::marks::{Marked, Refreshed, UnitCopied};
 use super::pending::{Analyzed, Unverified, Verified};
 use super::picker::{Found, PreviewText, Query, Unchanged};
 use super::pool::{Lane, POOL, Pool};
@@ -196,6 +196,8 @@ pub(super) enum Outcome {
     Marked(Marked),
     /// A decision on trust recorded, or why it could not be.
     Decided(Decided),
+    /// The capture of a unit ID to copy recorded, or why it could not be.
+    Copied(UnitCopied),
     /// Whether tools may run on the snapshot on screen, read in the background, unless the
     /// reading no longer counted.
     TrustRead(Option<Reading>),
@@ -254,6 +256,7 @@ impl Outcome {
             | Self::OnDisk(Err(Unanswered::Replaced(replaced)))
             | Self::Definition(Err(Unanswered::Replaced(replaced))) => Some(*replaced),
             Self::Marked(marked) => marked.replaced(),
+            Self::Copied(copied) => copied.recorded.as_ref().err().and_then(live::replaced),
             Self::Refreshed(refreshed) => refreshed.replaced(),
             _ => None,
         }
@@ -488,7 +491,9 @@ impl Model {
             Outcome::Compared(_) => self.images.ended(),
             Outcome::PdfRead(_) => self.pdfs.ended(),
             Outcome::DataRead(_) => self.data.ended(),
-            Outcome::Marked(_) | Outcome::Decided(_) => self.saving = false,
+            Outcome::Marked(_) | Outcome::Decided(_) | Outcome::Copied(_) => {
+                self.saving = false;
+            }
             Outcome::Refreshed(_) => self.sync.step.set(None),
             Outcome::FoldersSaved(_) => self.folders.saving = false,
             Outcome::ConfigSaved(_) => self.config_saving = false,
@@ -562,6 +567,7 @@ impl Model {
             Outcome::DataRead(read) => self.data_read(read.map(|read| *read)),
             Outcome::Marked(marked) => self.marked(marked),
             Outcome::Decided(decided) => self.decided(decided),
+            Outcome::Copied(copied) => self.unit_copied(copied),
             Outcome::TrustRead(reading) => {
                 if let Some(reading) = reading {
                     self.take_reading(reading);

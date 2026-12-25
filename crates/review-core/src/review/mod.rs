@@ -2107,8 +2107,27 @@ impl Review {
         Ok(())
     }
 
+    /// Makes sure `view`'s revision is recorded, as marking or noting a unit of it does, so that
+    /// its unit IDs name the same changes from now on.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NotCurrentRevision`] when the review moved on from a provisional
+    /// revision, [`Error::StorageFull`] when it cannot be recorded for want of space, and an
+    /// error when recording fails.
+    pub fn record_shown(&self, view: &RevisionView<'_>) -> Result<(), Error> {
+        let recorded = {
+            let lock = LockGuard::acquire(&self.dir.lock())?;
+            let (mut log, appended) = self.open_log_after(&lock, view.history())?;
+            self.settle(&mut log, &appended.events, view, false)?
+        };
+        self.published(view, recorded);
+        Ok(())
+    }
+
     /// Publishes the analysis of `view`'s revision to the cache when it was `recorded` just now,
-    /// as a capture a mark, an approval or a note recorded; see [`Self::publish`].
+    /// as a capture a mark, an approval, a note or [`Self::record_shown`] recorded; see
+    /// [`Self::publish`].
     fn published(&self, view: &RevisionView<'_>, recorded: bool) {
         if recorded {
             if let Some(analysis) = view.analysis() {

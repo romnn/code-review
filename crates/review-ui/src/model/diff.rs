@@ -3,10 +3,11 @@
 
 use std::time::Instant;
 
-use review_core::UnitId;
+use review_core::{Tagged, UnitId};
 
 use super::cursor::{COLUMNS, On, cell_in};
-use super::presented::DiffActivation;
+use super::marks::{Save, UnitCopied, UnitCopy};
+use super::presented::{DiffActivation, PresentedFrame};
 use super::selected::Destination;
 use super::{Effect, GAP_STEP, Mode, Model};
 use crate::config::{DiffLayout, HunkPosition};
@@ -656,14 +657,78 @@ impl Model {
         })
     }
 
-    /// `Y`: copies the selected hunk's first unit ID, which the CLI and notes use.
-    pub(super) fn yank_unit_id(&mut self, unit: Option<UnitId>) {
-        if let Some(unit) = unit {
-            self.effect(Effect::Copy(unit.to_string()));
-            self.notice(format!("Copied {unit}"));
-        } else {
+    /// `Y`: copies the ID of the unit of the selected hunk, for `cr`'s commands and notes.
+    ///
+    /// An ID names a unit of a recorded revision, so a capture nothing recorded yet is recorded
+    /// first, and the ID copied then ([`Self::unit_copied`]): the next capture recorded would
+    /// take the same number, and the ID would come to name another hunk.
+    pub(super) fn yank_unit_id(&mut self, frame: &PresentedFrame) {
+        let Some(unit) = frame.unit else {
             self.say_no_hunk();
+            return;
+        };
+        let Some(snapshot) = frame.snapshot.clone() else {
+            self.refuse("Not copied: review not checked");
+            return;
+        };
+        if self.replaced.is_some() {
+            self.refuse("Not copied: reopen cr");
+            return;
         }
+        let recorded = !snapshot.history.is_provisional(snapshot.revision);
+        if !recorded && self.quitting.waits() {
+            self.refuse("Not copied: quitting");
+            return;
+        }
+        self.copies += 1;
+        if recorded {
+            self.copy_unit_id(unit);
+            return;
+        }
+        self.saves.push_back(Save::Copy(UnitCopy {
+            unit,
+            snapshot,
+            copy: self.copies,
+        }));
+        self.next_save();
+    }
+
+    /// Takes in the capture of a unit ID recorded, or one that could not be, copies the ID
+    /// unless something was copied since, and starts the next save.
+    pub(super) fn unit_copied(&mut self, copied: UnitCopied) {
+        let UnitCopied { copy, recorded } = copied;
+        let newest = copy.copy == self.copies;
+        match recorded {
+            Ok(()) if newest => self.copy_unit_id(copy.unit),
+            Ok(()) => {}
+            Err(err) => {
+                if let Some(replaced) = super::live::replaced(&err) {
+                    self.stop(replaced, false);
+                } else if newest {
+                    self.fail(format!("Not copied: {err}"));
+                }
+                // The review moved on from the capture on screen, so a newer one shows.
+                if matches!(err, review_core::Error::NotCurrentRevision { .. }) && self.following()
+                {
+                    self.capture(false);
+                }
+            }
+        }
+        self.next_save();
+    }
+
+    /// Copies the ID of `unit`, of a recorded revision, with the review's tag, as `cr show`
+    /// prints it.
+    fn copy_unit_id(&mut self, unit: UnitId) {
+        let Some(meta) = &self.meta else {
+            return;
+        };
+        let id = Tagged {
+            id: unit,
+            tag: meta.key.tag(),
+        };
+        self.effect(Effect::Copy(id.to_string()));
+        self.notice(format!("Copied {id}"));
     }
 
     fn manual_diff_to(&mut self, target: f64) {

@@ -1304,9 +1304,9 @@ at once, so a capture it may have caught half-made never takes marks. Without a 
 starts or where the tree cannot be watched, once the watch could not watch a directory, and for
 the opening capture, each capture looks twice and counts only when both looks saw the same
 (`Review::confirmed_live_history`). `Review::live_history` shows the capture
-as a provisional revision after the last recorded one, which `Review::mark` and
-`Review::note` record first, under the lock, only while the log still ends where the capture
-was compared. A capture during which the review recorded another revision is discarded, since
+as a provisional revision after the last recorded one, which `Review::mark`, `Review::note` and,
+for a unit ID that is copied, `Review::record_shown` record first, under the lock, only while the
+log still ends where the capture was compared. A capture during which the review recorded another revision is discarded, since
 its history would end in a revision it never saw. A capture of nothing new, with nothing appended
 to the log, is the last capture's history again, and one of other code proves only its link from
 the last recorded revision. The window shows each capture in place of the snapshot on screen, keeping the

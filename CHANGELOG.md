@@ -34,6 +34,10 @@
   hunk split, merged with another or went away. It now shows at the top of its file's diff as
   outdated, and in the overview and `cr show`, also once the file has no changes left. In
   `cr show --json` it is under `outdated_notes`.
+- **A unit ID copied with `Y` keeps naming its hunk.** In a review of the checkout, the copied ID
+  could come to mean another hunk once the working tree changed, so an agent's note or approval
+  landed on code nobody meant. Copying now records what is on screen first, as marking does, and
+  the ID has the review's tag, as `cr`'s commands take it.
 - **`cr show | head` ends quietly.** A command whose reader stopped reading ended in a crash report.
 
 ## v0.4.1

@@ -44,6 +44,24 @@ pub(crate) enum Save {
     Mark(MarkJob),
     /// A decision on trust.
     Trust(Decision),
+    /// The capture that the ID of a unit names, to copy the ID once it is recorded.
+    Copy(UnitCopy),
+}
+
+/// A unit ID to copy once the capture it names is recorded.
+pub(crate) struct UnitCopy {
+    /// The unit.
+    pub(super) unit: UnitId,
+    /// The capture it is of.
+    pub(super) snapshot: state::Snapshot,
+    /// Which copy it is, by [`Model::copies`].
+    pub(super) copy: u64,
+}
+
+/// A [`UnitCopy`] whose capture was recorded, or why it could not be.
+pub(super) struct UnitCopied {
+    pub(super) copy: UnitCopy,
+    pub(super) recorded: Result<(), review_core::Error>,
 }
 
 /// An approval saving now, as much of it as the window needs, without the batch the save job
@@ -473,7 +491,7 @@ impl Model {
     pub(super) fn queued_marks(&self) -> impl Iterator<Item = &MarkJob> {
         self.saves.iter().filter_map(|save| match save {
             Save::Mark(job) => Some(job),
-            Save::Trust(_) => None,
+            Save::Trust(_) | Save::Copy(_) => None,
         })
     }
 
@@ -629,6 +647,13 @@ impl Model {
                 });
             }
             Save::Trust(decision) => self.save_decision(decision),
+            Save::Copy(copy) => {
+                self.spawn_with(Lane::Own, Subject::Always(Because::Save), move |parts| {
+                    let view = copy.snapshot.history.view(copy.snapshot.revision);
+                    let recorded = view.and_then(|view| parts.review.record_shown(&view));
+                    Outcome::Copied(UnitCopied { copy, recorded })
+                });
+            }
         }
     }
 

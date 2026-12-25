@@ -221,7 +221,7 @@ processes left behind.
   The checkout's review opens on its last recorded revision and takes its first capture behind
   it ([ADR 13](0013-a-capture-shows-with-the-next-frame-and-keys-act-on-the-last.md)).
   `[review] live = false` turns this off.
-- **A capture is provisional until it is marked.**
+- **A capture is provisional until something refers to it.**
   It shows as the revision after the last recorded one, but is not recorded: no event, no
   `refs/snap/` pin, and no correspondence on disk.
   One recent provisional analysis is persisted in a single overwritten slot (`analysis/provisional.json`)
@@ -229,9 +229,11 @@ processes left behind.
   tree; it is read only after capturing the `(base, head)` pair and validated against analysis
   format, alignment and the effective Git inputs (ordered raw changes and resolved attributes),
   while history and links are always derived from the current log.
-  Marking it, or noting on it, records it first, under the same `review.lock`, and only when the
-  log still ends at the revision that was current when it was captured; otherwise the mark fails as on any
-  revision that is no longer current.
+  Marking it, noting on it, or copying a unit ID of it records it first, under the same
+  `review.lock`, and only when the log still ends at the revision that was current when it was
+  captured; otherwise that fails as on any revision that is no longer current.
+  A copied ID needs it because the next capture recorded takes the same number, and the ID would
+  come to name another hunk.
   `R`, `cr open` and opening the review record captures as before.
 - **Only recorded revisions take part in review state.**
   Marks carry from the capture's recorded predecessor along the correspondence between the two.
