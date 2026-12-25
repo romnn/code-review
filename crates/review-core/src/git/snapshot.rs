@@ -299,6 +299,11 @@ impl PrivateRepo {
 ///
 /// Git adds every path it is given or none, so a batch it refuses is halved until each path it
 /// refuses stands alone.
+///
+/// # Errors
+///
+/// Returns an error when git fails for another reason than a path, such as an archive it cannot
+/// write to, since the capture would then lack every change.
 #[tracing::instrument(name = "update_index_add", skip_all, fields(count = paths.len()))]
 fn add<'a>(scratch: &Scratch, paths: &[&'a [u8]]) -> Result<Vec<&'a [u8]>, Error> {
     if paths.is_empty() {
@@ -315,8 +320,13 @@ fn add<'a>(scratch: &Scratch, paths: &[&'a [u8]]) -> Result<Vec<&'a [u8]>, Error
     let given = paths.iter().copied();
     match Repo::run_command_with_paths(scratch.command(), &args, given, &[0]) {
         Ok(_) => Ok(Vec::new()),
-        Err(Error::CommandFailed { .. }) if paths.len() == 1 => Ok(paths.to_vec()),
-        Err(Error::CommandFailed { .. }) => {
+        Err(Error::CommandFailed { stderr, .. })
+            if stderr.contains("Unable to process path")
+                && !stderr.contains("failed to insert into database") =>
+        {
+            if paths.len() == 1 {
+                return Ok(paths.to_vec());
+            }
             let (first, second) = paths.split_at(paths.len() / 2);
             let mut refused = add(scratch, first)?;
             refused.extend(add(scratch, second)?);
@@ -379,7 +389,9 @@ fn changed_paths(scratch: &Scratch) -> Result<Changed, Error> {
     paths.sort();
     paths.dedup();
     let mut unreadable = BTreeSet::new();
-    unreadable.extend(skipped(&modified.stderr, b"", b": "));
+    // Git also warns there about other things, such as a line of `.gitattributes`.
+    let files = skipped(&modified.stderr, b"", b": ");
+    unreadable.extend(files.into_iter().filter(|path| scratch.hides(path)));
     let folder = b"warning: could not open directory '";
     unreadable.extend(skipped(&untracked.stderr, folder, b"': "));
     Ok(Changed {
@@ -494,6 +506,38 @@ mod tests {
             committed,
             "the edit the scan found is captured"
         );
+        Ok(())
+    }
+
+    /// An archive that cannot take an object fails the capture, rather than have it name every
+    /// changed file as one git cannot read.
+    #[cfg(unix)]
+    #[test]
+    fn an_archive_that_cannot_be_written_fails_the_capture() -> eyre::Result<()> {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let repo = testing::committed(&[("a.rs", "fn a() {}\n")])?;
+        let git = Repo::discover(repo.path())?;
+        let (_data, private) = testing::private(&git)?;
+        private.worktree_tree(&git, Objects::Private)?;
+        std::fs::write(repo.path().join("a.rs"), "fn a() { edited(); }\n")?;
+        let objects = private.objects();
+        let set_mode = |mode| {
+            let folders = std::fs::read_dir(&objects)?.map(|entry| Ok(entry?.path()));
+            let folders: Vec<_> = folders.collect::<std::io::Result<_>>()?;
+            for folder in folders.iter().chain([&objects]) {
+                std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode))?;
+            }
+            std::io::Result::Ok(())
+        };
+        set_mode(0o555)?;
+        if std::fs::write(objects.join("probe"), "").is_ok() {
+            eprintln!("skipped: permissions do not apply to this user");
+            return Ok(());
+        }
+        let captured = private.worktree_tree(&git, Objects::Private);
+        set_mode(0o755)?;
+        assert!(captured.is_err());
         Ok(())
     }
 }

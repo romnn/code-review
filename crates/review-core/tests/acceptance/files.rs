@@ -480,6 +480,8 @@ fn a_capture_names_the_folders_git_may_not_look_into() -> eyre::Result<()> {
     repo.write("plain.txt", "two\n")?;
     repo.write("config/app.toml", "port = 2\n")?;
     repo.write("data/new.txt", "untracked\n")?;
+    // Git warns about this line while it looks for changes, which hides no file.
+    repo.write(".gitattributes", "!plain.txt text\n")?;
     let set_mode = |path: &str, mode| {
         let permissions = std::fs::Permissions::from_mode(mode);
         std::fs::set_permissions(repo.path().join(path), permissions)

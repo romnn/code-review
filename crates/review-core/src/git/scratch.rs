@@ -215,6 +215,13 @@ impl Scratch {
         self.unmerged
     }
 
+    /// Whether the working tree does not let the user look at `path`, which is not just gone.
+    pub(crate) fn hides(&self, path: &[u8]) -> bool {
+        let path = self.work_tree.join(super::os_string(path));
+        let looked = path.symlink_metadata();
+        looked.is_err_and(|err| err.kind() != std::io::ErrorKind::NotFound)
+    }
+
     fn index(&self) -> PathBuf {
         self.repo.git_dir().join("index")
     }
