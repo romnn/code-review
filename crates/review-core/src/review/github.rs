@@ -464,10 +464,10 @@ pub(crate) fn matching_remote(
     // shorthand names the forge matches, and so does one rewritten to a mirror of it.
     let configured = repo.remotes()?;
     let mut rewritten = Vec::with_capacity(configured.len());
-    for Remote { name, .. } in &configured {
+    for Remote { name, url } in &configured {
         rewritten.push(Remote {
             name: name.clone(),
-            url: repo.fetch_url(name)?,
+            url: repo.rewritten_url(url)?,
         });
     }
     for remote in rewritten.into_iter().chain(configured) {
@@ -636,6 +636,20 @@ mod tests {
         let other_git = Repo::discover(other.path())?;
         assert_eq!(
             matching_remote(&other_git, "github.com", "owner", "repo")?.as_deref(),
+            Some("origin")
+        );
+
+        // So is a shorthand that the configuration has git rewrite to GitHub.
+        let short = crate::testing::committed(&[("a.txt", "a\n")])?;
+        for (key, value) in [
+            ("url.git@github.com:.insteadOf", "gh:"),
+            ("remote.origin.url", "gh:owner/repo"),
+        ] {
+            crate::testing::git(short.path(), &["config", key, value])?;
+        }
+        let short_git = Repo::discover(short.path())?;
+        assert_eq!(
+            matching_remote(&short_git, "github.com", "owner", "repo")?.as_deref(),
             Some("origin")
         );
         Ok(())

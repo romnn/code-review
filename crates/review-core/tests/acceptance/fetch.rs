@@ -209,12 +209,14 @@ fn command_env_reaches_git() -> eyre::Result<()> {
 }
 
 /// A remote is one that has a URL: a partial clone's counts, whatever its path holds, and one
-/// that only has other settings, as a user's configuration gives every repository, does not.
+/// that only has other settings, as a user's configuration gives every repository, or an empty
+/// URL does not.
 #[test]
 fn a_remote_is_one_with_a_url() -> eyre::Result<()> {
     let local = TestRepo::new()?;
     let repo = Repo::discover(local.path())?;
     local.git(&["config", "remote.origin.prune", "true"])?;
+    local.git(&["config", "remote.off.url", ""])?;
     assert_that!(repo.remotes()?, is_empty());
     assert_that!(repo.default_remote()?, none());
 

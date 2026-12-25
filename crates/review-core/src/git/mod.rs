@@ -1657,7 +1657,7 @@ impl Repo {
     }
 
     /// Lists the remotes that have a URL, by name, with their URLs as configured, before any
-    /// `insteadOf` rewrite, which [`Self::fetch_url`] applies.
+    /// `insteadOf` rewrite, which [`Self::rewritten_url`] applies.
     ///
     /// They come from the configuration, since `git remote` also lists a remote that only has
     /// other settings, such as a `remote.origin.prune` for every repository.
@@ -1682,7 +1682,7 @@ impl Repo {
                 let text = std::str::from_utf8(record).ok()?;
                 let (key, url) = text.split_once('\n')?;
                 let name = key.strip_prefix("remote.")?.strip_suffix(".url")?;
-                Some(Remote {
+                (!url.is_empty()).then(|| Remote {
                     name: name.to_owned(),
                     url: url.to_owned(),
                 })
@@ -1692,13 +1692,13 @@ impl Repo {
         Ok(remotes)
     }
 
-    /// Returns the URL git fetches the remote `name` from, after any `insteadOf` rewrite.
+    /// Returns the URL git fetches from for `url`, after any `insteadOf` rewrite.
     ///
     /// # Errors
     ///
     /// Returns an error when git fails.
-    pub(crate) fn fetch_url(&self, name: &str) -> Result<String, Error> {
-        self.run_text(["remote", "get-url", name])
+    pub(crate) fn rewritten_url(&self, url: &str) -> Result<String, Error> {
+        self.run_text(["ls-remote", "--get-url", "--", url])
     }
 
     /// Returns the value of the git configuration `key` for the repository, such as
