@@ -127,9 +127,9 @@ pub(super) enum Destination {
         side: review_core::Side,
         line: usize,
     },
-    /// Open the file the review was quit in at the first hunk of `unit`, in view at once, or,
-    /// where it has none, as [`Self::OpenFile`] does.
-    Saved(UnitId),
+    /// Show a file that nothing on screen leads to at a hunk, or else the hunk of its unit at its
+    /// line, in view at once, or, where there is none, as [`Self::OpenFile`] does.
+    AtOnce(Hunk),
     /// Keep the reader on `hunk` in a file laid out anew, as when the verified review replaces
     /// the pending view: where the rows still show it as it was, in view with `reveal`; else at
     /// the hunk of its unit they show instead, such as its first change since review, in view
@@ -1315,7 +1315,7 @@ impl Model {
         use super::cursor::On;
         match destination {
             Destination::OpenFile(place) => self.open_text(place, true),
-            Destination::Saved(unit) => match self.hunk_of(unit) {
+            Destination::AtOnce(hunk) => match self.rows.hunk_like(&hunk) {
                 Some(hunk) => self.select_hunk_at_once(hunk),
                 None => self.open_text(None, true),
             },

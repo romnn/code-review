@@ -346,6 +346,24 @@ impl Model {
         self.folds.opened.insert(unit);
     }
 
+    /// Lays the diff out to land at `destination`, a hunk of `unit`, which shows its code:
+    /// unfolded where the reviewer folded it or it folds as approved, and a noise file's change
+    /// expanded from its rule.
+    pub(super) fn show_code(&mut self, unit: review_core::UnitId, destination: Destination) {
+        self.open_unit(unit);
+        let noise = self.view().is_some_and(|changes| {
+            matches!(
+                changes.collapse(unit),
+                Ok(Some(review_core::Collapse::Noise(_)))
+            )
+        });
+        if noise {
+            self.folds.expanded.insert(unit);
+        }
+        self.pending_nav.set_destination(Some(destination));
+        self.request_layout();
+    }
+
     /// Enter on a noise file's change, or a click on its rule: shows the code the rule hides,
     /// or hides it again, the hunk staying selected wherever its rows move.
     ///

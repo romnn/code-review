@@ -317,12 +317,7 @@ impl Model {
         self.refresh_find(Mode::Buffer);
     }
 
-    /// Back to the diff, at the hunk the cursor is in or the last one before it.
-    pub(super) fn leave_buffer(&mut self) {
-        let hunk = self.buffer_return_hunk();
-        self.leave_buffer_at(hunk.as_ref());
-    }
-
+    /// The hunk the diff goes back to: the one the cursor is in, or the last one before it.
     pub(super) fn buffer_return_hunk(&self) -> Option<crate::rows::Hunk> {
         let row = self.buffer.as_ref().map(|buffer| buffer.cursor.row);
         let hunk = self.buffer_hunk().or_else(|| {

@@ -232,14 +232,18 @@ impl Model {
             && frame.hunk() == self.frame_hunk();
         if toward == MarkVerdict::Accepted {
             match &target.accept {
-                super::presented::Accept::Run(change) => {
-                    self.approve_change(snapshot, change.clone(), frame.mode, still_selected);
+                super::presented::Accept::Show(hunk) => {
+                    // No repeat of the key acts on what the press shows.
+                    self.revealed();
+                    if frame.accepts_buffer(self) && frame.accepts_diff(self) {
+                        self.show_in_diff(hunk);
+                    } else if frame.mode == Mode::Diff && frame.shown == self.shown {
+                        self.unfold_changes(hunk.unit);
+                    }
                     return;
                 }
-                super::presented::Accept::Unfold(unit) => {
-                    if frame.shown == self.shown {
-                        self.unfold_changes(*unit);
-                    }
+                super::presented::Accept::Run(change) => {
+                    self.approve_change(snapshot, change.clone(), frame.mode, still_selected);
                     return;
                 }
                 super::presented::Accept::Units => {}
@@ -291,7 +295,6 @@ impl Model {
     /// Space on a unit the reviewer folded whose changes since review show as hunks of their
     /// own: unfolds it and selects its first change, so Space never approves changes it hides.
     fn unfold_changes(&mut self, unit: UnitId) {
-        self.revealed();
         self.open_unit(unit);
         self.pending_nav
             .set_destination(Some(super::selected::Destination::Unit {
@@ -302,8 +305,22 @@ impl Model {
         self.refuse(SHOWN_FIRST);
     }
 
-    /// Queues the approval of `change` as the shown revision has it, or in a review buffer,
-    /// shows a change that only removes lines in the diff first.
+    /// Space in the buffer on a hunk with lines the buffer does not show: leaves it for the
+    /// diff at the hunk, its code showing, where the next press approves it.
+    fn show_in_diff(&mut self, hunk: &rows::Hunk) {
+        self.enter_mode(Mode::Diff);
+        self.go_to(super::cursor::On::Hunk(hunk.clone()));
+        // The rows may show the hunk folded or as a generated file's rule, so none shows until
+        // its code is laid out.
+        self.clear_selected_rows();
+        self.show_code(
+            hunk.unit,
+            super::selected::Destination::AtOnce(hunk.clone()),
+        );
+        self.refuse(SHOWN_FIRST);
+    }
+
+    /// Queues the approval of `change` as the shown revision has it.
     ///
     /// The change shows approved at once, and the diff moves on to the next change that needs
     /// the reviewer, as after approving a hunk; the unit's other changes stay open, so it
@@ -316,14 +333,6 @@ impl Model {
         mode: Mode,
         still_selected: bool,
     ) {
-        if mode == Mode::Buffer && change.new.range().is_empty() {
-            self.revealed();
-            if still_selected {
-                self.leave_buffer();
-            }
-            self.refuse(SHOWN_FIRST);
-            return;
-        }
         if snapshot.newer().is_some() {
             self.refuse(NEWER_FIRST);
             return;

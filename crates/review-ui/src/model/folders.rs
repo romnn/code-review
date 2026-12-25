@@ -65,7 +65,9 @@ impl Model {
             return false;
         }
         match place.unit.as_deref().and_then(|unit| unit.parse().ok()) {
-            Some(unit) => self.open_file(&place.path, |_| Destination::Saved(unit)),
+            Some(unit) => self.open_file(&place.path, |_| {
+                Destination::AtOnce(crate::rows::Hunk { unit, change: None })
+            }),
             None => self.show_file(&place.path),
         }
         true

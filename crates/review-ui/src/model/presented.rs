@@ -133,10 +133,14 @@ enum BufferAction {
     },
 }
 
+/// What Space does, as the frame it was pressed on decides it.
 pub(super) enum Accept {
+    /// Approves the units, or takes their approval back.
     Units,
+    /// Approves one change of a unit.
     Run(ShownRun),
-    Unfold(UnitId),
+    /// Approves nothing yet: the frame hides lines of the hunk, so it shows in the diff first.
+    Show(Hunk),
 }
 
 pub(super) struct ReviewTarget {
@@ -154,8 +158,12 @@ impl ReviewTarget {
             return None;
         }
         Some(match &self.accept {
-            Accept::Run(change) => Aim::Change(change.clone()),
-            Accept::Unfold(_) | Accept::Units => Aim::Units(self.units.clone()),
+            Accept::Run(change)
+            | Accept::Show(Hunk {
+                change: Some(change),
+                ..
+            }) => Aim::Change(change.clone()),
+            Accept::Show(_) | Accept::Units => Aim::Units(self.units.clone()),
         })
     }
 }
@@ -426,20 +434,28 @@ impl Model {
         let Some(view) = self.view() else {
             return Err("Nothing here to review".to_owned().into());
         };
+        let badges = state::badges(&view, &units, &self.pending);
+        let approve = state::toggled(&badges, MarkVerdict::Accepted);
         let accept = hunk.map_or(Accept::Units, |hunk| {
-            if let Some(change) = &hunk.change {
-                Accept::Run(change.clone())
-            } else if crate::rows::shows_changes_apart(&view, hunk.unit) {
-                Accept::Unfold(hunk.unit)
-            } else {
-                Accept::Units
+            // The buffer shows the new version only.
+            let removal_hidden = self.mode == Mode::Buffer && hunk.removes_lines(&view);
+            match &hunk.change {
+                Some(_) if removal_hidden => Accept::Show(hunk.clone()),
+                Some(change) => Accept::Run(change.clone()),
+                // Folded, the unit hides its changes since it was reviewed.
+                None if crate::rows::shows_changes_apart(&view, hunk.unit) => {
+                    Accept::Show(hunk.clone())
+                }
+                None if removal_hidden && approve == MarkVerdict::Accepted => {
+                    Accept::Show(hunk.clone())
+                }
+                None => Accept::Units,
             }
         });
-        let badges = state::badges(&view, &units, &self.pending);
         Ok(ReviewTarget {
             units,
             accept,
-            approve: state::toggled(&badges, MarkVerdict::Accepted),
+            approve,
             flag: state::toggled(&badges, MarkVerdict::Flagged),
             data: self.shows_data(),
             text_only: self.rows.data.as_ref().map_or(0, |data| {
