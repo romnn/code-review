@@ -232,6 +232,7 @@ pub struct GrepLine {
 
 /// How a comparison of two trees finds renames.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(strum::EnumIter))]
 pub(crate) enum DiffRenames {
     /// Configured rename detection (`-M`), matching [`Repo::diff_tree`].
     Configured,
@@ -1914,6 +1915,8 @@ fn grep_line(line: &[u8], prefix: &str) -> Option<GrepLine> {
 mod tests {
     use color_eyre::eyre;
 
+    use strum::IntoEnumIterator as _;
+
     use super::*;
     use crate::testing;
 
@@ -2033,11 +2036,7 @@ mod tests {
             (&c3, &c3),
             (&c3, &c1),
         ];
-        for renames in [
-            DiffRenames::Configured,
-            DiffRenames::Fixed,
-            DiffRenames::None,
-        ] {
+        for renames in DiffRenames::iter() {
             let batched = git
                 .try_diff_tree_batch(&tree_pairs, renames)
                 .ok_or_else(|| eyre::eyre!("expected tree-pair batch to succeed"))?;
