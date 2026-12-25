@@ -132,11 +132,10 @@ fn grep_reports_a_failing_git() -> eyre::Result<()> {
     Ok(())
 }
 
-/// A path that is not valid UTF-8 is left out of the listing and the hits instead of failing
-/// the whole tree.
+/// A path that is not UTF-8 is in the listing and the hits under its escaped name.
 #[cfg(target_os = "linux")]
 #[gtest]
-fn non_utf8_paths_are_skipped() -> eyre::Result<()> {
+fn paths_that_are_not_utf_8_are_listed_and_searched_escaped() -> eyre::Result<()> {
     use std::os::unix::ffi::OsStrExt as _;
 
     let repo = TestRepo::new()?;
@@ -158,11 +157,11 @@ fn non_utf8_paths_are_skipped() -> eyre::Result<()> {
             .iter()
             .map(|file| file.path.as_str())
             .collect::<Vec<_>>(),
-        elements_are![eq(&"good.txt")]
+        elements_are![eq(&r"bad\xff.txt"), eq(&"good.txt")]
     );
     expect_that!(
         hits.iter().map(|hit| hit.path.as_str()).collect::<Vec<_>>(),
-        elements_are![eq(&"good.txt")]
+        elements_are![eq(&r"bad\xff.txt"), eq(&"good.txt")]
     );
     Ok(())
 }

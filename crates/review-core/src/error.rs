@@ -63,9 +63,6 @@ pub enum Error {
     /// An object needed for analysis is not in the repository.
     #[error("object {0} is missing from the repository")]
     MissingObject(ObjectId),
-    /// A path in the repository is not valid UTF-8.
-    #[error("path {0:?} is not valid UTF-8")]
-    NonUtf8Path(String),
     /// The two snapshots share no history, or the shallow clone could not be deepened to find it.
     #[error("no merge base between {target} and {head}")]
     NoMergeBase {

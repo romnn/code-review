@@ -356,8 +356,8 @@ struct StatusOutput<'a> {
     /// What the capture of the checkout this command recorded was of.
     #[serde(skip_serializing_if = "Option::is_none")]
     subject: Option<&'a review_core::Subject>,
-    #[serde(skip_serializing_if = "<[String]>::is_empty")]
-    filtered: &'a [String],
+    #[serde(flatten)]
+    left_out: Option<&'a review_core::LeftOut>,
     #[serde(flatten)]
     status: review_core::Status,
 }
@@ -374,9 +374,7 @@ pub fn status(context: &Context, revision: Option<&RevisionReference>) -> eyre::
             subject: recorded
                 .as_ref()
                 .and_then(|recorded| recorded.subject.as_deref()),
-            filtered: recorded
-                .as_ref()
-                .map_or(&[], |recorded| recorded.filtered.as_slice()),
+            left_out: recorded.as_ref().map(|recorded| &recorded.left_out),
             status,
         });
     }
@@ -572,7 +570,7 @@ fn approve_committed(context: &Context, review: &Review) -> eyre::Result<Vec<Uni
         Capture::Replaced => return Err(review_core::Error::CloneReplaced.into()),
     };
     let view = captured.history.current_view_under(context.policy)?;
-    Ok(review.approve_committed(&view, &captured.subject, &captured.filtered)?)
+    Ok(review.approve_committed(&view, &captured.subject, &captured.left_out)?)
 }
 
 /// Returns the units of `category` in `view`.

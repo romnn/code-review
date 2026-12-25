@@ -66,7 +66,7 @@ fn capture(review: &Review) -> eyre::Result<LiveCapture> {
 /// Approves what the commits hold of the capture's current revision.
 fn approve(review: &Review, captured: &LiveCapture) -> Result<Vec<UnitId>, Error> {
     let view = captured.history.current_view()?;
-    review.approve_committed(&view, &captured.subject, &captured.filtered)
+    review.approve_committed(&view, &captured.subject, &captured.left_out)
 }
 
 /// The units of a new capture of the checkout, with their states.
@@ -369,7 +369,7 @@ fn a_filtered_file_stays_open_even_when_the_capture_is_head() -> eyre::Result<()
     test.write("secret", "plaintext on disk\n")?;
     let review = open(&test)?;
     let captured = capture(&review)?;
-    expect_that!(captured.filtered, elements_are![eq("secret")]);
+    expect_that!(captured.left_out.filtered, elements_are![eq("secret")]);
     let view = captured.history.current_view()?;
     expect_that!(
         view.record().map(|record| record.head.as_str()),
@@ -416,7 +416,7 @@ fn what_cannot_be_told_committed_is_refused() -> eyre::Result<()> {
     let captured = capture(&review)?;
     let view = captured.history.current_view()?;
     let refused = |subject: &review_core::Subject| {
-        review.approve_committed(&view, subject, &captured.filtered)
+        review.approve_committed(&view, subject, &captured.left_out)
     };
 
     let mut shallow = captured.subject.clone();
@@ -446,7 +446,7 @@ fn what_cannot_be_told_committed_is_refused() -> eyre::Result<()> {
         worktree.approve_committed(
             &of_worktree.history.current_view()?,
             &of_worktree.subject,
-            &of_worktree.filtered
+            &of_worktree.left_out
         ),
         err(matches_pattern!(Error::CommittedUnknown(_)))
     );

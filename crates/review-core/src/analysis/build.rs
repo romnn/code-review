@@ -706,7 +706,7 @@ fn read_side(blobs: &mut LazyBlobs, side: &RawSide) -> Result<SideContent, Error
         EntryType::Submodule => return Ok(SideContent::Submodule),
         EntryType::Symlink => {
             let target = match blobs.read(&side.oid)? {
-                Blob::Content(bytes) => escape_bytes(&bytes),
+                Blob::Content(bytes) => text::escape_bytes(&bytes),
                 Blob::Oversized { size } => format!("({size} bytes)"),
             };
             return Ok(SideContent::Symlink(target));
@@ -902,34 +902,6 @@ fn entry_side(side: RawSide, link_target: Option<String>) -> EntrySide {
         oid,
         link_target,
     }
-}
-
-/// Escapes bytes into a lossless, printable form: valid UTF-8 stays as is, except that `\\`
-/// and `"` get a backslash, and invalid or control bytes become `\xNN`.
-///
-/// Distinct byte strings always escape differently, so two symlink targets that differ only in
-/// undecodable bytes never look alike.
-pub(crate) fn escape_bytes(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-
-    let mut escaped = String::with_capacity(bytes.len());
-    for chunk in bytes.utf8_chunks() {
-        for character in chunk.valid().chars() {
-            match character {
-                '\\' => escaped.push_str(r"\\"),
-                '"' => escaped.push_str(r#"\""#),
-                // Writing to a `String` cannot fail.
-                control if control.is_ascii_control() => {
-                    write!(escaped, r"\x{:02x}", u32::from(control)).ok();
-                }
-                other => escaped.push(other),
-            }
-        }
-        for byte in chunk.invalid() {
-            write!(escaped, r"\x{byte:02x}").ok();
-        }
-    }
-    escaped
 }
 
 fn link_target(content: Option<&SideContent>) -> Option<String> {
@@ -2394,7 +2366,7 @@ mod tests {
         Budgets, FileChunk, FileParse, LazyBlobs, MOVE_PROOF_BUDGET, MOVE_SCRIPT_BUDGET, MoveProof,
         MoveSources, OriginalCanonical, SharedBaseIndex, SharedEvidenceCache, SharedParseCache,
         Side, TextSide, analyze_diff, analyze_with_cache, chunk_is_formatting_only, chunks,
-        escape_bytes, fetch_blob, move_is_formatting_only, prove_chunk,
+        fetch_blob, move_is_formatting_only, prove_chunk,
     };
     use crate::analysis::{
         Alignment, Analysis, EditKind, FileUnit, MoveKind, NoiseCategory, Proof,
@@ -2563,7 +2535,8 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn base_index_counts_unnamed_paths_and_decodes_lines_individually() -> eyre::Result<()> {
+    fn base_index_counts_paths_that_are_not_utf_8_and_decodes_lines_individually()
+    -> eyre::Result<()> {
         use std::ffi::OsStr;
         use std::os::unix::ffi::OsStrExt as _;
         use std::path::Path;
@@ -2610,9 +2583,9 @@ mod tests {
         let base = commit_staged(dir, "duplicate base")?;
         testing::stage_bytes(dir, head_files)?;
         let head = commit_staged(dir, "move and copy with duplicates")?;
-        let unnamed = check_indexed_pair(&repo, &SnapshotPair { base, head }, &cache)?;
-        assert_eq!(unnamed.moves, []);
-        assert_eq!(unnamed.copies, []);
+        let duplicated = check_indexed_pair(&repo, &SnapshotPair { base, head }, &cache)?;
+        assert_eq!(duplicated.moves, []);
+        assert_eq!(duplicated.copies, []);
         Ok(())
     }
 
@@ -4756,14 +4729,5 @@ mod tests {
         assert_eq!(tight_scripts.budget, 0);
         assert!(tight_scripts.parsed(new_oid, Language::Rust)?.is_none());
         Ok(())
-    }
-
-    #[test]
-    fn escaping_is_lossless_and_printable() {
-        assert_eq!(escape_bytes(b"dir/\x80"), r"dir/\x80");
-        assert_eq!(escape_bytes(b"dir/\x81"), r"dir/\x81");
-        // A literal backslash cannot be confused with an escaped byte.
-        assert_eq!(escape_bytes(b"dir/\\x80"), r"dir/\\x80");
-        assert_eq!(escape_bytes("q\"\t\u{e9}".as_bytes()), "q\\\"\\x09\u{e9}");
     }
 }

@@ -140,7 +140,8 @@ the work has landed.
   moved while it ran. A capture the watcher saw change while it ran is never markable.
 - **Nothing runs on the reviewer's behalf without a grant.**
   Every git command runs with hooks and fsmonitor off and writes nothing into the reviewed
-  repository; captures run with filters off, and a filtered file keeps its staged version.
+  repository; captures run with filters off, and a filtered file keeps its staged version, as
+  does one that git cannot read. The review names both.
   No checkout is trusted by default. The checkout review holds one grant for its working tree
   and clone, which covers later edits and branch switches until revoked and which the status
   bar shows; a `--worktree` review shares the grant of the clone it opened in, and a named range

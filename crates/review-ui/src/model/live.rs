@@ -45,8 +45,8 @@ use parking_lot::Mutex;
 use review_core::analysis::{AnalysisDraft, CompletedDiff};
 use review_core::correspond::{Link, LinkKind};
 use review_core::{
-    Busy, Capture, Commit, History, LiveCapture, ObjectId, ReviewInfo, ReviewTarget, RevisionView,
-    ShownRun, UnitId, UnitIndex,
+    Busy, Capture, Commit, History, LeftOut, LiveCapture, ObjectId, ReviewInfo, ReviewTarget,
+    RevisionView, ShownRun, UnitId, UnitIndex,
 };
 
 use super::buffer::Origin;
@@ -339,8 +339,8 @@ pub(crate) struct Live {
     busy: Option<Busy>,
     /// What the capture on screen was of.
     subject: Option<review_core::Subject>,
-    /// The paths the capture on screen kept at their staged version, under a filter driver.
-    pub(super) filtered: Arc<[String]>,
+    /// The changes the capture on screen did not take.
+    pub(super) left_out: Arc<LeftOut>,
     /// The base and head the review's commits were last listed between.
     listed: Option<(Option<ObjectId>, Option<ObjectId>)>,
     /// Whether the reviewer asked for a capture with `r`, so its landing says so.
@@ -389,9 +389,9 @@ impl Live {
         self.waiting.as_ref()?.subject.as_ref()
     }
 
-    /// The paths the capture on screen kept at their staged version, under a filter driver.
-    pub(crate) fn filtered(&self) -> &[String] {
-        &self.filtered
+    /// The changes the capture on screen did not take.
+    pub(crate) fn left_out(&self) -> &LeftOut {
+        &self.left_out
     }
 
     /// Whether the capture on screen was compared without its branch's pull request, which
@@ -407,7 +407,7 @@ pub(super) struct Opening {
     /// review opened on its last recorded revision.
     subject: Option<review_core::Subject>,
     /// The paths the opening capture kept at their staged version.
-    filtered: Vec<String>,
+    left_out: LeftOut,
     /// What git was busy with when the review opened, if it was.
     busy: Option<Busy>,
     /// The branch and upstream the capture saw.
@@ -420,14 +420,14 @@ pub(super) struct Opening {
 
 impl Opening {
     /// Reads what the window needs about the opening capture, of `subject`, which kept
-    /// `filtered` at their staged version and was compared without the branch's pull request
+    /// `left_out` out and was compared without the branch's pull request
     /// when it is `unknown`, or about the last recorded revision when git was `busy` or cr's
     /// data full: the branch and upstream, and the commits.
     #[tracing::instrument(name = "read_opening", skip_all)]
     pub(super) fn read(
         review: &review_core::Review,
         subject: Option<review_core::Subject>,
-        filtered: Vec<String>,
+        left_out: LeftOut,
         busy: Option<Busy>,
         unknown: bool,
     ) -> Self {
@@ -438,7 +438,7 @@ impl Opening {
         let commits = observed.and_then(|subject| review.subject_commits(subject).ok());
         Self {
             subject,
-            filtered,
+            left_out,
             busy,
             association,
             commits,
@@ -551,7 +551,7 @@ pub(super) struct Captured {
     /// What it was of; `None` for a review that does not observe one.
     subject: Option<review_core::Subject>,
     /// The paths it kept at their staged version.
-    filtered: Vec<String>,
+    left_out: LeftOut,
     /// Its branch and upstream, for a review of a checkout on a branch.
     association: Option<review_core::BranchIdentity>,
     /// The commits between its base and head, when they are not the ones listed already.
@@ -635,7 +635,7 @@ impl Model {
         let mut association = None;
         if let Some(Opening {
             subject,
-            filtered,
+            left_out,
             busy,
             association: found,
             commits,
@@ -649,7 +649,7 @@ impl Model {
             // checkout is: the lookups go on as they were.
             association = subject.is_some().then_some(found);
             live.subject = subject;
-            live.filtered = filtered.into();
+            live.left_out = Arc::new(left_out);
             live.busy = busy;
             live.unknown = unknown;
             if let Some(commits) = commits {
@@ -1144,7 +1144,7 @@ impl Model {
             links,
             texts,
             subject,
-            filtered,
+            left_out,
             association,
             commits,
             unknown,
@@ -1155,7 +1155,7 @@ impl Model {
         };
         let news = self.observe(Observation {
             subject,
-            filtered,
+            left_out,
             commits,
             unknown,
         });
@@ -1230,11 +1230,11 @@ impl Model {
     }
 
     /// Takes in what the capture about to show was of: the subject, which the header and the
-    /// title show, the filtered paths and the commits; returns what the status line says of it.
+    /// title show, the changes it did not take and the commits; returns what the status line says of it.
     fn observe(&mut self, observation: Observation) -> Option<String> {
         let Observation {
             subject,
-            filtered,
+            left_out,
             commits,
             unknown,
         } = observation;
@@ -1247,13 +1247,16 @@ impl Model {
         // capture lands.
         live.updating = live.stirring;
         live.unknown = unknown;
-        let news = (filtered.len() > live.filtered.len()).then(|| {
-            format!(
-                "{} not captured until staged",
-                plural(filtered.len(), "file")
-            )
-        });
-        live.filtered = filtered.into();
+        let shown = &live.left_out;
+        let news = if left_out.unreadable.len() > shown.unreadable.len() {
+            left_out.unreadable_note()
+        } else {
+            (left_out.filtered.len() > shown.filtered.len()).then(|| {
+                let files = plural(left_out.filtered.len(), "file");
+                format!("{files} not captured until staged")
+            })
+        };
+        live.left_out = Arc::new(left_out);
         let Some(subject) = subject else {
             return news;
         };
@@ -1492,7 +1495,7 @@ struct TreeSpot {
 /// What a capture brings besides its history, for [`Model::observe`].
 struct Observation {
     subject: Option<review_core::Subject>,
-    filtered: Vec<String>,
+    left_out: LeftOut,
     commits: Option<Vec<Commit>>,
     unknown: bool,
 }
@@ -1542,7 +1545,7 @@ fn capture(parts: &Parts, input: &CaptureInput<'_>) -> Result<Box<Captured>, Mis
     let LiveCapture {
         history,
         subject,
-        filtered,
+        left_out,
     } = captured?;
     if superseded() {
         return Err(Missed::Superseded);
@@ -1587,7 +1590,7 @@ fn capture(parts: &Parts, input: &CaptureInput<'_>) -> Result<Box<Captured>, Mis
         observed: input.observed,
         checkpoint: input.checkpoint,
         subject: checkout.then_some(subject),
-        filtered,
+        left_out,
         association,
         commits,
         unknown: input.unknown || unreadable,

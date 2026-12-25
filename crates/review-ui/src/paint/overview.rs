@@ -341,9 +341,12 @@ fn checkout_details(model: &Model, palette: &Palette, no_commits: bool) -> Vec<P
             None => "No commits: what shows is uncommitted".to_owned(),
         }));
     }
-    if let Some(note) = review_core::filtered_note(live.filtered.len()) {
-        lines.push(Piece::new(note, palette.flagged));
-    }
+    let notes = [
+        live.left_out.unreadable_note(),
+        live.left_out.filtered_note(),
+    ];
+    let notes = notes.into_iter().flatten();
+    lines.extend(notes.map(|note| Piece::new(note, palette.flagged)));
     // A decision says so once it lasts; until then the trust it changes still shows.
     let trust = match model.trust {
         _ if model.loading.trust.shows() => {

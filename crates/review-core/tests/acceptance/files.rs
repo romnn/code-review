@@ -392,7 +392,7 @@ fn filters_never_run_and_filtered_files_keep_their_staged_entry() -> eyre::Resul
 
     let (review, recorded) = repo.capture()?;
     assert_that!(
-        recorded.filtered,
+        recorded.left_out.filtered,
         elements_are![eq("data.dat"), eq("new.dat")]
     );
     let commit = recorded.head.as_str();
@@ -414,6 +414,150 @@ fn filters_never_run_and_filtered_files_keep_their_staged_entry() -> eyre::Resul
     );
     assert!(!marker.exists(), "a capture ran the filter");
     assert!(!hook_marker.exists(), "a capture ran a hook");
+    Ok(())
+}
+
+/// What git cannot read stays out of a capture, which names it and takes everything else: a file
+/// the user may not read, which keeps its staged version if it has one, and a repository that has
+/// no commit yet.
+#[cfg(unix)]
+#[test]
+fn a_capture_names_what_git_cannot_read() -> eyre::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let repo = TestRepo::new()?;
+    repo.write("plain.txt", "one\n")?;
+    repo.write("tracked.txt", "staged\n")?;
+    repo.commit("base")?;
+    repo.write("plain.txt", "two\n")?;
+    repo.write("tracked.txt", "on disk\n")?;
+    repo.write("key.pem", "secret\n")?;
+    for path in ["tracked.txt", "key.pem"] {
+        let locked = std::fs::Permissions::from_mode(0o000);
+        std::fs::set_permissions(repo.path().join(path), locked)?;
+    }
+    if std::fs::File::open(repo.path().join("key.pem")).is_ok() {
+        eprintln!("skipped: permissions do not apply to this user");
+        return Ok(());
+    }
+    repo.git(&["init", "--quiet", "empty"])?;
+    repo.git(&["init", "--quiet", "nested"])?;
+    let nested = repo.path().join("nested");
+    crate::common::git_in(
+        &nested,
+        &["commit", "--quiet", "--allow-empty", "-m", "one"],
+    )?;
+
+    let (review, recorded) = repo.capture()?;
+    assert_that!(
+        recorded.left_out.unreadable,
+        elements_are![eq("empty"), eq("key.pem"), eq("tracked.txt")]
+    );
+    let commit = recorded.head.as_str();
+    let snapshot = |args: &[&str]| crate::common::git_in(review.snapshots().git_dir(), args);
+    let captured = snapshot(&["ls-tree", "--name-only", commit])?;
+    assert_that!(
+        captured.lines().collect::<Vec<_>>(),
+        elements_are![eq(&"nested"), eq(&"plain.txt"), eq(&"tracked.txt")]
+    );
+    let text = |path: &str| snapshot(&["cat-file", "-p", &format!("{commit}:{path}")]);
+    assert_that!(text("plain.txt")?, eq("two"));
+    assert_that!(text("tracked.txt")?, eq("staged"));
+    Ok(())
+}
+
+/// Git goes on without a folder it may not look into, so a capture names the folder and the
+/// tracked files in it, whose staged version it shows.
+#[cfg(unix)]
+#[test]
+fn a_capture_names_the_folders_git_may_not_look_into() -> eyre::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let repo = TestRepo::new()?;
+    repo.write("plain.txt", "one\n")?;
+    repo.write("config/app.toml", "port = 1\n")?;
+    repo.commit("base")?;
+    repo.write("plain.txt", "two\n")?;
+    repo.write("config/app.toml", "port = 2\n")?;
+    repo.write("data/new.txt", "untracked\n")?;
+    // Git warns about this line while it looks for changes, which hides no file.
+    repo.write(".gitattributes", "!plain.txt text\n")?;
+    let set_mode = |path: &str, mode| {
+        let permissions = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(repo.path().join(path), permissions)
+    };
+    set_mode("config", 0o000)?;
+    set_mode("data", 0o000)?;
+    if std::fs::read_dir(repo.path().join("data")).is_ok() {
+        eprintln!("skipped: permissions do not apply to this user");
+        return Ok(());
+    }
+
+    let captured = repo.capture();
+    set_mode("config", 0o755)?;
+    set_mode("data", 0o755)?;
+    let (review, recorded) = captured?;
+    assert_that!(
+        recorded.left_out.unreadable,
+        elements_are![eq("config/"), eq("config/app.toml"), eq("data/")]
+    );
+    // Whatever else the folder holds was not seen either.
+    assert_that!(recorded.left_out.contains("config/removed.txt"), eq(true));
+    assert_that!(recorded.left_out.contains("configuration.txt"), eq(false));
+    let commit = recorded.head.as_str();
+    let text = |path: &str| {
+        let object = format!("{commit}:{path}");
+        crate::common::git_in(review.snapshots().git_dir(), &["cat-file", "-p", &object])
+    };
+    assert_that!(text("plain.txt")?, eq("two"));
+    assert_that!(text("config/app.toml")?, eq("port = 1"));
+    Ok(())
+}
+
+/// A file whose name is not UTF-8 is reviewed under its escaped name, which a mark of it and a
+/// search go by, and which no other file shares.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_name_that_is_not_utf_8_is_escaped() -> eyre::Result<()> {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    use color_eyre::eyre::OptionExt as _;
+
+    let repo = TestRepo::new()?;
+    repo.write("a.txt", "one\n")?;
+    repo.commit("base")?;
+    let name = std::ffi::OsStr::from_bytes(b"men\xfc.txt");
+    std::fs::write(repo.path().join(name), "new\n")?;
+
+    repo.write(r"men\xfc.txt", "another\n")?;
+
+    let (review, recorded) = repo.capture()?;
+    let paths: Vec<String> = (review.snapshots().tree_files(&recorded.head)?.into_iter())
+        .map(|file| file.path)
+        .collect();
+    assert_that!(
+        paths,
+        unordered_elements_are![eq("a.txt"), eq(r"men\xfc.txt"), eq(r"men\\xfc.txt")]
+    );
+    let history = review.history()?;
+    let view = history.current_view()?;
+    let unit = *view
+        .units_of_file(r"men\xfc.txt")
+        .first()
+        .ok_or_eyre("the file has a unit")?;
+    review.mark(&view, &[unit], MarkVerdict::Accepted)?;
+    repo.write("a.txt", "two\n")?;
+    review.refresh()?;
+    let history = review.history()?;
+    let view = history.current_view()?;
+    let unit = *view
+        .units_of_file(r"men\xfc.txt")
+        .first()
+        .ok_or_eyre("the file has a unit")?;
+    assert_that!(
+        view.state(unit)?,
+        matches_pattern!(UnitState::Reviewed { .. })
+    );
     Ok(())
 }
 

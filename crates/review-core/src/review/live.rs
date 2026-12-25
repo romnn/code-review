@@ -12,7 +12,7 @@ use super::checkout::{self, Looks, Observed};
 use super::github::CheckoutPullRequest;
 use super::{Preparation, Review, ReviewTarget, RevisionMeta, Subject, revision_events};
 use crate::error::Error;
-use crate::git::Busy;
+use crate::git::{Busy, LeftOut};
 use crate::history::{History, RevisionRecord};
 use crate::store;
 use crate::store::events::{Event, RevisionEvent};
@@ -42,8 +42,8 @@ pub struct LiveCapture {
     pub history: History,
     /// What the capture was taken of and compared with.
     pub subject: Subject,
-    /// See [`crate::WorktreeCapture::filtered`].
-    pub filtered: Vec<String>,
+    /// The changes the capture did not take.
+    pub left_out: LeftOut,
 }
 
 impl Review {
@@ -202,7 +202,7 @@ impl Review {
         let checkout::Captured {
             input,
             subject,
-            filtered,
+            left_out,
         } = match self.capture(pull_requests, looks, captured)? {
             Observed::Captured(captured) => *captured,
             Observed::Busy(busy) => return Ok(Some(Capture::Busy(busy))),
@@ -247,7 +247,7 @@ impl Review {
         Ok(Some(Capture::Captured(Box::new(LiveCapture {
             history,
             subject,
-            filtered,
+            left_out,
         }))))
     }
 

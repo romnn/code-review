@@ -1722,16 +1722,19 @@ fn a_block_a_file_with_a_path_not_utf8_holds_is_no_move() -> eyre::Result<()> {
     Ok(())
 }
 
+/// Added code is a copy of a block that one file of the base holds, whatever that file is called;
+/// a second file with the block leaves its origin open.
 #[cfg(unix)]
 #[test]
-fn a_copy_origin_must_be_named_and_unique_among_all_paths() -> eyre::Result<()> {
+fn a_copy_origin_must_be_unique_among_all_paths() -> eyre::Result<()> {
     use std::os::unix::ffi::OsStrExt as _;
 
-    let unnamed = Path::new(std::ffi::OsStr::from_bytes(b"kept\xff.rs"));
-    for named in [None, Some((Path::new("named.rs"), FUNCTION.as_bytes()))] {
-        let base: Vec<_> = [(unnamed, FUNCTION.as_bytes())]
+    let kept = Path::new(std::ffi::OsStr::from_bytes(b"kept\xff.rs"));
+    let second = (Path::new("named.rs"), FUNCTION.as_bytes());
+    for (second, origins) in [(None, vec![r"kept\xff.rs"]), (Some(second), vec![])] {
+        let base: Vec<_> = [(kept, FUNCTION.as_bytes())]
             .into_iter()
-            .chain(named)
+            .chain(second)
             .collect();
         let (_repo, review) = setup_bytes(&base, &[(Path::new("added.rs"), FUNCTION.as_bytes())])?;
         let history = review.history()?;
@@ -1739,7 +1742,12 @@ fn a_copy_origin_must_be_named_and_unique_among_all_paths() -> eyre::Result<()> 
         let [unit] = view.unit_ids()[..] else {
             eyre::bail!("one added unit: {:?}", view.unit_ids());
         };
-        assert_that!(view.copies_into(unit), is_empty());
+        let copies = view.copies_into(unit);
+        let found: Vec<&str> = copies
+            .iter()
+            .map(|copy| copy.origin.path.as_str())
+            .collect();
+        assert_that!(found, eq(&origins));
     }
     Ok(())
 }

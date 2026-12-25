@@ -8,9 +8,9 @@ use review_core::analysis::{EntrySide, NoiseCategory, Proof, UnitKind};
 use review_core::export::OutdatedNote;
 use review_core::walkthrough::{Partition, StepKind};
 use review_core::{
-    Collapse, Delta, DiffLineKind, Interdiff, LineEnding, Location, NoteAttachment, Recorded,
-    Reopened, ReviewKey, ReviewTag, ReviewedBaseline, RevisionNumber, RevisionView, SideDiff,
-    SinceReviewed, SplitLine, Standing, Status, Subject, Tagged, UnitId, UnitState, filtered_note,
+    Collapse, Delta, DiffLineKind, Interdiff, LeftOut, LineEnding, Location, NoteAttachment,
+    Recorded, Reopened, ReviewKey, ReviewTag, ReviewedBaseline, RevisionNumber, RevisionView,
+    SideDiff, SinceReviewed, SplitLine, Standing, Status, Subject, Tagged, UnitId, UnitState,
     split_line_ending,
 };
 use review_ui::paint::display::display_width;
@@ -72,7 +72,9 @@ pub fn capture(page: &mut Page, recorded: Option<&Recorded>) {
     if let Some(subject) = &recorded.subject {
         page.line(subject.summary());
     }
-    if let Some(note) = filtered_note(recorded.filtered.len()) {
+    let left_out = &recorded.left_out;
+    let notes = [left_out.unreadable_note(), left_out.filtered_note()];
+    for note in notes.into_iter().flatten() {
         page.line(note);
     }
 }
@@ -574,10 +576,9 @@ pub struct ShowJson<'a> {
     /// What the capture of the checkout this command recorded was of.
     #[serde(skip_serializing_if = "Option::is_none")]
     subject: Option<&'a Subject>,
-    /// The paths that capture kept at their staged version, because a filter would have to run
-    /// on them.
-    #[serde(skip_serializing_if = "<[String]>::is_empty")]
-    filtered: &'a [String],
+    /// The changes that capture did not take.
+    #[serde(flatten)]
+    left_out: Option<&'a LeftOut>,
     title: Option<String>,
     steps: Vec<StepJson>,
     /// The notes that lost their unit, which no step has.
@@ -648,7 +649,7 @@ pub fn show_json<'a>(shown: &Shown<'a>) -> eyre::Result<ShowJson<'a>> {
         tag: key.tag(),
         revision: view.number().get(),
         subject: recorded.and_then(|recorded| recorded.subject.as_deref()),
-        filtered: recorded.map_or(&[], |recorded| recorded.filtered.as_slice()),
+        left_out: recorded.map(|recorded| &recorded.left_out),
         title: parts.title.clone(),
         steps,
         outdated_notes,

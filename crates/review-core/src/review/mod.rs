@@ -22,7 +22,7 @@ mod replay;
 mod retention;
 mod trust;
 
-pub use checkout::{Ancestry, BaseRef, Subject, filtered_note};
+pub use checkout::{Ancestry, BaseRef, Subject};
 pub use info::{Commit, PullRequest, ReviewInfo};
 pub(crate) use info::{LOG_FORMAT, parse_log};
 pub use live::{Capture, LiveCapture};
@@ -42,7 +42,7 @@ use crate::correspond::{
 };
 use crate::error::Error;
 use crate::git::fetch::FetchRepo;
-use crate::git::{GitSession, IgnoreRules, PrivateRepo, Repo};
+use crate::git::{GitSession, IgnoreRules, LeftOut, PrivateRepo, Repo};
 use crate::history::{
     History, HistoryInput, HistoryOrder, Links, RevisionAnalysis, RevisionRecord,
 };
@@ -239,10 +239,9 @@ pub struct Recorded {
     /// the base it compared with.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subject: Option<Box<Subject>>,
-    /// The paths a capture of a working tree kept at their staged entry because a filter
-    /// driver would have to run on them; see [`crate::WorktreeCapture::filtered`].
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub filtered: Vec<String>,
+    /// The changes a capture of a working tree did not take.
+    #[serde(flatten)]
+    pub left_out: LeftOut,
 }
 
 /// When a review last read its target's state and recorded it, which [`Review::refresh`]
@@ -841,7 +840,7 @@ impl Review {
                 let checkout::Captured {
                     input,
                     subject,
-                    filtered,
+                    left_out,
                 } = match self.capture(pull_requests, Looks::Twice, &mut || Ok(()))? {
                     Observed::Captured(captured) => *captured,
                     Observed::Busy(busy) => return Err(Error::GitBusy(busy)),
@@ -857,7 +856,7 @@ impl Review {
                     preparation,
                 )?;
                 recorded.subject = Some(Box::new(subject));
-                recorded.filtered = filtered;
+                recorded.left_out = left_out;
                 Ok(recorded)
             }
             ReviewTarget::PullRequest {
@@ -1186,7 +1185,7 @@ impl Review {
                 info_error: None,
                 sync_error: None,
                 subject: None,
-                filtered: Vec::new(),
+                left_out: LeftOut::default(),
             });
         }
         if let After::Revision(observed) = after
@@ -1228,7 +1227,7 @@ impl Review {
             info_error: None,
             sync_error: None,
             subject: None,
-            filtered: Vec::new(),
+            left_out: LeftOut::default(),
         })
     }
 
