@@ -54,7 +54,8 @@ the work has landed.
   For an open pull request, Git advertises the pushed head and the target branch tip in one
   exchange. One that is merged or closed is compared with the commit GitHub keeps as its base
   instead: after a merge commit the branch contains the head, which would leave nothing to
-  review, and a merged one's branch is often deleted.
+  review, and a merged one's branch is often deleted. One that looks open but whose branch
+  contains the head merged since it was looked up, so it is looked up again.
   If both tips match the last recording, its pinned snapshots can be reused. Otherwise a full,
   ungrafted clone can supply the objects for those exact tips and their merge base.
   When those objects are unavailable locally, a fetch goes into a transient repository of cr's

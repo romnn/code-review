@@ -114,7 +114,7 @@ impl ReviewTarget {
             });
         }
         let url = if spec.bytes().all(|byte| byte.is_ascii_digit()) && !spec.is_empty() {
-            github::view(repo, spec)?.url
+            github::url_of(repo, spec)?
         } else {
             spec.to_owned()
         };
@@ -866,13 +866,21 @@ impl Review {
                 repo,
                 number,
             } => {
-                let url = format!("https://{host}/{owner}/{repo}/pull/{number}");
-                let info = github::view(&self.repo, &url)?;
-                let parsed = github::parse_url(&info.url)
-                    .ok_or_else(|| Error::InvalidTarget(info.url.clone()))?;
-                let base = github::base_of(&self.repo, &parsed, &info)?;
-                let refs = github::PullRequestRefs::new(&self.repo, &parsed, base)?;
+                let asked = github::PullRequestUrl {
+                    host: host.clone(),
+                    owner: owner.clone(),
+                    repo: repo.clone(),
+                    number: *number,
+                };
+                let (url, base) = github::look_up(&self.repo, &asked)?;
+                let open = matches!(base, github::PullRequestBase::Branch(_));
+                let refs = github::PullRequestRefs::new(&self.repo, &url, base)?;
                 let input = self.pull_request_input(&refs, last.as_ref(), &admit)?;
+                // A pull request whose branch contains its head is merged, so one that was open
+                // merged after the lookup, and its branch no longer says what it changes.
+                if open && input.base == input.head {
+                    return Err(Error::Raced("pull request"));
+                }
                 self.record_revision_reporting(
                     input,
                     RevisionMeta::default(),

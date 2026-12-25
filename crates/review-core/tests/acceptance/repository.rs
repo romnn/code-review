@@ -143,6 +143,26 @@ mod pull_requests {
         )
     }
 
+    /// A `gh` whose REST API says that pull request 7 of `example.invalid/owner/repo` is `state`
+    /// and merges into `develop`, with `base` kept as its base, and that answers nothing else.
+    fn fake_api(
+        repo: &mut Repo,
+        scratch: &std::path::Path,
+        state: &str,
+        base: &str,
+    ) -> eyre::Result<()> {
+        fake_gh(
+            repo,
+            scratch,
+            &formatdoc! {r#"
+                [ "$*" = "api --hostname example.invalid repos/owner/repo/pulls/7" ] || exit 1
+                cat <<'JSON'
+                {{"html_url":"https://example.invalid/owner/repo/pull/7","state":"{state}","base":{{"ref":"develop","sha":"{base}"}}}}
+                JSON
+            "#},
+        )
+    }
+
     /// Reads the actual remote refs and fetches only when the advertised objects are missing.
     #[gtest]
     fn a_pull_request_reuses_local_commits_and_fetches_a_new_remote_head() -> eyre::Result<()> {
@@ -165,7 +185,7 @@ mod pull_requests {
         test.git(&["update-ref", "refs/remotes/origin/feature", &local])?;
 
         let mut repo = Repo::discover(test.path())?;
-        answering_gh(&mut repo, scratch.path(), "feature")?;
+        fake_api(&mut repo, scratch.path(), "open", &base)?;
         let git = scratch.path().join("bin/git");
         std::fs::write(
             &git,
@@ -219,15 +239,6 @@ mod pull_requests {
         std::fs::remove_file(&fetch)?;
         expect_that!(review.refresh()?.created, eq(false));
         expect_that!(fetch.exists(), eq(false));
-
-        git_in(
-            &publisher,
-            &["push", "-q", "origin", "HEAD:refs/heads/develop"],
-        )?;
-        let recorded = review.refresh()?;
-        expect_that!(recorded.base.as_str(), eq(pushed.as_str()));
-        expect_that!(recorded.head.as_str(), eq(pushed.as_str()));
-        expect_that!(fetch.exists(), eq(true));
         Ok(())
     }
 
@@ -250,45 +261,52 @@ mod pull_requests {
         test.git(&["remote", "add", "origin", url])?;
         test.git(&["config", &rewrite, url])?;
         let mut repo = Repo::discover(test.path())?;
-        answering_gh(&mut repo, scratch.path(), "feature")?;
+        fake_api(&mut repo, scratch.path(), "open", &base)?;
         let target = ReviewTarget::parse("https://example.invalid/owner/repo/pull/7", &repo)?;
         let review = Review::open(test.data_dir(), repo.clone(), target.clone())?;
         expect_that!(review.refresh()?.base.as_str(), eq(base.as_str()));
 
-        // It merges with a merge commit, which contains the head, during the review.
+        // During the review its branch moves on, and it merges with a merge commit, which contains
+        // the head.
         let tree = git_in(&forge, &["rev-parse", &format!("{head}^{{tree}}")])?;
-        let merge = [
-            "commit-tree",
-            &tree,
-            "-p",
-            &base,
-            "-p",
-            &head,
-            "-m",
-            "merge",
-        ];
-        let merged = git_in(&forge, &merge)?;
+        let moved = git_in(&forge, &["commit-tree", &tree, "-p", &base, "-m", "moved"])?;
+        let merged = git_in(
+            &forge,
+            &[
+                "commit-tree",
+                &tree,
+                "-p",
+                &moved,
+                "-p",
+                &head,
+                "-m",
+                "merge",
+            ],
+        )?;
         git_in(&forge, &["update-ref", "refs/heads/develop", &merged])?;
-        let json = pull_request_json("feature", "MERGED");
-        let answers = formatdoc! {r#"
-            if [ "$1" = api ]; then
-                echo '{{"base":{{"sha":"{base}"}}}}'
-            else
-                echo '{json}'
-            fi
-        "#};
-        fake_gh(&mut repo, scratch.path(), &answers)?;
+
+        // A lookup from just before the merge records nothing.
+        expect_that!(
+            review.refresh(),
+            err(displays_as(starts_with("the pull request changed")))
+        );
+        fake_api(&mut repo, scratch.path(), "closed", &moved)?;
         expect_that!(review.refresh()?.created, eq(false));
 
-        // Another clone, without any of its commits, opens it once its base branch is gone.
-        git_in(&forge, &["update-ref", "-d", "refs/heads/develop"])?;
+        // Another clone, without any of its commits, opens it once no branch holds its base.
+        for branch in ["develop", "feature", "main"] {
+            git_in(
+                &forge,
+                &["update-ref", "-d", &format!("refs/heads/{branch}")],
+            )?;
+        }
         let clone = TestRepo::new()?;
         clone.write("unrelated.rs", "fn unrelated() {}\n")?;
         clone.commit("unrelated")?;
         clone.git(&["remote", "add", "origin", url])?;
         clone.git(&["config", &rewrite, url])?;
         let mut repo = Repo::discover(clone.path())?;
-        fake_gh(&mut repo, scratch.path(), &answers)?;
+        fake_api(&mut repo, scratch.path(), "closed", &moved)?;
         let recorded = Review::open(clone.data_dir(), repo, target)?.refresh()?;
         expect_that!(recorded.base.as_str(), eq(base.as_str()));
         expect_that!(recorded.head.as_str(), eq(head.as_str()));

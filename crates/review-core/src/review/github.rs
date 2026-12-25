@@ -16,23 +16,25 @@ use crate::ids::ObjectId;
 /// How long a `gh` command that the caller gave no time limit may take.
 const GH_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// What `gh pr view` reports about a pull request.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct PullRequestInfo {
-    pub url: String,
-    base_ref_name: String,
-    state: String,
+/// `gh pr view --json url` output.
+#[derive(Deserialize)]
+struct GhUrl {
+    url: String,
 }
 
 /// What GitHub's REST API reports about a pull request.
 #[derive(Deserialize)]
 struct RestPullRequest {
-    base: RestCommit,
+    html_url: String,
+    state: String,
+    base: RestBase,
 }
 
+/// The branch a pull request merges into, and the commit GitHub keeps as its base.
 #[derive(Deserialize)]
-struct RestCommit {
+struct RestBase {
+    #[serde(rename = "ref")]
+    branch: String,
     sha: ObjectId,
 }
 
@@ -76,32 +78,41 @@ pub(crate) fn parse_url(url: &str) -> Option<PullRequestUrl> {
     })
 }
 
-/// Runs `gh pr view <spec>` in the repository and returns the pull request's metadata.
-pub(crate) fn view(repo: &Repo, spec: &str) -> Result<PullRequestInfo, Error> {
-    pr_view(repo, Some(spec), "url,baseRefName,state", GH_TIMEOUT)
+/// Runs `gh pr view <spec>` in the repository and returns the pull request's web page.
+pub(crate) fn url_of(repo: &Repo, spec: &str) -> Result<String, Error> {
+    let GhUrl { url } = pr_view(repo, Some(spec), "url", GH_TIMEOUT)?;
+    Ok(url)
 }
 
-/// Returns what the head of the pull request `url`, which is `info`, is compared with.
-pub(crate) fn base_of(
+/// Returns where the pull request `asked` is now, its repository perhaps renamed since, and what
+/// its head is compared with.
+///
+/// It asks GitHub's REST API, since `gh pr view` has the base commit only in versions that Linux
+/// distributions do not ship yet.
+pub(crate) fn look_up(
     repo: &Repo,
-    url: &PullRequestUrl,
-    info: &PullRequestInfo,
-) -> Result<PullRequestBase, Error> {
-    if info.state == "OPEN" {
-        let branch = format!("refs/heads/{}", info.base_ref_name);
-        return Ok(PullRequestBase::Branch(branch));
-    }
-    // `gh pr view` has the commit too, as `baseRefOid`, but not in the versions that Linux
-    // distributions still ship.
-    let path = format!("repos/{}/{}/pulls/{}", url.owner, url.repo, url.number);
-    let stdout = run_gh(repo, &["api", "--hostname", &url.host, &path], GH_TIMEOUT)?;
-    let pull: RestPullRequest =
-        serde_json::from_slice(&stdout).map_err(|err| Error::UnexpectedOutput {
-            program: "gh",
-            command: "api".to_owned(),
-            detail: err.to_string(),
-        })?;
-    Ok(PullRequestBase::Commit(pull.base.sha))
+    asked: &PullRequestUrl,
+) -> Result<(PullRequestUrl, PullRequestBase), Error> {
+    let path = format!(
+        "repos/{}/{}/pulls/{}",
+        asked.owner, asked.repo, asked.number
+    );
+    let stdout = run_gh(repo, &["api", "--hostname", &asked.host, &path], GH_TIMEOUT)?;
+    let unexpected = |detail: String| Error::UnexpectedOutput {
+        program: "gh",
+        command: "api".to_owned(),
+        detail,
+    };
+    let found: RestPullRequest =
+        serde_json::from_slice(&stdout).map_err(|err| unexpected(err.to_string()))?;
+    let url = parse_url(&found.html_url)
+        .ok_or_else(|| unexpected(format!("unrecognized pull request URL {}", found.html_url)))?;
+    let base = match found.state.as_str() {
+        "open" => PullRequestBase::Branch(format!("refs/heads/{}", found.base.branch)),
+        "closed" => PullRequestBase::Commit(found.base.sha),
+        other => return Err(unexpected(format!("unknown pull request state {other}"))),
+    };
+    Ok((url, base))
 }
 
 /// Runs `gh pr view <spec>` for the pull request's title, description, author, labels and
