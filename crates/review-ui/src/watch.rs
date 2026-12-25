@@ -157,11 +157,47 @@ struct Shared {
     /// Whether a directory or ref directory could not be watched since the watch started, so
     /// a change there goes unseen.
     incomplete: AtomicBool,
-    /// The directories watched on their own, on a per-directory platform.
-    watched: Mutex<HashSet<PathBuf>>,
+    directories: Mutex<Directories>,
     places: Places,
     /// What git ignores in the working tree.
     rules: IgnoreRules,
+}
+
+/// The working tree's directories to watch, on a platform that watches each on its own.
+#[derive(Default)]
+struct Directories {
+    watched: HashSet<PathBuf>,
+    /// Those the user may not read, until they open up.
+    /// Git may still see a tracked file in one change.
+    refused: HashSet<PathBuf>,
+}
+
+impl Directories {
+    /// Watches `path`, whether it is watched already or not; one removed since it was found has
+    /// nothing left to watch.
+    fn watch(&mut self, watcher: &mut RecommendedWatcher, path: PathBuf) -> Result<(), WatchError> {
+        self.watched.remove(&path);
+        self.refused.remove(&path);
+        let Err(err) = watcher.watch(&path, RecursiveMode::NonRecursive) else {
+            self.watched.insert(path);
+            return Ok(());
+        };
+        match &err.kind {
+            notify::ErrorKind::PathNotFound => Ok(()),
+            notify::ErrorKind::Io(io) if io.kind() == std::io::ErrorKind::PermissionDenied => {
+                self.refused.insert(path);
+                Ok(())
+            }
+            _ => Err(err.into()),
+        }
+    }
+
+    /// Forgets the directories at and under the paths `gone`, whose watches the system dropped.
+    fn forget(&mut self, gone: &[PathBuf]) {
+        let stays = |directory: &PathBuf| !gone.iter().any(|path| directory.starts_with(path));
+        self.watched.retain(stays);
+        self.refused.retain(stays);
+    }
 }
 
 /// Where the working tree and the git directories are, in the spelling the watches report.
@@ -213,7 +249,7 @@ impl Watch {
         let shared = Arc::new(Shared {
             watcher: Mutex::new(watcher),
             incomplete: AtomicBool::new(false),
-            watched: Mutex::new(HashSet::new()),
+            directories: Mutex::default(),
             places: places.clone(),
             rules: rules.clone(),
         });
@@ -244,12 +280,14 @@ impl Watch {
             .inspect_err(|_| self.shared.incomplete.store(true, Ordering::Relaxed))
     }
 
-    /// Whether every directory the watch should cover has been watched since it started: once
-    /// one could not be, as when the system's limit on watches is reached, a change there goes
-    /// unseen, and a caller cannot rely on the watch to tell it about every change.
+    /// Whether every directory the watch should cover is watched: while the user may not read
+    /// one, and once one could not be watched for another reason, such as the system's limit on
+    /// watches, a change there goes unseen, and a caller cannot rely on the watch to tell it
+    /// about every change.
     #[must_use]
     pub fn covers_all(&self) -> bool {
         !self.shared.incomplete.load(Ordering::Relaxed)
+            && self.shared.directories.lock().refused.is_empty()
     }
 }
 
@@ -480,10 +518,7 @@ impl Waiter {
             }
         }
         if PER_DIRECTORY && let Some(shared) = self.shared.upgrade() {
-            shared
-                .watched
-                .lock()
-                .retain(|directory| !gone.iter().any(|path| directory.starts_with(path)));
+            shared.directories.lock().forget(&gone);
             let watched = if rewalk {
                 shared.rewalk()
             } else {
@@ -508,25 +543,27 @@ impl Waiter {
     /// git records none of: an entry made in or removed from a directory has an event of its
     /// own, and Windows reports a directory's new modification time, at times seconds late.
     ///
-    /// A directory without a watch of its own is no such case, since its new permissions may let
-    /// it be watched now.
+    /// Where a watch was refused at or under the directory, its new permissions may allow it.
     fn only_touched(&self, kind: EventKind, path: &Path) -> bool {
-        let touched = matches!(kind, EventKind::Modify(kind) if !matches!(kind, ModifyKind::Name(_)))
-            && is_plain_directory(path);
-        let watched = |shared: Arc<Shared>| shared.watched.lock().contains(path);
-        touched && (!PER_DIRECTORY || self.shared.upgrade().is_some_and(watched))
+        let refused = |shared: Arc<Shared>| {
+            let directories = shared.directories.lock();
+            directories
+                .refused
+                .iter()
+                .any(|refused| refused.starts_with(path))
+        };
+        matches!(kind, EventKind::Modify(kind) if !matches!(kind, ModifyKind::Name(_)))
+            && is_plain_directory(path)
+            && !self.shared.upgrade().is_some_and(refused)
     }
 
-    /// Returns those of `paths` that git ignores, by the rules as last read; rules that fail to
-    /// answer are read again the next time.
+    /// Returns those of `paths` that git ignores, by the rules as last read.
     fn ignored(&mut self, paths: &[String]) -> Result<HashSet<String>, review_core::Error> {
-        let rules = match self.ignores.take() {
+        let rules = match &mut self.ignores {
             Some(rules) => rules,
-            None => self.rules.read()?,
+            unread => unread.insert(self.rules.read()?),
         };
-        let ignored = rules.ignored(paths.iter().map(String::as_str))?;
-        self.ignores = Some(rules);
-        Ok(ignored)
+        rules.ignored(paths.iter().map(String::as_str))
     }
 
     /// Whether an event at `path` in a git directory, at `place`, changed what a capture
@@ -570,9 +607,13 @@ impl Shared {
         let places = &self.places;
         {
             let mut watcher = self.watcher.lock();
-            if !PER_DIRECTORY {
-                watcher.watch(&places.work_tree, RecursiveMode::Recursive)?;
-            }
+            // On its own on every platform, so that a tree nobody can watch fails the start.
+            let mode = if PER_DIRECTORY {
+                RecursiveMode::NonRecursive
+            } else {
+                RecursiveMode::Recursive
+            };
+            watcher.watch(&places.work_tree, mode)?;
             // Inside the working tree, a recursive watch covers the git directory already.
             if PER_DIRECTORY || !places.git_dir.starts_with(&places.work_tree) {
                 watcher.watch(&places.git_dir, RecursiveMode::NonRecursive)?;
@@ -619,33 +660,13 @@ impl Shared {
     fn watch_under(&self, directory: &str) -> Result<(), WatchError> {
         let found = walk(&self.rules, &self.places.work_tree, directory)?;
         let mut watcher = self.watcher.lock();
-        let mut directories = self.watched.lock();
+        let mut directories = self.directories.lock();
         for path in found {
-            if directories.contains(&path) {
-                continue;
-            }
-            match watcher.watch(&path, RecursiveMode::NonRecursive) {
-                Ok(()) => {
-                    directories.insert(path);
-                }
-                Err(err) => self.refused(err)?,
+            if !directories.watched.contains(&path) {
+                directories.watch(&mut watcher, path)?;
             }
         }
         Ok(())
-    }
-
-    /// Takes in why a directory got no watch. One removed since the walk has nothing left to
-    /// watch, and one the user may not read leaves the watch short of covering the tree, since
-    /// git may still see a tracked file in it change; anything else fails the watch.
-    fn refused(&self, err: notify::Error) -> Result<(), WatchError> {
-        match &err.kind {
-            notify::ErrorKind::PathNotFound => Ok(()),
-            notify::ErrorKind::Io(io) if io.kind() == std::io::ErrorKind::PermissionDenied => {
-                self.incomplete.store(true, Ordering::Relaxed);
-                Ok(())
-            }
-            _ => Err(err.into()),
-        }
     }
 
     /// See [`Watch::rewalk`].
@@ -661,19 +682,20 @@ impl Shared {
             .into_iter()
             .collect();
         let mut watcher = self.watcher.lock();
-        let mut directories = self.watched.lock();
-        for gone in directories.difference(&found).cloned().collect::<Vec<_>>() {
+        let mut directories = self.directories.lock();
+        directories.refused.clear();
+        for gone in directories
+            .watched
+            .difference(&found)
+            .cloned()
+            .collect::<Vec<_>>()
+        {
             // The system dropped the watch of a removed directory already.
             watcher.unwatch(&gone).ok();
-            directories.remove(&gone);
+            directories.watched.remove(&gone);
         }
         for path in found {
-            match watcher.watch(&path, RecursiveMode::NonRecursive) {
-                Ok(()) => {
-                    directories.insert(path);
-                }
-                Err(err) => self.refused(err)?,
-            }
+            directories.watch(&mut watcher, path)?;
         }
         Ok(())
     }
@@ -1010,7 +1032,7 @@ mod tests {
         let tree = Tree::new();
         let (watch, _waiter) = tree.watch();
         let root = spelled(tree.dir.path()).unwrap();
-        let watched = watch.shared.watched.lock().clone();
+        let watched = watch.shared.directories.lock().watched.clone();
         let expected: HashSet<PathBuf> = ["", "src", "src/nested", "src/nested/deep"]
             .into_iter()
             .map(|relative| root.join(relative))
@@ -1118,8 +1140,9 @@ mod tests {
     }
 
     /// A directory the user may not read leaves the rest watched, though the watch is short of
-    /// covering the tree, and is watched itself once it opens up; a watch can start with one
-    /// there.
+    /// covering the tree, and is watched with those under it once it opens up: one locked when
+    /// the watch starts, and one locked, wholly or against entering it, when the tree is walked
+    /// again.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_directory_is_watched_once_it_can_be_looked_into() {
@@ -1130,48 +1153,74 @@ mod tests {
             let permissions = std::fs::Permissions::from_mode(mode);
             std::fs::set_permissions(tree.path("src/sealed"), permissions).unwrap();
         };
-        tree.write("src/sealed/one.rs", "\n");
+        tree.write("src/sealed/inner/one.rs", "\n");
         set_mode(0o000);
         if std::fs::read_dir(tree.path("src/sealed")).is_ok() {
             eprintln!("skipped: permissions do not apply to this user");
             return;
         }
         let (watch, mut waiter) = tree.watch();
-        assert!(!watch.covers_all());
-        tree.write("src/lib.rs", "fn main() { edited(); }\n");
-        wakes(&mut waiter, "an edit beside the sealed directory");
+        for locked in [0o000, 0o000, 0o444] {
+            set_mode(locked);
+            watch.rewalk().unwrap();
+            settle(&mut waiter);
+            assert!(!watch.covers_all());
+            tree.write("src/lib.rs", &format!("// {locked:o}\n"));
+            wakes(&mut waiter, "an edit beside the sealed directory");
 
-        set_mode(0o755);
-        wakes(&mut waiter, "the directory opened up");
-        tree.write("src/sealed/one.rs", "edited\n");
-        wakes(&mut waiter, "an edit in it");
+            set_mode(0o755);
+            wakes(&mut waiter, "the directory opened up");
+            assert!(watch.covers_all());
+            tree.write("src/sealed/inner/one.rs", &format!("// {locked:o}\n"));
+            wakes(&mut waiter, "an edit under it");
+        }
     }
 
-    /// Writes to an ignored file are judged by one copy of the rules, which a changed rule
-    /// replaces.
+    /// New permissions of a nested repository, of which git records only the commit, are no
+    /// reason to look into it.
+    #[cfg(unix)]
+    #[test]
+    fn a_nested_repository_is_never_looked_into() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let tree = Tree::new();
+        tree.write("vendor/lib/one.rs", "\n");
+        tree.git(&["init", "--quiet", "vendor/lib"]);
+        let (_watch, mut waiter) = tree.watch();
+        let private = std::fs::Permissions::from_mode(0o700);
+        std::fs::set_permissions(tree.path("vendor/lib"), private).unwrap();
+        stays_asleep(&mut waiter, "a nested repository's permissions");
+    }
+
+    /// Writes to an ignored file are judged by one copy of the rules, until the index or a rule
+    /// changes the answer.
     #[test]
     fn one_copy_of_the_rules_lasts_until_they_change() {
         let tree = Tree::new();
         let review = tree.review();
-        let copies = || -> Vec<PathBuf> {
+        let (_watch, mut waiter) = tree.watch();
+        // The edit after each write to the log says that the write was judged.
+        let mut copies_after = |text: &str| -> Vec<PathBuf> {
+            tree.write("debug.log", text);
+            tree.write("src/lib.rs", text);
+            wakes(&mut waiter, "an edit after the log");
             let scratch = review.snapshots().git_dir().join("scratch");
-            let entries = std::fs::read_dir(scratch).into_iter().flatten();
+            let entries = std::fs::read_dir(scratch).unwrap();
             entries.map(|entry| entry.unwrap().path()).collect()
         };
-        let (_watch, mut waiter) = tree.watch();
-        tree.write("debug.log", "one\n");
-        stays_asleep(&mut waiter, "an ignored file");
-        let first = copies();
+        let first = copies_after("one\n");
         assert_eq!(first.len(), 1);
-        tree.write("debug.log", "two\n");
-        stays_asleep(&mut waiter, "the ignored file written again");
-        assert_eq!(copies(), first);
+        assert_eq!(copies_after("two\n"), first);
+
+        tree.git(&["add", "--force", "debug.log"]);
+        wakes(&mut waiter, "the log staged in spite of its rule");
+        tree.write("debug.log", "three\n");
+        wakes(&mut waiter, "the log, which git tracks now");
 
         tree.write(".gitignore", "target/\n");
-        wakes(&mut waiter, "an ignore rule");
-        tree.write("debug.log", "three\n");
-        wakes(&mut waiter, "the file, which no rule ignores any more");
-        assert_ne!(copies(), first);
+        wakes(&mut waiter, "a rule");
+        tree.write("other.log", "one\n");
+        wakes(&mut waiter, "a log no rule ignores any more");
     }
 
     /// A capture reads the working tree and the index, and writes only into a private
