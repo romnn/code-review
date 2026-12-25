@@ -1160,7 +1160,8 @@ mod tests {
             return;
         }
         let (watch, mut waiter) = tree.watch();
-        for locked in [0o000, 0o000, 0o444] {
+        assert!(!watch.covers_all());
+        for locked in [0o000, 0o444] {
             set_mode(locked);
             watch.rewalk().unwrap();
             settle(&mut waiter);
