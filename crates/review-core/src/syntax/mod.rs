@@ -5034,22 +5034,16 @@ mod tests {
     /// neither for the per-chunk proof nor since a review, while other lines still wrap.
     #[test]
     fn markdown_keeps_the_break_after_a_line_that_marks_a_block() {
-        let proven = |before: &str, after: &str| {
-            let canonical = |text| parse(Language::Markdown, text).unwrap().canonical.unwrap();
-            let since_review = |text| since_review_canonical(Language::Markdown, text).unwrap();
-            let chunk = canonical(before) == canonical(after);
-            assert_eq!(since_review(before) == since_review(after), chunk);
-            chunk
-        };
+        let chunk = |text: &str| parse(Language::Markdown, text).unwrap().canonical.unwrap();
+        let since_review = |text: &str| since_review_canonical(Language::Markdown, text).unwrap();
         for marker in [
             "[!WARNING]",
-            "[!note]- Folded",
+            "[!custom-type]- Folded",
             "[^limit]:",
             ":::danger",
             r#"!!! warning "Deployment""#,
             "{% note %}",
-            "{{< note >}}",
-            "{: .note }",
+            "{notice}",
         ] {
             for text in ["Never run this.", "(Never run this.)"] {
                 let block = formatdoc! {"
@@ -5059,24 +5053,26 @@ mod tests {
                 let joined = formatdoc! {"
                     > {marker} {text}
                 "};
-                assert!(!proven(&block, &joined), "{joined}");
+                assert_ne!(chunk(&block), chunk(&joined), "{joined}");
+                assert_ne!(since_review(&block), since_review(&joined), "{joined}");
             }
         }
         for line in [
+            "Never run this",
             "[![build](state.svg)](runs)",
             "[!WARNING](alerts.md) is documented",
-            "{red, green, blue}",
         ] {
             let wrapped = formatdoc! {"
-                Colors and alerts:
-                {line}
-                in the guide.
+                > [!WARNING]
+                > {line}
+                > in production.
             "};
             let joined = formatdoc! {"
-                Colors and alerts:
-                {line} in the guide.
+                > [!WARNING]
+                > {line} in production.
             "};
-            assert!(proven(&wrapped, &joined), "{joined}");
+            assert_eq!(chunk(&wrapped), chunk(&joined), "{joined}");
+            assert_eq!(since_review(&wrapped), since_review(&joined), "{joined}");
         }
     }
 

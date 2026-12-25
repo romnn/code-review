@@ -410,13 +410,13 @@ fn marks_block(line: &str) -> bool {
         .strip_prefix("[!")
         .and_then(|marker| marker.split_once(']'))
         .is_some_and(|(kind, rest)| {
-            kind.chars().all(char::is_alphabetic) && !rest.starts_with(['(', '['])
+            kind.starts_with(char::is_alphabetic) && !rest.starts_with(['(', '['])
         });
     // A footnote's definition, `[^1]:`.
     let footnote = line.starts_with("[^") && line.ends_with("]:");
     // A container of Docusaurus or Pandoc, `:::danger`, or an admonition of MkDocs, `!!! note`.
     let container = line.starts_with(":::") || line.starts_with("!!!");
-    // A tag of Liquid, Hugo or Kramdown: `{% note %}`, `{{< note >}}` or `{: .note }`.
-    let tag = ["{%", "{{", "{:"].iter().any(|open| line.starts_with(open)) && line.ends_with('}');
+    // A tag of Liquid, Hugo or Kramdown, `{% note %}`, or an expression of MDX, `{notice}`.
+    let tag = line.starts_with('{') && line.ends_with('}');
     alert || footnote || container || tag
 }
