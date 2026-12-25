@@ -514,7 +514,7 @@ fn a_file_resolves_apart_from_a_directory_of_its_name() -> eyre::Result<()> {
     for &unit in &own {
         assert_eq!(view.file(unit)?.display_path(), "foo");
     }
-    let below = view.units_under(&["foo".to_owned()]);
+    let below = view.units_under(&["foo".to_owned()])?;
     assert!(
         below.len() > own.len(),
         "the folder operation still takes every file"

@@ -1,8 +1,8 @@
 //! The commands: each loads a review, acts on it, and prints text or JSON.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{IsTerminal as _, Read as _};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use clap::ValueEnum;
@@ -104,6 +104,33 @@ impl Context {
                 Repo::discover(&self.repo_dir)?,
             )?),
         }
+    }
+
+    /// The path from the repository's root that `path` names in the directory `cr` runs in, as
+    /// git takes a path argument. Outside a working tree, which `--review` allows, it is taken
+    /// from the root.
+    fn repository_path(&self, path: &str) -> eyre::Result<String> {
+        let outside = || eyre::eyre!("{path} is outside the repository");
+        let repo = Repo::discover(&self.repo_dir).ok();
+        let (directory, root) = match repo.as_ref().and_then(Repo::work_tree) {
+            Some(root) => (self.repo_dir.canonicalize()?, root.canonicalize()?),
+            None => (PathBuf::new(), PathBuf::new()),
+        };
+        let mut full = PathBuf::new();
+        for component in directory.join(path).components() {
+            match component {
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    if !full.pop() {
+                        return Err(outside());
+                    }
+                }
+                component => full.push(component),
+            }
+        }
+        let below = full.strip_prefix(&root).map_err(|_| outside())?;
+        let names: Vec<_> = below.iter().map(|name| name.to_string_lossy()).collect();
+        Ok(names.join("/"))
     }
 
     /// Loads the review to show, as [`Self::load`] does, and when it is the review of a
@@ -383,14 +410,18 @@ pub fn show(context: &Context, options: &ShowOptions) -> eyre::Result<()> {
         let selected = parts.steps.get(index).cloned().ok_or_eyre("no such step")?;
         parts.steps = vec![selected];
     }
+    let named: Option<BTreeSet<UnitId>> = match &options.file {
+        Some(path) => {
+            let units = view.units_under(&[context.repository_path(path)?])?;
+            Some(units.into_iter().collect())
+        }
+        None => None,
+    };
     for step in &mut parts.steps {
-        step.units.retain(|&unit| {
-            let in_file = options.file.as_ref().is_none_or(|path| {
-                view.file(unit)
-                    .is_ok_and(|file| file.display_path() == path)
-            });
+        step.units.retain(|unit| {
+            let in_file = named.as_ref().is_none_or(|units| units.contains(unit));
             let needs_review =
-                !options.unreviewed || view.standing(unit).is_ok_and(Standing::needs_review);
+                !options.unreviewed || view.standing(*unit).is_ok_and(Standing::needs_review);
             in_file && needs_review
         });
     }
@@ -471,13 +502,16 @@ pub fn mark(context: &Context, options: &MarkOptions<'_>) -> eyre::Result<()> {
              again before marking",
             view.number()
         );
-        let marked = match category {
-            Some(category) => {
-                let units = category_units(&view, category)?;
-                review.mark(&view, &units, verdict)?;
-                units
-            }
-            None => review.mark_files(&view, files, verdict)?,
+        let marked = if let Some(category) = category {
+            let units = category_units(&view, category)?;
+            review.mark(&view, &units, verdict)?;
+            units
+        } else {
+            let paths: Vec<String> = files
+                .iter()
+                .map(|path| context.repository_path(path))
+                .collect::<eyre::Result<_>>()?;
+            review.mark_files(&view, &paths, verdict)?
         };
         return print_marked(context, &review, verdict, marked);
     }

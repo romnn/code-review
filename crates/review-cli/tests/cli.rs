@@ -715,7 +715,35 @@ fn mark_file_covers_a_file_or_directory() -> eyre::Result<()> {
     assert_eq!(status["total"]["accepted"], 2);
     assert_eq!(status["total"]["new"], 1);
 
-    // A path without changes fails instead of marking nothing.
+    // A path is taken from the directory `cr` runs in, as a shell completes it there.
+    let absolute = repo.join("src/app").display().to_string();
+    for (directory, path, units) in [
+        ("", "src/", 2),
+        ("", "./src/b.rs", 1),
+        ("", ".", 3),
+        ("src", "app/", 1),
+        ("src", "../c.rs", 1),
+        ("src/app", "..", 2),
+        ("src", &absolute, 1),
+    ] {
+        let directory = repo.join(directory);
+        let mark = ["mark", "--file", path, "--revision", "1", "seen"];
+        let marked = cr_json_in(&directory, data, &key, &mark)?;
+        assert_eq!(
+            marked["marked"].as_array().map(Vec::len),
+            Some(units),
+            "{path}"
+        );
+        let shown = cr_json_in(&directory, data, &key, &["show", "--file", path])?;
+        assert_eq!(shown_ids(&shown).len(), units, "{path}");
+    }
+
+    // A path without changes fails instead of marking or showing nothing.
+    let shown = cr_fails(repo, data, &["show", "--file", "docs", "--review", &key])?;
+    assert!(
+        shown.contains("no changed file at or below docs"),
+        "{shown}"
+    );
     cr_fails(
         repo,
         data,

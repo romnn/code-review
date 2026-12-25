@@ -53,17 +53,17 @@ fn marking_a_directory_marks_the_units_below_it() -> eyre::Result<()> {
     let history = review.history()?;
     let view = history.current_view()?;
     let accepted = |path: &str| {
+        let accepted = |unit| {
+            matches!(
+                view.state(unit),
+                Ok(UnitState::Reviewed {
+                    verdict: Verdict::Accepted,
+                    ..
+                })
+            )
+        };
         view.units_under(&[path.to_owned()])
-            .into_iter()
-            .all(|unit| {
-                matches!(
-                    view.state(unit),
-                    Ok(UnitState::Reviewed {
-                        verdict: Verdict::Accepted,
-                        ..
-                    })
-                )
-            })
+            .is_ok_and(|units| units.into_iter().all(accepted))
     };
     // Everything below dir/ is accepted, nothing else is.
     assert!(accepted("dir/b.txt") && accepted("dir/sub/c.txt"));
@@ -100,7 +100,7 @@ fn file_marks_never_cover_later_units() -> eyre::Result<()> {
     refresh(&review)?;
     let history = review.history()?;
     let view = history.current_view()?;
-    let new_units = view.units_under(&["dir/new.txt".to_owned()]);
+    let new_units = view.units_under(&["dir/new.txt".to_owned()])?;
     assert_that!(new_units, len(eq(1)));
     assert_that!(view.state(new_units[0])?, eq(UnitState::New));
 

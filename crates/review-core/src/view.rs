@@ -1765,11 +1765,20 @@ impl Changes<'_> {
     }
 
     /// Returns every unit of the files at `paths`, or below them when a path is a directory,
-    /// matching both the head and the base path of renamed files.
-    #[must_use]
-    pub fn units_under(&self, paths: &[String]) -> Vec<UnitId> {
-        let matches = |path: &str| paths.iter().any(|node| crate::tree::is_under(path, node));
-        self.diff
+    /// matching both the head and the base path of renamed files. An empty path is the
+    /// repository's root.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NoChangedFiles`] when no unit matches.
+    pub fn units_under(&self, paths: &[String]) -> Result<Vec<UnitId>, Error> {
+        let matches = |path: &str| {
+            paths
+                .iter()
+                .any(|node| node.is_empty() || crate::tree::is_under(path, node))
+        };
+        let units: Vec<UnitId> = self
+            .diff
             .files
             .iter()
             .filter(|file| {
@@ -1779,7 +1788,11 @@ impl Changes<'_> {
                     .any(|side| matches(&side.path))
             })
             .flat_map(|file| file.units.iter().map(|&index| self.id(index)))
-            .collect()
+            .collect();
+        if units.is_empty() {
+            return Err(Error::NoChangedFiles(paths.to_vec()));
+        }
+        Ok(units)
     }
 
     /// Where a chunk unit's scope breadcrumb is taken: its first added line at the head, or, for

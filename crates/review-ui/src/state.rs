@@ -429,7 +429,7 @@ mod tests {
         let history = Arc::new(review.history().unwrap());
         let revision = history.current().unwrap();
         let view = history.view(revision).unwrap();
-        let units = view.units_under(&["src/engine.rs".to_owned()]);
+        let units = view.units_under(&["src/engine.rs".to_owned()]).unwrap();
         let job = MarkJob {
             mark: Mark::Units {
                 units: units.clone(),
@@ -652,7 +652,7 @@ mod tests {
         assert!(is_file(&tree, "src/engine.rs"));
         assert!(!is_file(&tree, "src"), "a folder is never a file selection");
         assert_eq!(view.units_of_file("src"), Vec::new());
-        assert_ne!(view.units_under(&["src".to_owned()]).len(), 0);
+        assert!(view.units_under(&["src".to_owned()]).is_ok());
         let engine = view.units_of_file("src/engine.rs");
         assert_ne!(engine.len(), 0);
         assert!(

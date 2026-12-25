@@ -142,7 +142,7 @@ enum Command {
         /// Only this step, numbered from 1.
         #[arg(long)]
         step: Option<usize>,
-        /// Only this file.
+        /// Only this file, or the files below this directory.
         #[arg(long)]
         file: Option<String>,
         /// Expand formatting-only, moved and noise units instead of collapsing them.
