@@ -118,30 +118,14 @@ pub fn code(text: &str, runs: Vec<Run>) -> (StyledText, Rc<DisplayLine>) {
     (styled, Rc::new(line))
 }
 
-/// `styled`, a line of code or a path from the review, as the review shows it.
+/// `styled`, a line of text, as the review shows it.
 pub fn shown_styled(styled: paint::Styled) -> StyledText {
     let paint::Styled { text, runs } = styled;
     let (styled, _) = code(&text, runs);
     styled
 }
 
-/// `piece`, text from the review such as a path, as the review shows it.
-pub fn shown_text(piece: Piece) -> Piece {
-    let Piece {
-        text,
-        color,
-        weight,
-        italic,
-    } = piece;
-    Piece {
-        text: DisplayLine::new(&text).text().to_owned(),
-        color,
-        weight,
-        italic,
-    }
-}
-
-/// A div holding `piece` in its color, weight and slant.
+/// A div holding `piece`, a line of text, as the review shows it, in its color, weight and slant.
 pub fn piece(piece: Piece) -> Div {
     let Piece {
         text,
@@ -153,7 +137,7 @@ pub fn piece(piece: Piece) -> Div {
         .text_color(to_gpui(color))
         .when_some(weight(piece_weight), gpui::Styled::font_weight)
         .when(italic, gpui::Styled::italic)
-        .child(text)
+        .child(DisplayLine::new(&text).text().to_owned())
 }
 
 #[cfg(test)]

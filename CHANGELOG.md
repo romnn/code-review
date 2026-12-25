@@ -38,10 +38,12 @@
   could come to mean another hunk once the working tree changed, so an agent's note or approval
   landed on code nobody meant. Copying now records what is on screen first, as marking does, and
   the ID has the review's tag, as `cr`'s commands take it.
-- **The desktop app's overview shows control characters as codes.** A commit message, a pull request's
-  description or a label could hide or reorder its own text there, unlike in the terminal app.
-- **A search shows the line as it is** with `grep.column` set in the git configuration, instead of
-  starting it with the match's column.
+- **The desktop app shows control characters as codes everywhere.** A commit message, a pull request's
+  title, description or label, or a branch name could hide or reorder its own text there, unlike in the
+  terminal app.
+- **Search and the commit list do not depend on your git configuration.** With `grep.column` a match
+  started with its column, with `submodule.recurse` a search listed matches in submodules, which do
+  not open, and with `log.showSignature` a commit showed its signature check instead of its ID.
 - **A pull request shows its title and state as of the last sync.** They were those of the sync
   before, so a merged pull request still said "open".
 - **`cr show | head` ends quietly.** A command whose reader stopped reading ended in a crash report.

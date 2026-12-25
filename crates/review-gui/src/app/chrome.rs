@@ -8,12 +8,12 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Bounds, ClickEvent, Context, Div, Hsla, MouseButton, Pixels, Point, Stateful, StyledText,
-    Window, WindowControlArea, canvas, div, px,
+    App, Bounds, ClickEvent, Context, Div, Hsla, MouseButton, Pixels, Point, Stateful, Window,
+    WindowControlArea, canvas, div, px,
 };
 use gpui_component::h_flex;
 
-use review_ui::paint::Palette;
+use review_ui::paint::{self, Palette};
 use review_ui::text::Pane;
 
 use super::ReviewApp;
@@ -103,7 +103,11 @@ impl ReviewApp {
     /// press on it starts a selection rather than moving the window, and a double click
     /// copies a value rather than maximizing it.
     pub(super) fn render_title(&self, cx: &mut Context<Self>) -> Div {
-        self.around_text(Pane::Title, 0, StyledText::new(self.title()), None)
+        let title = paint::Styled {
+            text: self.title(),
+            runs: Vec::new(),
+        };
+        self.around_text(Pane::Title, 0, title, None)
             .min_w_0()
             .truncate()
             .on_mouse_down(

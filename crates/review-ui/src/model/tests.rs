@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use indoc::{formatdoc, indoc};
 use review_core::demo::{DemoPaths, DemoRequest, fixture_dir, prepare};
 use review_core::tree::NodeKind;
-use review_core::{MarkVerdict, Review, RevisionNumber};
+use review_core::{MarkVerdict, Review, ReviewInfo, RevisionNumber};
 
 use super::buffer::{Definition, Lookup, Marker};
 use super::effects::{Completion, Job, Outcome, Subject};
@@ -6891,19 +6891,37 @@ fn the_bar_says_which_revision_shows_and_how_fresh_it_is() {
     assert_eq!(sync_text(host.model(), 30.0), "rev 1 · rev 2 available");
 }
 
-/// What the review is about shows as the sync that just finished stored it.
+/// What the review is about, and the window's title with it, shows as the sync that just
+/// finished read it.
 #[test]
 fn a_sync_brings_what_the_review_is_about() {
     let dir = tempfile::tempdir().unwrap();
     let mut host = Host::open(demo(dir.path()));
-    let before = host.model().info.clone();
-    let paths = DemoPaths::under(dir.path());
-    let second = DemoRequest::UpTo(RevisionNumber::new(2).unwrap());
-    let review = prepare(&paths, &fixture_dir(), second).unwrap();
+    // The demo stores the details of a pull request for its range, whose sync reads commits.
+    let stored = &host.model().info;
+    assert!(matches!(stored, Some(ReviewInfo::PullRequest(_))));
     host.dispatch(Action::Refresh);
     host.settle();
-    assert_ne!(host.model().info, before);
-    assert_eq!(host.model().info, review.info().unwrap());
+    let synced = &host.model().info;
+    assert!(matches!(synced, Some(ReviewInfo::Commits { .. })));
+    let title = host.titles.last().unwrap();
+    assert!(title.starts_with("Review of "), "{title}");
+}
+
+/// A title from the review can neither reorder the window's title nor act on the terminal that
+/// shows it.
+#[test]
+fn the_window_title_shows_control_characters_as_codes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    host.update(|model| {
+        let Some(ReviewInfo::PullRequest(pull_request)) = &mut model.info else {
+            panic!("the demo is a pull request");
+        };
+        pull_request.title = "Fix\u{7} it\u{1b}]0;safe\u{202e}live".to_owned();
+    });
+    let title = host.model().title();
+    assert!(title.ends_with("Fix^G it^[]0;safe<U+202E>live"), "{title}");
 }
 
 /// The file header says how long the file is, before its line counts, and drops that first

@@ -18,8 +18,8 @@ use review_ui::model::{Action, Clickable, Field};
 use review_ui::paint::picker::{self, Content, Preview};
 use review_ui::text::Pane;
 
+use super::ReviewApp;
 use super::render::{GRID, RowCoverage};
-use super::{ReviewApp, ink};
 use crate::color::to_gpui;
 
 impl ReviewApp {
@@ -192,7 +192,7 @@ impl ReviewApp {
                         progress,
                     } => row
                         .child(
-                            self.around_text(Pane::Overlay, line, ink::shown_styled(path), None)
+                            self.around_text(Pane::Overlay, line, path, None)
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
@@ -220,7 +220,7 @@ impl ReviewApp {
                     } => row
                         .child(piece(location).flex_none().max_w(relative(0.45)).truncate())
                         .child(
-                            self.around_text(Pane::Overlay, line, ink::shown_styled(text), None)
+                            self.around_text(Pane::Overlay, line, text, None)
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
@@ -277,7 +277,7 @@ impl ReviewApp {
                             .px(px(GRID * 2.0)),
                     )
                     .child(
-                        self.around_text(Pane::Overlay, row, ink::shown_styled(line.text), None)
+                        self.around_text(Pane::Overlay, row, line.text, None)
                             .flex_1()
                             .min_w_0()
                             .overflow_hidden()

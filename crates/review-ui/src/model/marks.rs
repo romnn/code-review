@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use review_core::{History, MarkVerdict, Recorded, ReviewInfo, ReviewTarget, ShownRun, UnitId};
+use review_core::{History, MarkVerdict, Recorded, ReviewTarget, ShownRun, UnitId};
 
 use super::effects::{Because, Outcome, Subject};
 use super::pool::Lane;
@@ -843,12 +843,10 @@ impl Model {
                 step.set(Some(SyncStep::Carrying));
                 let history = review.history_for_display(&|_| {});
                 let synced = review.synced();
-                let info = review.info();
                 Outcome::Refreshed(Refreshed {
                     recorded,
                     history,
                     synced,
-                    info,
                 })
             },
         );
@@ -858,7 +856,10 @@ impl Model {
     /// Takes in a fetch of the latest changes: the history it read, and whether it recorded a
     /// new revision.
     pub(super) fn refreshed(&mut self, refreshed: Refreshed) {
-        let replaced = refreshed.replaced();
+        if let Some(replaced) = refreshed.replaced() {
+            self.stop(replaced, false);
+            return;
+        }
         match refreshed.synced {
             Ok(Some(synced)) => self.sync.synced = Some(synced),
             Ok(None) => {}
@@ -866,23 +867,17 @@ impl Model {
                 "could not read when the review synced: {err:#}"
             ))),
         }
-        match refreshed.info {
-            // A checkout's commits come with its captures.
-            Ok(Some(info)) if !self.is_checkout() => {
-                self.info = Some(info);
-                self.effect(Effect::Title(self.title()));
-            }
-            Ok(_) => {}
-            Err(err) => self.effect(Effect::Log(format!(
-                "could not read what the review is about: {err:#}"
-            ))),
-        }
-        if let Some(replaced) = replaced {
-            self.stop(replaced, false);
-            return;
-        }
         match (refreshed.recorded, refreshed.history) {
             (Ok(recorded), Ok(history)) => {
+                if let Some(info) = recorded.info {
+                    self.info = Some(info);
+                    self.effect(Effect::Title(self.title()));
+                }
+                if let Some(err) = &recorded.info_error {
+                    self.effect(Effect::Log(format!(
+                        "could not read what the review is about: {err}"
+                    )));
+                }
                 self.take_history(history);
                 // The history may carry marks saved elsewhere since, which what shows derives
                 // from.
@@ -995,8 +990,6 @@ pub(super) struct Refreshed {
     pub(super) history: Result<History, review_core::Error>,
     /// When the review last synced, read after it.
     pub(super) synced: Result<Option<review_core::Synced>, review_core::Error>,
-    /// What the review is about, as the fetch stored it.
-    pub(super) info: Result<Option<ReviewInfo>, review_core::Error>,
 }
 
 impl Refreshed {

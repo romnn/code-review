@@ -18,8 +18,8 @@ use gpui_component::scroll::ScrollbarHandle as _;
 use review_ui::model::{
     Clickable, DrawnRow, DrawnText, Hit, Model, Pointer, Reach, TextPress, Updated, list_of,
 };
-use review_ui::paint::Piece;
 use review_ui::paint::display::DisplayLine;
+use review_ui::paint::{self, Piece};
 use review_ui::rows::Body;
 use review_ui::text::{Column, Pane, SelectedText, TextPos, Value};
 
@@ -182,7 +182,8 @@ impl ReviewApp {
             weight,
             italic,
         } = piece;
-        self.around_text(pane, row, StyledText::new(text), whole)
+        let runs = Vec::new();
+        self.around_text(pane, row, paint::Styled { text, runs }, whole)
             .text_color(to_gpui(self.selected_ink(pane, row, color)))
             .when_some(super::ink::weight(weight), gpui::Styled::font_weight)
             .when(italic, gpui::Styled::italic)
@@ -211,27 +212,28 @@ impl ReviewApp {
         }
     }
 
-    /// `piece`, a line of text of row `row` of the overlay open, as the review shows text, laid
-    /// out as [`Self::around_piece`] lays out a piece.
+    /// `piece` as text of row `row` of the overlay open, as [`Self::around_piece`] lays out a
+    /// piece.
     pub(super) fn overlay_piece(&self, row: usize, piece: Piece) -> Div {
-        self.around_piece(Pane::Overlay, row, super::ink::shown_text(piece))
+        self.around_piece(Pane::Overlay, row, piece)
     }
 
-    /// `piece`, text of the diff's own row `row` from the review, such as a path, as the
-    /// review shows it, laid out as [`Self::around_piece`] lays out a piece.
+    /// `piece` as text of the diff's own row `row`, as [`Self::around_piece`] lays out a piece.
     pub(super) fn note_piece(&self, row: usize, piece: Piece) -> Div {
-        self.around_piece(Pane::Diff, row, super::ink::shown_text(piece))
+        self.around_piece(Pane::Diff, row, piece)
     }
 
-    /// `styled` as text of row `row` of `pane`, as [`Self::around_piece`] lays out a piece,
-    /// showing the row's value `whole`, if any, as [`Self::value_piece`] says.
+    /// `styled`, a line of text of row `row` of `pane`, as the review shows it and as
+    /// [`Self::around_piece`] lays out a piece, showing the row's value `whole`, if any, as
+    /// [`Self::value_piece`] says.
     pub(super) fn around_text(
         &self,
         pane: Pane,
         row: usize,
-        styled: StyledText,
+        styled: paint::Styled,
         whole: Option<&str>,
     ) -> Div {
+        let styled = super::ink::shown_styled(styled);
         let layout = styled.layout().clone();
         let whole = whole.map(str::to_owned);
         let (kept, read) = (Rc::clone(&self.around), Rc::clone(&self.around));

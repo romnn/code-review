@@ -7,12 +7,12 @@ use gpui::prelude::*;
 use gpui::{Context, div, px};
 use gpui_component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_component::{h_flex, v_flex};
+use review_ui::paint::Piece;
 use review_ui::paint::overview::{About, MarkdownBlock, Pill, overview};
-use review_ui::paint::{self, Piece};
 use review_ui::text::Pane;
 
+use super::ReviewApp;
 use super::render::{GRID, progress_meter};
-use super::{ReviewApp, ink};
 use crate::color::to_gpui;
 
 /// Draws a description's Markdown blocks, with large headings a step above the body's
@@ -24,7 +24,7 @@ fn render_markdown(
     app: &ReviewApp,
     row: &dyn Fn() -> usize,
 ) -> gpui::Div {
-    let shown = |row, text| app.around_text(Pane::Overlay, row, ink::shown_styled(text), None);
+    let shown = |row, text| app.around_text(Pane::Overlay, row, text, None);
     v_flex()
         .gap(px(GRID * 2.0))
         .children(blocks.into_iter().map(|block| {
@@ -73,10 +73,7 @@ fn render_markdown(
                     .children(
                         lines
                             .into_iter()
-                            .map(|text| {
-                                let runs = Vec::new();
-                                shown(row(), paint::Styled { text, runs })
-                            })
+                            .map(|line| app.overlay_piece(row(), Piece::new(line, color)))
                             .collect::<Vec<_>>(),
                     )
                     .into_any_element(),
@@ -193,9 +190,15 @@ impl ReviewApp {
                                     .child(piece(line, commit.subject).flex_1().min_w_0())
                                     .child(piece(line, commit.byline).flex_none()),
                             )
-                            .children(commit.body.into_iter().map(|line| {
-                                piece(row(), line).pl(px((code_cell * 10.0).round() + GRID * 3.0))
-                            }))
+                            .when(!commit.body.is_empty(), |shown| {
+                                shown.child(
+                                    v_flex()
+                                        .pl(px((code_cell * 10.0).round() + GRID * 3.0))
+                                        .children(
+                                            commit.body.into_iter().map(|line| piece(row(), line)),
+                                        ),
+                                )
+                            })
                     }));
             }
             About::Missing(note) => {
