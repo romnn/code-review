@@ -16688,10 +16688,10 @@ fn the_buffer_approves_only_what_it_shows() {
     assert_eq!(hunk_badges(host.model(), 1), [rows::Badge::Unreviewed]);
 }
 
-/// While a long file is laid out for a hunk Space shows first, the buffer stays, so a press in
-/// between never approves the fold row the diff still has.
+/// While a long file is laid out for a hunk Space shows first, the diff shows nothing, so a press
+/// in between never approves the fold row it had.
 #[test]
-fn a_hunk_shown_first_opens_before_the_buffer_closes() {
+fn a_hunk_shown_first_shows_only_once_it_is_laid_out() {
     let dir = tempfile::tempdir().unwrap();
     let mut host = added_replaced_removed(dir.path(), "a.txt", 1_000, whole_file());
     host.update(|model| model.select_hunk_at_once(1));
@@ -16699,10 +16699,11 @@ fn a_hunk_shown_first_opens_before_the_buffer_closes() {
     host.dispatch(Action::ToggleFold);
     host.settle();
     approve_in_buffer(&mut host, 1_001);
+    assert_eq!(host.model().mode, Mode::Diff);
     assert!(host.model().selected_layout.has_active());
     host.present_current();
     host.dispatch(Action::ToggleApprove);
-    assert_eq!(host.model().mode, Mode::Buffer);
+    assert_eq!(host.model().status(), "Not marked: still loading");
     assert!(host.model().saves.is_empty() && !host.model().saving);
 
     host.settle();
@@ -16710,6 +16711,28 @@ fn a_hunk_shown_first_opens_before_the_buffer_closes() {
     assert_eq!((model.mode, model.hunk()), (Mode::Diff, Some(1)));
     assert!(!model.rows.is_folded(model.rows.hunks[1].unit));
     assert_eq!(hunk_badges(model, 1), [rows::Badge::Unreviewed]);
+}
+
+/// Keys that come before the frame after `=` act on the frame before it: a fold leaves the
+/// buffer open, and a Space held since approves nothing in the diff it closed on.
+#[test]
+fn keys_right_after_the_buffer_key_neither_close_nor_approve() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = added_replaced_removed(dir.path(), "a.txt", 20, settings());
+    host.update(|model| model.select_hunk_at_once(1));
+    host.present_current();
+    host.dispatch(Action::ToggleBuffer);
+    host.dispatch(Action::ToggleFold);
+    host.settle();
+    assert_eq!(host.model().mode, Mode::Buffer);
+
+    host.review_frame();
+    host.dispatch(Action::ToggleBuffer);
+    host.key(Action::ToggleApprove, false);
+    host.review_frame();
+    host.key(Action::ToggleApprove, true);
+    assert_eq!(host.model().mode, Mode::Diff);
+    assert!(host.model().saves.is_empty() && !host.model().saving);
 }
 
 /// A generated file's change shows its code when Space shows it first, not the rule that
@@ -16732,32 +16755,26 @@ fn a_generated_hunk_shown_first_shows_its_code() {
     assert_eq!(hunk_badges(host.model(), 1), [rows::Badge::Unreviewed]);
 }
 
-/// Space in the buffer on a folded unit with two changes since its review shows the first of
-/// them in the diff, and on a change whose approval is saving, says so.
+/// Space on a buffer frame drawn while a change that replaces a line was being approved never
+/// approves it again, whatever became of the approval since.
 #[test]
-fn the_buffer_shows_the_changes_of_a_folded_unit_first() {
+fn a_buffer_frame_from_before_a_save_approves_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let mut host = accepted_then_edited(dir.path(), "a.rs", &[10, 40]);
     host.present_current();
     host.dispatch(Action::FocusDiff);
-    host.present_current();
-    host.dispatch(Action::ToggleFold);
-    host.settle();
-    approve_in_buffer(&mut host, 41);
-    host.settle();
-    let model = host.model();
-    assert_eq!(model.mode, Mode::Diff);
-    assert_eq!(run_lines(model), [11, 41]);
-    assert_eq!(model.rows.hunks[model.hunk().unwrap()].at(), Some(11));
-
     host.review_frame();
     host.dispatch(Action::ToggleApprove);
     assert!(host.model().saving);
-    approve_in_buffer(&mut host, 11);
-    assert_eq!(host.model().mode, Mode::Buffer);
-    assert_eq!(host.model().status(), "Already approved");
-    host.settle();
-    assert_eq!(run_lines(host.model()), [41]);
+    host.update(|model| model.select_hunk_at_once(0));
+    host.present_current();
+    host.dispatch(Action::ToggleBuffer);
+    host.review_frame();
+    let saved = host.run_newest_job();
+    host.complete(saved);
+    assert!(!host.model().saving);
+    host.dispatch(Action::ToggleApprove);
+    assert!(host.model().saves.is_empty() && !host.model().saving);
 }
 
 /// Flagging a change since review flags the whole unit, which then shows whole as one hunk.

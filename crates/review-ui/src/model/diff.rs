@@ -324,6 +324,10 @@ impl Model {
     /// `za`: folds or unfolds the selected hunk. An approved hunk is folded by default, so
     /// unfolding it records that the reviewer opened it.
     pub(super) fn toggle_fold(&mut self, hunk: &crate::rows::Hunk) {
+        let destination = Destination::Unit {
+            unit: hunk.unit,
+            line: hunk.at(),
+        };
         let unit = hunk.unit;
         if self.rows.is_folded(unit) {
             self.open_unit(unit);
@@ -331,8 +335,7 @@ impl Model {
             self.folds.opened.remove(&unit);
             self.folds.units.insert(unit);
         }
-        self.pending_nav
-            .set_destination(Some(Destination::Hunk(hunk.clone())));
+        self.pending_nav.set_destination(Some(destination));
         self.request_layout();
     }
 
@@ -352,8 +355,10 @@ impl Model {
         if !self.folds.expanded.remove(&unit) {
             self.folds.expanded.insert(unit);
         }
-        self.pending_nav
-            .set_destination(Some(Destination::Hunk(hunk.clone())));
+        self.pending_nav.set_destination(Some(Destination::Unit {
+            unit,
+            line: hunk.at(),
+        }));
         self.request_layout();
     }
 

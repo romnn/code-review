@@ -947,7 +947,10 @@ impl Model {
             && let Some(hunk) = self.hunk().and_then(|hunk| self.rows.hunks.get(hunk))
         {
             self.pending_nav
-                .set_destination(Some(super::selected::Destination::Hunk(hunk.clone())));
+                .set_destination(Some(super::selected::Destination::Unit {
+                    unit: hunk.unit,
+                    line: hunk.at(),
+                }));
         }
         self.apply_view(view);
         let viewport = self.grid().viewports.diff;

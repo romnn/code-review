@@ -119,9 +119,8 @@ pub(super) enum Destination {
     ReturnToText(Option<super::Place>),
     /// Reveal the cursor after the viewport is reprojected.
     Reveal,
-    /// Show a hunk in the diff, leaving the buffer for it: select it, or where the newly
-    /// installed rows show its unit otherwise, the hunk of the unit at its line.
-    Hunk(Hunk),
+    /// Select a hunk of a unit in the newly installed rows.
+    Unit { unit: UnitId, line: Option<usize> },
     /// Select the hunk of `unit` that holds zero-based `line` of `side`, and show that line.
     Line {
         unit: UnitId,
@@ -292,9 +291,7 @@ impl PendingNav {
                     _ => None,
                 };
             }
-            Some(
-                Destination::Advance(_) | Destination::OpenFromFolder(_) | Destination::Hunk(_),
-            ) => {
+            Some(Destination::Advance(_) | Destination::OpenFromFolder(_)) => {
                 self.destination = None;
             }
             _ => {}
@@ -1334,17 +1331,14 @@ impl Model {
                 None => self.open_text(None, true),
             },
             Destination::Reveal => self.reveal_cursor(),
-            Destination::Hunk(hunk) => {
-                if self.mode != Mode::Tree
+            Destination::Unit { unit, line } => {
+                if self.mode == Mode::Diff
                     && let Some(hunk) = self
                         .rows
-                        .hunk_like(&hunk)
+                        .hunk_of(unit, line)
                         .and_then(|hunk| self.rows.hunks.get(hunk))
                         .cloned()
                 {
-                    if self.mode == Mode::Buffer {
-                        self.enter_mode(Mode::Diff);
-                    }
                     self.go_to(On::Hunk(hunk));
                     self.reveal_hunk();
                 }

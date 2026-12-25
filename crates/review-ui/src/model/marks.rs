@@ -233,8 +233,12 @@ impl Model {
         if toward == MarkVerdict::Accepted {
             match &target.accept {
                 super::presented::Accept::Show(hunk) => {
-                    if frame.mode == self.mode && frame.accepts_diff(self) {
-                        self.show_first(hunk);
+                    // No repeat of the key acts on what the press shows.
+                    self.revealed();
+                    if frame.accepts_buffer(self) && frame.accepts_diff(self) {
+                        self.show_in_diff(hunk);
+                    } else if frame.mode == Mode::Diff && frame.shown == self.shown {
+                        self.unfold_changes(hunk.unit);
                     }
                     return;
                 }
@@ -288,17 +292,34 @@ impl Model {
         self.rows.hunks.get(hunk)
     }
 
-    /// Space on a hunk with lines the frame hides: shows its text in the diff, where the next
-    /// press approves it, so Space never approves code that was not on screen.
-    fn show_first(&mut self, hunk: &rows::Hunk) {
-        let path = self.view().and_then(|view| {
-            let file = view.file(hunk.unit).ok()?;
-            Some(file.display_path().to_owned())
-        });
-        if let Some(path) = path {
-            let destination = super::selected::Destination::Hunk(hunk.clone());
-            self.show_text_at(&path, hunk.unit, destination);
-        }
+    /// Space on a unit the reviewer folded whose changes since review show as hunks of their
+    /// own: unfolds it and selects its first change, so Space never approves changes it hides.
+    fn unfold_changes(&mut self, unit: UnitId) {
+        self.open_unit(unit);
+        self.pending_nav
+            .set_destination(Some(super::selected::Destination::Unit {
+                unit,
+                line: None,
+            }));
+        self.rebuild();
+        self.refuse(SHOWN_FIRST);
+    }
+
+    /// Space in the buffer on a hunk with lines the buffer does not show: leaves it for the
+    /// diff's text at the hunk, its code showing, where the next press approves it.
+    fn show_in_diff(&mut self, hunk: &rows::Hunk) {
+        let Some(path) = self.diff_file().map(str::to_owned) else {
+            return;
+        };
+        self.leave_buffer_at(Some(hunk));
+        // The rows may show the hunk folded or as a generated file's rule, so none shows until
+        // its code is laid out.
+        self.clear_selected_rows();
+        let destination = super::selected::Destination::Unit {
+            unit: hunk.unit,
+            line: hunk.at(),
+        };
+        self.show_text_at(&path, hunk.unit, destination);
         self.refuse(SHOWN_FIRST);
     }
 

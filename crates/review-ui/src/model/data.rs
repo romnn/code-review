@@ -777,11 +777,7 @@ impl Model {
                     .and_then(|data| data.text_only.get(index).copied())
             });
             if let Some(unit) = text_only {
-                self.show_text_at(
-                    &path,
-                    unit,
-                    Destination::Hunk(rows::Hunk { unit, change: None }),
-                );
+                self.show_text_at(&path, unit, Destination::Unit { unit, line: None });
             }
             return;
         };
@@ -840,11 +836,7 @@ impl Model {
                 .as_ref()
                 .and_then(|data| data.text_only.first().copied());
             if let Some(unit) = outside {
-                self.show_text_at(
-                    path,
-                    unit,
-                    Destination::Hunk(rows::Hunk { unit, change: None }),
-                );
+                self.show_text_at(path, unit, Destination::Unit { unit, line: None });
             }
             return;
         };

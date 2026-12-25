@@ -158,7 +158,11 @@ impl ReviewTarget {
             return None;
         }
         Some(match &self.accept {
-            Accept::Run(change) => Aim::Change(change.clone()),
+            Accept::Run(change)
+            | Accept::Show(Hunk {
+                change: Some(change),
+                ..
+            }) => Aim::Change(change.clone()),
             Accept::Show(_) | Accept::Units => Aim::Units(self.units.clone()),
         })
     }
@@ -436,9 +440,7 @@ impl Model {
             // The buffer shows the new version only.
             let removal_hidden = self.mode == Mode::Buffer && hunk.removes_lines(&view);
             match &hunk.change {
-                Some(change) if removal_hidden && !self.approving_change(change) => {
-                    Accept::Show(hunk.clone())
-                }
+                Some(_) if removal_hidden => Accept::Show(hunk.clone()),
                 Some(change) => Accept::Run(change.clone()),
                 // Folded, the unit hides its changes since it was reviewed.
                 None if crate::rows::shows_changes_apart(&view, hunk.unit) => {
