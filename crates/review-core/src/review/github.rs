@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::Error;
 use crate::git::fetch::FetchRepo;
-use crate::git::{BranchIdentity, Repo};
+use crate::git::{BranchIdentity, Remote, Repo};
 use crate::ids::ObjectId;
 
 /// How long a `gh` command that the caller gave no time limit may take.
@@ -462,11 +462,15 @@ pub(crate) fn matching_remote(
     let wanted = format!("{owner}/{name}").to_lowercase();
     // A URL as configured counts as well as as rewritten, so a remote whose `insteadOf`
     // shorthand names the forge matches, and so does one rewritten to a mirror of it.
-    let remotes = repo
-        .remotes()?
-        .into_iter()
-        .chain(repo.configured_remote_urls()?);
-    for remote in remotes {
+    let configured = repo.remotes()?;
+    let mut rewritten = Vec::with_capacity(configured.len());
+    for Remote { name, .. } in &configured {
+        rewritten.push(Remote {
+            name: name.clone(),
+            url: repo.fetch_url(name)?,
+        });
+    }
+    for remote in rewritten.into_iter().chain(configured) {
         let Some(location) = RemoteLocation::of(&remote.url) else {
             continue;
         };

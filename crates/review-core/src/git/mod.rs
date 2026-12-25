@@ -308,7 +308,7 @@ pub struct RefEntry {
 pub struct Remote {
     /// The remote's name, such as `origin`.
     pub name: String,
-    /// Its fetch URL.
+    /// A URL it is configured with.
     pub url: String,
 }
 
@@ -1656,34 +1656,16 @@ impl Repo {
         Ok(origin.or(remotes.first()).map(|remote| remote.name.clone()))
     }
 
-    /// Lists the configured remotes with their fetch URLs.
+    /// Lists the remotes that have a URL, by name, with their URLs as configured, before any
+    /// `insteadOf` rewrite, which [`Self::fetch_url`] applies.
+    ///
+    /// They come from the configuration, since `git remote` also lists a remote that only has
+    /// other settings, such as a `remote.origin.prune` for every repository.
     ///
     /// # Errors
     ///
     /// Returns an error when git fails.
     pub fn remotes(&self) -> Result<Vec<Remote>, Error> {
-        let output = self.run(["remote", "-v"])?;
-        let text = String::from_utf8_lossy(&output.stdout);
-        Ok(text
-            .lines()
-            .filter(|line| line.ends_with("(fetch)"))
-            .filter_map(|line| {
-                let mut parts = line.split_whitespace();
-                Some(Remote {
-                    name: parts.next()?.to_owned(),
-                    url: parts.next()?.to_owned(),
-                })
-            })
-            .collect())
-    }
-
-    /// Lists the configured remotes with their URLs as configured, before any `insteadOf`
-    /// rewrite, which [`Self::remotes`] applies.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when git fails.
-    pub(crate) fn configured_remote_urls(&self) -> Result<Vec<Remote>, Error> {
         // `git config --get-regexp` exits with 1 when nothing matches.
         let output = Self::run_command_with_paths(
             self.command(),
@@ -1693,7 +1675,7 @@ impl Repo {
         )?;
         // Records of `key NL value NUL`, with the remote's name, which may hold dots, between
         // `remote.` and `.url`.
-        Ok(output
+        let mut remotes: Vec<Remote> = output
             .stdout
             .split(|&byte| byte == 0)
             .filter_map(|record| {
@@ -1705,7 +1687,18 @@ impl Repo {
                     url: url.to_owned(),
                 })
             })
-            .collect())
+            .collect();
+        remotes.sort_by(|one, other| one.name.cmp(&other.name));
+        Ok(remotes)
+    }
+
+    /// Returns the URL git fetches the remote `name` from, after any `insteadOf` rewrite.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when git fails.
+    pub(crate) fn fetch_url(&self, name: &str) -> Result<String, Error> {
+        self.run_text(["remote", "get-url", name])
     }
 
     /// Returns the value of the git configuration `key` for the repository, such as

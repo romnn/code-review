@@ -208,6 +208,39 @@ fn command_env_reaches_git() -> eyre::Result<()> {
     Ok(())
 }
 
+/// A remote is one that has a URL: a partial clone's counts, whatever its path holds, and one
+/// that only has other settings, as a user's configuration gives every repository, does not.
+#[test]
+fn a_remote_is_one_with_a_url() -> eyre::Result<()> {
+    let local = TestRepo::new()?;
+    let repo = Repo::discover(local.path())?;
+    local.git(&["config", "remote.origin.prune", "true"])?;
+    assert_that!(repo.remotes()?, is_empty());
+    assert_that!(repo.default_remote()?, none());
+
+    for (key, value) in [
+        ("remote.origin.url", "/a path/repo.git"),
+        ("remote.origin.promisor", "true"),
+        ("remote.origin.partialCloneFilter", "blob:none"),
+        ("remote.fork.url", "https://example.com/fork.git"),
+    ] {
+        local.git(&["config", key, value])?;
+    }
+    let remotes = repo.remotes()?;
+    assert_that!(
+        remotes
+            .iter()
+            .map(|remote| (remote.name.as_str(), remote.url.as_str()))
+            .collect::<Vec<_>>(),
+        elements_are![
+            eq(&("fork", "https://example.com/fork.git")),
+            eq(&("origin", "/a path/repo.git"))
+        ]
+    );
+    assert_that!(repo.default_remote()?, some(eq("origin")));
+    Ok(())
+}
+
 /// A configuration value reads as git resolves it, and an unset key as nothing.
 #[test]
 fn config_values_read_as_git_resolves_them() -> eyre::Result<()> {
