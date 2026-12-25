@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use review_core::{History, MarkVerdict, Recorded, ReviewTarget, ShownRun, UnitId};
+use review_core::{History, MarkVerdict, Recorded, ReviewInfo, ReviewTarget, ShownRun, UnitId};
 
 use super::effects::{Because, Outcome, Subject};
 use super::pool::Lane;
@@ -843,10 +843,12 @@ impl Model {
                 step.set(Some(SyncStep::Carrying));
                 let history = review.history_for_display(&|_| {});
                 let synced = review.synced();
+                let info = review.info();
                 Outcome::Refreshed(Refreshed {
                     recorded,
                     history,
                     synced,
+                    info,
                 })
             },
         );
@@ -862,6 +864,17 @@ impl Model {
             Ok(None) => {}
             Err(err) => self.effect(Effect::Log(format!(
                 "could not read when the review synced: {err:#}"
+            ))),
+        }
+        match refreshed.info {
+            // A checkout's commits come with its captures.
+            Ok(Some(info)) if !self.is_checkout() => {
+                self.info = Some(info);
+                self.effect(Effect::Title(self.title()));
+            }
+            Ok(_) => {}
+            Err(err) => self.effect(Effect::Log(format!(
+                "could not read what the review is about: {err:#}"
             ))),
         }
         if let Some(replaced) = replaced {
@@ -982,6 +995,8 @@ pub(super) struct Refreshed {
     pub(super) history: Result<History, review_core::Error>,
     /// When the review last synced, read after it.
     pub(super) synced: Result<Option<review_core::Synced>, review_core::Error>,
+    /// What the review is about, as the fetch stored it.
+    pub(super) info: Result<Option<ReviewInfo>, review_core::Error>,
 }
 
 impl Refreshed {

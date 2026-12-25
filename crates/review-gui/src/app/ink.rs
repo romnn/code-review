@@ -109,12 +109,6 @@ pub fn readable_runs(
         .collect()
 }
 
-/// `styled`'s text with its runs.
-pub fn styled(styled: paint::Styled) -> StyledText {
-    let paint::Styled { text, runs } = styled;
-    StyledText::new(text).with_highlights(highlights(runs))
-}
-
 /// A line of code `text` as the review shows it, with `runs` over its bytes, and the line that
 /// maps the laid-out text back to them.
 pub fn code(text: &str, runs: Vec<Run>) -> (StyledText, Rc<DisplayLine>) {

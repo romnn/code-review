@@ -1304,7 +1304,16 @@ impl Repo {
         use std::sync::atomic::{AtomicBool, Ordering};
 
         let mut command = self.command();
-        command.args(["grep", "-n", "-z", "-I", "--no-color", "--fixed-strings"]);
+        // The user's configuration may turn columns and colors on.
+        command.args([
+            "grep",
+            "-n",
+            "-z",
+            "-I",
+            "--no-column",
+            "--no-color",
+            "--fixed-strings",
+        ]);
         if ignore_case {
             command.arg("--ignore-case");
         }

@@ -6891,6 +6891,21 @@ fn the_bar_says_which_revision_shows_and_how_fresh_it_is() {
     assert_eq!(sync_text(host.model(), 30.0), "rev 1 · rev 2 available");
 }
 
+/// What the review is about shows as the sync that just finished stored it.
+#[test]
+fn a_sync_brings_what_the_review_is_about() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::open(demo(dir.path()));
+    let before = host.model().info.clone();
+    let paths = DemoPaths::under(dir.path());
+    let second = DemoRequest::UpTo(RevisionNumber::new(2).unwrap());
+    let review = prepare(&paths, &fixture_dir(), second).unwrap();
+    host.dispatch(Action::Refresh);
+    host.settle();
+    assert_ne!(host.model().info, before);
+    assert_eq!(host.model().info, review.info().unwrap());
+}
+
 /// The file header says how long the file is, before its line counts, and drops that first
 /// when it runs out of room.
 #[test]

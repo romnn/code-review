@@ -7,8 +7,8 @@ use gpui::prelude::*;
 use gpui::{Context, div, px};
 use gpui_component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_component::{h_flex, v_flex};
-use review_ui::paint::Piece;
 use review_ui::paint::overview::{About, MarkdownBlock, Pill, overview};
+use review_ui::paint::{self, Piece};
 use review_ui::text::Pane;
 
 use super::render::{GRID, progress_meter};
@@ -24,7 +24,7 @@ fn render_markdown(
     app: &ReviewApp,
     row: &dyn Fn() -> usize,
 ) -> gpui::Div {
-    let shown = |row, text| app.around_text(Pane::Overlay, row, ink::styled(text), None);
+    let shown = |row, text| app.around_text(Pane::Overlay, row, ink::shown_styled(text), None);
     v_flex()
         .gap(px(GRID * 2.0))
         .children(blocks.into_iter().map(|block| {
@@ -73,13 +73,9 @@ fn render_markdown(
                     .children(
                         lines
                             .into_iter()
-                            .map(|line| {
-                                app.around_text(
-                                    Pane::Overlay,
-                                    row(),
-                                    gpui::StyledText::new(line),
-                                    None,
-                                )
+                            .map(|text| {
+                                let runs = Vec::new();
+                                shown(row(), paint::Styled { text, runs })
                             })
                             .collect::<Vec<_>>(),
                     )
@@ -120,7 +116,6 @@ impl ReviewApp {
         let next = Cell::new(0);
         let row = || next.replace(next.get() + 1);
         let piece = |row, piece| self.overlay_piece(row, piece);
-        let shown = |row, shown| self.overlay_piece(row, ink::shown_text(shown));
         let mut body = v_flex()
             .max_w(px((cell * 100.0).round()))
             .w_full()
@@ -137,15 +132,15 @@ impl ReviewApp {
                             .items_start()
                             .gap(px(GRID * 3.0))
                             .child(piece(heading, pr.number).flex_none().text_size(title))
-                            .child(shown(heading, pr.title).flex_1().min_w_0().text_size(title)),
+                            .child(piece(heading, pr.title).flex_1().min_w_0().text_size(title)),
                     )
                     .child(
                         h_flex()
                             .gap(px(GRID * 3.0))
                             .flex_wrap()
                             .child(pill(pr.state, |text| piece(values, text)))
-                            .child(shown(values, pr.author))
-                            .child(shown(values, pr.refs).font(code_font.clone()))
+                            .child(piece(values, pr.author))
+                            .child(piece(values, pr.refs).font(code_font.clone()))
                             .children(
                                 pr.labels
                                     .into_iter()
@@ -182,7 +177,7 @@ impl ReviewApp {
             } => {
                 body = body
                     .child(piece(row(), heading).text_size(title))
-                    .children(details.into_iter().map(|detail| shown(row(), detail)))
+                    .children(details.into_iter().map(|detail| piece(row(), detail)))
                     .child(self.section(row(), commits_title))
                     .children(commits.into_iter().map(|commit| {
                         let line = row();
@@ -195,11 +190,11 @@ impl ReviewApp {
                                 h_flex()
                                     .gap(px(GRID * 3.0))
                                     .child(piece(line, commit.id).font(code_font.clone()))
-                                    .child(shown(line, commit.subject).flex_1().min_w_0())
-                                    .child(shown(line, commit.byline).flex_none()),
+                                    .child(piece(line, commit.subject).flex_1().min_w_0())
+                                    .child(piece(line, commit.byline).flex_none()),
                             )
-                            .children(commit.body.map(|text| {
-                                piece(row(), text).pl(px((code_cell * 10.0).round() + GRID * 3.0))
+                            .children(commit.body.into_iter().map(|line| {
+                                piece(row(), line).pl(px((code_cell * 10.0).round() + GRID * 3.0))
                             }))
                     }));
             }
@@ -233,11 +228,11 @@ impl ReviewApp {
             .children(content.notes.into_iter().map(|note| {
                 v_flex()
                     .py(px(GRID))
-                    .child(shown(row(), note.origin))
+                    .child(piece(row(), note.origin))
                     .children(
                         note.lines
                             .into_iter()
-                            .map(|line| shown(row(), line).pl(px(GRID * 4.0))),
+                            .map(|line| piece(row(), line).pl(px(GRID * 4.0))),
                     )
             }))
             .child(self.section(row(), content.revisions_title))

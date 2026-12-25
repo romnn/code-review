@@ -218,12 +218,7 @@ impl ReviewApp {
                         text,
                         color,
                     } => row
-                        .child(
-                            piece(ink::shown_text(location))
-                                .flex_none()
-                                .max_w(relative(0.45))
-                                .truncate(),
-                        )
+                        .child(piece(location).flex_none().max_w(relative(0.45)).truncate())
                         .child(
                             self.around_text(Pane::Overlay, line, ink::shown_styled(text), None)
                                 .flex_1()
@@ -262,7 +257,7 @@ impl ReviewApp {
             .font(self.fonts.code.clone())
             .text_size(px(self.code_size))
             .child(
-                self.overlay_piece(row(), ink::shown_text(path))
+                self.overlay_piece(row(), path)
                     .h(px(row_height))
                     .flex_none()
                     .px(px(GRID * 3.0))

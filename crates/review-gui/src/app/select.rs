@@ -211,10 +211,10 @@ impl ReviewApp {
         }
     }
 
-    /// `piece` as text of row `row` of the overlay open, as [`Self::around_piece`] lays out a
-    /// piece.
+    /// `piece`, a line of text of row `row` of the overlay open, as the review shows text, laid
+    /// out as [`Self::around_piece`] lays out a piece.
     pub(super) fn overlay_piece(&self, row: usize, piece: Piece) -> Div {
-        self.around_piece(Pane::Overlay, row, piece)
+        self.around_piece(Pane::Overlay, row, super::ink::shown_text(piece))
     }
 
     /// `piece`, text of the diff's own row `row` from the review, such as a path, as the
