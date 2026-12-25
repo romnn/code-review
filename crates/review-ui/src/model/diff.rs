@@ -3,17 +3,18 @@
 
 use std::time::Instant;
 
-use review_core::UnitId;
+use review_core::{Tagged, UnitId};
 
 use super::cursor::{COLUMNS, On, cell_in};
-use super::presented::DiffActivation;
+use super::marks::Save;
+use super::presented::{DiffActivation, PresentedFrame};
 use super::selected::Destination;
 use super::{Effect, GAP_STEP, Mode, Model};
 use crate::config::{DiffLayout, HunkPosition};
 use crate::frame::List;
 use crate::rows::{Fold, RowKind};
 use crate::scroll;
-use crate::state::{self, Progress};
+use crate::state::{self, Mark, MarkJob, Progress};
 
 impl Model {
     /// Selects hunk `hunk` of the shown file and scrolls it into view.
@@ -656,14 +657,48 @@ impl Model {
         })
     }
 
-    /// `Y`: copies the selected hunk's first unit ID, which the CLI and notes use.
-    pub(super) fn yank_unit_id(&mut self, unit: Option<UnitId>) {
-        if let Some(unit) = unit {
-            self.effect(Effect::Copy(unit.to_string()));
-            self.notice(format!("Copied {unit}"));
-        } else {
+    /// `Y`: copies the ID of the unit of the selected hunk, for `cr`'s commands and notes.
+    ///
+    /// An ID names a unit of a recorded revision, so a capture nothing recorded yet is recorded
+    /// first, as marking a hunk of it does, and the ID copied then: the next capture recorded
+    /// would take the same number, and the ID would come to name another hunk.
+    pub(super) fn yank_unit_id(&mut self, frame: &PresentedFrame) {
+        let Some(unit) = frame.unit else {
             self.say_no_hunk();
+            return;
+        };
+        let Some(snapshot) = frame.snapshot.clone() else {
+            self.refuse("Not copied: still checking the review");
+            return;
+        };
+        if snapshot.history.is_provisional(snapshot.revision) {
+            if let Some(why) = self.refusal() {
+                self.refuse(why);
+                return;
+            }
+            self.saves.push_back(Save::Mark(MarkJob {
+                mark: Mark::Copied(unit),
+                revision: snapshot.revision,
+                history: snapshot.history,
+            }));
+            self.next_save();
+        } else {
+            self.copy_unit_id(unit);
         }
+    }
+
+    /// Copies the ID of `unit`, of a recorded revision, with the review's tag, as `cr show`
+    /// prints it.
+    pub(super) fn copy_unit_id(&mut self, unit: UnitId) {
+        let Some(meta) = &self.meta else {
+            return;
+        };
+        let id = Tagged {
+            id: unit,
+            tag: meta.key.tag(),
+        };
+        self.effect(Effect::Copy(id.to_string()));
+        self.notice(format!("Copied {id}"));
     }
 
     fn manual_diff_to(&mut self, target: f64) {

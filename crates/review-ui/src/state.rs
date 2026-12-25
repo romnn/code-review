@@ -73,6 +73,8 @@ pub enum Mark {
     /// The approval of one change of a unit that shows what changed since it was reviewed, as
     /// the job's history shows it.
     Run(ShownRun),
+    /// No mark, but the revision itself, for the copied ID of this unit of it to name.
+    Copied(UnitId),
     /// The approval of every unit the checkout's commits hold in the capture the job's
     /// revision is; see [`Review::approve_committed`].
     Committed {
@@ -96,6 +98,7 @@ impl MarkJob {
         match &self.mark {
             Mark::Units { units, verdict } => review.mark(&view, units, *verdict).map(|()| None),
             Mark::Run(run) => review.approve_run(&view, run).map(|()| None),
+            Mark::Copied(_) => review.record_shown(&view).map(|()| None),
             Mark::Committed { subject, filtered } => Ok(Some(
                 review.approve_committed(&view, subject, filtered)?.len(),
             )),

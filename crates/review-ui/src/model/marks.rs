@@ -456,7 +456,7 @@ impl Model {
                 .filter(|job| self.shows_mark_snapshot(job))
                 .filter_map(|job| match &job.mark {
                     Mark::Run(run) => Some(run),
-                    Mark::Units { .. } | Mark::Committed { .. } => None,
+                    Mark::Units { .. } | Mark::Committed { .. } | Mark::Copied(_) => None,
                 }),
         )
     }
@@ -615,7 +615,7 @@ impl Model {
                     Mark::Run(run) if self.shows_mark_snapshot(&job) => {
                         Some(Marking::Run(run.clone()))
                     }
-                    Mark::Units { .. } | Mark::Run(_) => None,
+                    Mark::Units { .. } | Mark::Run(_) | Mark::Copied(_) => None,
                     Mark::Committed { .. } => Some(Marking::Committed),
                 };
                 self.spawn_with(Lane::Own, Subject::Always(Because::Save), move |parts| {
@@ -670,6 +670,10 @@ impl Model {
         let mut failures = Vec::new();
         let mut committed = None;
         let unsaved = match (saved, &job.mark) {
+            (Ok(_), Mark::Copied(unit)) => {
+                self.copy_unit_id(*unit);
+                false
+            }
             (Ok(count), _) => {
                 committed = count;
                 false
@@ -973,5 +977,6 @@ fn what(mark: &Mark) -> String {
         Mark::Units { units, .. } => format!("the mark of {}", plural(units.len(), "unit")),
         Mark::Run(run) => format!("the approval of a change of {}", run.unit),
         Mark::Committed { .. } => "the approval of what the commits hold".to_owned(),
+        Mark::Copied(unit) => format!("the revision of {unit}"),
     }
 }

@@ -19032,6 +19032,51 @@ fn a_note_that_lost_its_hunk_still_shows() {
     assert_eq!(overview(&host), kept);
 }
 
+/// The unit ID that `Y` copies carries the review's tag, and names a recorded revision: a
+/// capture nothing recorded yet is recorded first, so the ID still names its hunk once the
+/// working tree moved on.
+#[test]
+fn a_copied_unit_id_keeps_naming_its_hunk() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, repo) = checkout_host(dir.path());
+    std::fs::write(repo.join("a.rs"), two_hunks("1", "after")).unwrap();
+    host.update(Model::changed);
+    host.settle();
+    host.dispatch(Action::FocusDiff);
+    host.update(|model| model.select_hunk_at_once(0));
+    host.settle();
+    host.draw();
+    host.dispatch(Action::YankUnitId);
+    host.settle();
+    let review = Review::open_checkout(
+        &dir.path().join("data"),
+        review_core::Repo::discover(&repo).unwrap(),
+    )
+    .unwrap();
+    let history = review.history().unwrap();
+    let view = history.current_view().unwrap();
+    let unit = view.units_of_file("a.rs")[0];
+    let id = review_core::Tagged {
+        id: unit,
+        tag: review.key().tag(),
+    };
+    assert_eq!(host.copied, [id.to_string()]);
+
+    std::fs::write(repo.join("a.rs"), two_hunks("before", "after")).unwrap();
+    host.update(Model::changed);
+    host.settle();
+    review.refresh().unwrap();
+    let history = review.history().unwrap();
+    assert_ne!(history.current(), Some(unit.revision()));
+    let copied = history.view(unit.revision()).unwrap();
+    assert!(copied.excerpt(unit, 80).unwrap().contains("after"));
+
+    // A recorded revision's ID is copied as it is.
+    host.dispatch(Action::YankUnitId);
+    host.settle();
+    assert_eq!(host.copied.len(), 2);
+}
+
 /// Runs the jobs that verify the review behind its pending view: the replay and the confirmed
 /// capture in the background lane, and the lookup of the pull request on a thread of its own,
 /// landing each while every other job waits, until the verified review waits for its frame.

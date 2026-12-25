@@ -431,7 +431,7 @@ impl Model {
             {
                 self.grant_trust();
             }
-            Action::YankUnitId if let Some(frame) = frame => self.yank_unit_id(frame.unit),
+            Action::YankUnitId if let Some(frame) = frame => self.yank_unit_id(frame),
             Action::CursorDown if buffer.is_some() => self.move_buffer_cursor_by(1),
             Action::CursorUp if buffer.is_some() => self.move_buffer_cursor_by(-1),
             Action::NextWord if buffer.is_some() => self.move_word(true),
