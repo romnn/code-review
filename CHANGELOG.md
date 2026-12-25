@@ -49,6 +49,12 @@
 - **A merged pull request shows its changes.** One that landed with a merge commit opened empty, a
   review under way lost its hunks at the next sync, and one whose base branch was deleted did not
   open.
+- **A checkout opens in spite of a file git cannot read,** or a folder just made a repository with
+  `git init`. Everything else is reviewed, and the review names what is missing, also as `unreadable` in
+  `cr`'s JSON. It now names the files of a folder you may not enter too, which showed their staged
+  version, or not at all, without a word.
+- **A file whose name is not UTF-8 can be reviewed,** under its escaped name, as in `caf\xe9.txt`. One such
+  file kept the whole review from opening.
 - **`cr show | head` ends quietly.** A command whose reader stopped reading ended in a crash report.
 
 ## v0.4.1

@@ -71,7 +71,7 @@ pub enum ChangeStatus {
 /// One side of a changed entry.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct RawSide {
-    /// The repository-relative path.
+    /// The repository-relative path, escaped when it is not UTF-8, as in `caf\xe9.txt`.
     pub path: String,
     /// The tree entry mode.
     pub mode: FileMode,
@@ -176,8 +176,7 @@ fn parse_record<'a>(
     };
     let mut next_path = || -> Result<String, Error> {
         let path = next_field().ok_or_else(|| unexpected("missing path"))?;
-        String::from_utf8(path.to_vec())
-            .map_err(|err| Error::NonUtf8Path(String::from_utf8_lossy(err.as_bytes()).into()))
+        Ok(super::path_text(path))
     };
     let (status_letter, score) = status.split_at(1.min(status.len()));
     let old_path = next_path()?;

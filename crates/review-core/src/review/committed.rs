@@ -10,6 +10,7 @@ use super::{BaseRef, Publish, Review, ReviewTarget, Subject};
 use crate::analysis::Diff;
 use crate::correspond::LinkKind;
 use crate::error::Error;
+use crate::git::LeftOut;
 use crate::history::UnitState;
 use crate::ids::{UnitId, UnitIndex};
 use crate::store;
@@ -21,8 +22,8 @@ impl Review {
     /// Approves every unit of `view`'s revision that comes whole from the checkout's commits
     /// and that nothing has marked yet, and returns them.
     ///
-    /// `subject` and `filtered` are what the capture `view` shows was taken of and kept at its
-    /// staged version (see [`crate::LiveCapture`]), and the revision's head must be that
+    /// `subject` and `left_out` are what the capture `view` shows was taken of and did not take
+    /// (see [`crate::LiveCapture`]), and the revision's head must be that
     /// capture: its `HEAD` itself, or a snapshot whose only parent is that `HEAD`.
     /// A unit qualifies when the correspondence from the revision's base against `HEAD` to the
     /// revision links a unit there to it unchanged, at the same head path or deleted on both:
@@ -48,9 +49,9 @@ impl Review {
         &self,
         view: &RevisionView<'_>,
         subject: &Subject,
-        filtered: &[String],
+        left_out: &LeftOut,
     ) -> Result<Vec<UnitId>, Error> {
-        let candidates = self.committed_units(view, subject, filtered)?;
+        let candidates = self.committed_units(view, subject, left_out)?;
         if candidates.is_empty() {
             return Ok(Vec::new());
         }
@@ -97,7 +98,7 @@ impl Review {
     }
 
     /// The units of `view`'s revision that come whole from the commits of the capture of
-    /// `subject`, which kept `filtered` at their staged version, whatever their state; see
+    /// `subject`, which did not take `left_out`, whatever their state; see
     /// [`Self::approve_committed`].
     ///
     /// It reads only snapshots, which never change, so it takes no lock.
@@ -105,7 +106,7 @@ impl Review {
         &self,
         view: &RevisionView<'_>,
         subject: &Subject,
-        filtered: &[String],
+        left_out: &LeftOut,
     ) -> Result<Vec<UnitId>, Error> {
         if !matches!(self.meta.target, ReviewTarget::Checkout { .. }) {
             return Err(Error::CommittedUnknown(
@@ -149,15 +150,15 @@ impl Review {
                 .map(|link| view.id(link.newer))
                 .collect()
         };
-        let filtered = |unit: UnitId| {
+        let kept = |unit: UnitId| {
             view.file(unit).is_ok_and(|file| {
                 [&file.old, &file.new]
                     .into_iter()
                     .flatten()
-                    .any(|side| filtered.contains(&side.path))
+                    .any(|side| left_out.contains(&side.path))
             })
         };
-        Ok(units.into_iter().filter(|&unit| !filtered(unit)).collect())
+        Ok(units.into_iter().filter(|&unit| !kept(unit)).collect())
     }
 }
 

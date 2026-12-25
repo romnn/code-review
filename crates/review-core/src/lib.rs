@@ -71,15 +71,14 @@ mod view;
 pub mod walkthrough;
 
 pub use error::Error;
-pub use git::{BranchIdentity, Busy, Head, Repo, WorktreeCapture};
+pub use git::{BranchIdentity, Busy, Head, LeftOut, Repo, WorktreeCapture};
 pub use history::{History, RevisionAnalysis, RevisionRecord, UnitState, Verdict};
 pub use ids::{
     MoveId, ObjectId, ParseIdError, ReviewKey, ReviewTag, RevisionNumber, Tagged, UnitId, UnitIndex,
 };
 pub use review::{
     Ancestry, BaseRef, Capture, Commit, LiveCapture, PullRequest, Recorded, RefreshStep, Replay,
-    Review, ReviewInfo, ReviewMeta, ReviewTarget, RevisionInput, Subject, Synced, filtered_note,
-    github,
+    Review, ReviewInfo, ReviewMeta, ReviewTarget, RevisionInput, Subject, Synced, github,
 };
 pub use standing::{ReviewPolicy, Standing};
 pub use store::events::MarkVerdict;

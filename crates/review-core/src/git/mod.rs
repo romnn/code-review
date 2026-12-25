@@ -36,7 +36,7 @@ pub use diff_tree::{ChangeStatus, EntryType, FileMode, RawChange, RawSide};
 pub use ignore::{IgnoreRules, Ignores};
 pub(crate) use private::{LazyBatchCheck, PrivateRepo, refuse_inside};
 pub(crate) use session::{GitSession, TreeMap};
-pub use snapshot::WorktreeCapture;
+pub use snapshot::{LeftOut, WorktreeCapture};
 pub(crate) use state::IndexStamp;
 pub use state::{BranchIdentity, Busy, Head};
 use version::Version;
@@ -1862,6 +1862,14 @@ fn os_string(bytes: &[u8]) -> OsString {
             OsStr::from_bytes(bytes).to_owned()
         }
         _ => String::from_utf8_lossy(bytes).into_owned().into(),
+    }
+}
+
+/// The text that names `path` in a review: `path` itself, or escaped when it is not UTF-8.
+fn path_text(path: &[u8]) -> String {
+    match std::str::from_utf8(path) {
+        Ok(path) => path.to_owned(),
+        Err(_) => crate::text::escape_bytes(path),
     }
 }
 

@@ -465,6 +465,34 @@ pub(crate) fn generic_tokens(text: &str) -> Vec<Range<usize>> {
     tokens
 }
 
+/// Escapes bytes into a lossless, printable form: valid UTF-8 stays as is, except that `\\`
+/// and `"` get a backslash, and invalid or control bytes become `\xNN`.
+///
+/// Distinct byte strings always escape differently, so two symlink targets that differ only in
+/// undecodable bytes never look alike.
+pub(crate) fn escape_bytes(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+
+    let mut escaped = String::with_capacity(bytes.len());
+    for chunk in bytes.utf8_chunks() {
+        for character in chunk.valid().chars() {
+            match character {
+                '\\' => escaped.push_str(r"\\"),
+                '"' => escaped.push_str(r#"\""#),
+                // Writing to a `String` cannot fail.
+                control if control.is_ascii_control() => {
+                    write!(escaped, r"\x{:02x}", u32::from(control)).ok();
+                }
+                other => escaped.push(other),
+            }
+        }
+        for byte in chunk.invalid() {
+            write!(escaped, r"\x{byte:02x}").ok();
+        }
+    }
+    escaped
+}
+
 #[cfg(test)]
 mod tests {
     use indoc::{formatdoc, indoc};
@@ -715,5 +743,14 @@ mod tests {
             .map(|r| &text[r.clone()])
             .collect();
         assert_eq!(tokens, ["foo", "(", "bar_1", ",", "2", ")"]);
+    }
+
+    #[test]
+    fn escaping_is_lossless_and_printable() {
+        assert_eq!(escape_bytes(b"dir/\x80"), r"dir/\x80");
+        assert_eq!(escape_bytes(b"dir/\x81"), r"dir/\x81");
+        // A literal backslash cannot be confused with an escaped byte.
+        assert_eq!(escape_bytes(b"dir/\\x80"), r"dir/\\x80");
+        assert_eq!(escape_bytes("q\"\t\u{e9}".as_bytes()), "q\\\"\\x09\u{e9}");
     }
 }

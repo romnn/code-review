@@ -32,8 +32,8 @@ use std::time::Duration;
 use review_core::analysis::{AnalysisDraft, CompletedDiff};
 use review_core::tree::NodeKind;
 use review_core::{
-    BranchIdentity, Busy, Capture, FileStatus, History, LiveCapture, ObjectId, Replay, Review,
-    RevisionAnalysis, RevisionNumber, RevisionRecord,
+    BranchIdentity, Busy, Capture, FileStatus, History, LeftOut, LiveCapture, ObjectId, Replay,
+    Review, RevisionAnalysis, RevisionNumber, RevisionRecord,
 };
 
 use super::buffer::Origin;
@@ -446,7 +446,7 @@ fn confirm(
         let history = review
             .history_for_display(&|_| {})
             .map_err(|err| Unverified::of(&err))?;
-        let opening = Opening::read(review, None, Vec::new(), busy, false);
+        let opening = Opening::read(review, None, LeftOut::default(), busy, false);
         Ok((history, opening))
     };
     let (history, opening) = loop {
@@ -460,9 +460,9 @@ fn confirm(
                 let LiveCapture {
                     history,
                     subject,
-                    filtered,
+                    left_out,
                 } = *captured;
-                let opening = Opening::read(review, Some(subject), filtered, None, given.unknown());
+                let opening = Opening::read(review, Some(subject), left_out, None, given.unknown());
                 if opening.association.as_ref() != given.asked() {
                     return Err(Unverified::Moved(opening.association));
                 }

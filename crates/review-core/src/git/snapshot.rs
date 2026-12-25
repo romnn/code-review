@@ -7,8 +7,10 @@
 use std::collections::BTreeSet;
 use std::process::Command;
 
+use serde::Serialize;
+
 use super::scratch::{Objects, Scratch};
-use super::{Busy, PrivateRepo, Repo, attributes};
+use super::{Busy, PrivateRepo, Repo, attributes, path_text};
 use crate::error::Error;
 use crate::ids::ObjectId;
 
@@ -28,8 +30,7 @@ struct WorktreeTree {
     tree: ObjectId,
     /// `None` when `HEAD` is unborn.
     head: Option<ObjectId>,
-    /// See [`WorktreeCapture::filtered`].
-    filtered: Vec<String>,
+    left_out: LeftOut,
 }
 
 /// A capture of the working tree.
@@ -38,15 +39,63 @@ pub struct WorktreeCapture {
     /// The snapshot: a synthetic commit whose parent is `HEAD`, or `HEAD` itself when nothing is
     /// beyond it.
     pub commit: ObjectId,
-    /// The paths, sorted, that differ in the working tree from their entry in the index but whose
-    /// `filter` attribute is set, so the capture kept their staged entry rather than their bytes
-    /// on disk; they are captured once staged.
+    /// The changes it did not take.
+    pub left_out: LeftOut,
+}
+
+/// The paths that differ in the working tree from their entry in the index, but whose staged
+/// entry a capture kept, if they have one, rather than what is on disk.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct LeftOut {
+    /// Those, sorted, whose `filter` attribute is set, whose driver would have to run on them;
+    /// they are captured once staged.
     ///
     /// A path counts as filtered when the attribute is set in the working tree's, the index's or
     /// `HEAD`'s attributes.
     /// A path whose file only looks changed to git, such as one touched without being edited,
     /// may be listed too.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub filtered: Vec<String>,
+    /// Those, sorted, that git cannot read: files and folders the user may not read, tracked
+    /// files in such a folder, whether or not they changed, and repositories in the working tree
+    /// without a commit. A folder ends in `/`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unreadable: Vec<String>,
+}
+
+impl LeftOut {
+    /// Whether the capture left out `path`.
+    #[must_use]
+    pub fn contains(&self, path: &str) -> bool {
+        let mut paths = self.filtered.iter().chain(&self.unreadable);
+        paths.any(|left_out| left_out == path)
+    }
+
+    /// Says that files under a filter driver, such as LFS, were not captured, or `None` when
+    /// there are none.
+    #[must_use]
+    pub fn filtered_note(&self) -> Option<String> {
+        match self.filtered.len() {
+            0 => None,
+            1 => Some("1 filtered file (such as LFS) not captured until staged".to_owned()),
+            count => Some(format!(
+                "{count} filtered files (such as LFS) not captured until staged"
+            )),
+        }
+    }
+
+    /// Says what was not captured because git cannot read it, or `None` when it read everything.
+    #[must_use]
+    pub fn unreadable_note(&self) -> Option<String> {
+        match self.unreadable.as_slice() {
+            [] => None,
+            [path] => Some(format!("Not captured, git cannot read it: {path}")),
+            [path, rest @ ..] => Some(format!(
+                "Not captured, git cannot read them: {path} and {} more",
+                rest.len()
+            )),
+        }
+    }
 }
 
 impl PrivateRepo {
@@ -63,8 +112,8 @@ impl PrivateRepo {
     /// keeps sparse-checkout entries that are absent from disk.
     ///
     /// No filter driver runs: the capture records files' bytes as they are on disk, except that
-    /// a file with a `filter` attribute keeps its staged entry (see
-    /// [`WorktreeCapture::filtered`]).
+    /// a file with a `filter` attribute, and one git cannot read, keeps its staged entry (see
+    /// [`LeftOut`]).
     ///
     /// # Errors
     ///
@@ -80,7 +129,7 @@ impl PrivateRepo {
         let WorktreeTree {
             tree,
             head,
-            filtered,
+            left_out,
         } = self.worktree_tree_with(source, Objects::Private, extra_roots, &mut || Ok(()))?;
         // A working tree with nothing beyond `HEAD` is `HEAD`, so a capture of committed work
         // is the commit itself and deduplicates with a revision that recorded it.
@@ -89,7 +138,7 @@ impl PrivateRepo {
         {
             return Ok(WorktreeCapture {
                 commit: head.clone(),
-                filtered,
+                left_out,
             });
         }
         Ok(WorktreeCapture {
@@ -98,7 +147,7 @@ impl PrivateRepo {
                 head.as_ref(),
                 "code-review working tree snapshot",
             )?,
-            filtered,
+            left_out,
         })
     }
 
@@ -162,8 +211,8 @@ impl PrivateRepo {
     }
 
     /// Writes the tree a capture of `source` records, from a copy of its index updated with
-    /// every change in the working tree but those of filtered paths, with every filter driver
-    /// off, keeping what it imports and writes where `objects` says.
+    /// every change in the working tree but those it leaves out, with every filter driver off,
+    /// keeping what it imports and writes where `objects` says.
     fn worktree_tree(&self, source: &Repo, objects: Objects) -> Result<WorktreeTree, Error> {
         self.worktree_tree_with(source, objects, &[], &mut || Ok(()))
     }
@@ -185,7 +234,11 @@ impl PrivateRepo {
         // Every command below reads the working tree or the copied index, and refreshing a
         // cached stat could run a clean filter on any tracked file; none can, since the
         // scratch's commands know no filter driver.
-        let Changed { paths, deleted } = changed_paths(&scratch)?;
+        let Changed {
+            paths,
+            deleted,
+            mut unreadable,
+        } = changed_paths(&scratch)?;
         let filtered = filtered_paths(&scratch, head.as_ref(), &paths)?;
         scanned()?;
         // Only the paths the scan found changed and unfiltered are staged, by name: a path that
@@ -211,30 +264,31 @@ impl PrivateRepo {
         }
         // A path gone since the scan is removed, and one that turned from a file into a
         // directory, or back, replaces what was there.
-        let added: Vec<&[u8]> = paths
-            .iter()
-            .filter(unfiltered)
-            .filter(|path| !deleted.contains(*path))
-            // An untracked nested repository is listed as a directory, `nested/`, and staged
-            // as its commit.
-            .map(|path| path.strip_suffix(b"/").unwrap_or(path))
-            .collect();
+        //
+        // Git adds every path it is given or none, so what it cannot read stays out.
+        let mut added = Vec::new();
+        for path in paths.iter().filter(unfiltered) {
+            if deleted.contains(path) {
+                continue;
+            }
+            // An untracked nested repository is listed as a directory, `nested/`, and staged as
+            // its commit, on its own, since only git says whether it has one.
+            if let Some(nested) = path.strip_suffix(b"/") {
+                match add(&scratch, &[nested]) {
+                    Ok(()) => {}
+                    Err(Error::CommandFailed { .. }) => {
+                        unreadable.insert(nested.to_vec());
+                    }
+                    Err(err) => return Err(err),
+                }
+            } else if scratch.can_read(path) {
+                added.push(path.as_slice());
+            } else {
+                unreadable.insert(path.clone());
+            }
+        }
         if !added.is_empty() {
-            tracing::info_span!("update_index_add", count = added.len()).in_scope(|| {
-                Repo::run_command_with_paths(
-                    scratch.command(),
-                    &[
-                        "update-index",
-                        "--add",
-                        "--remove",
-                        "--replace",
-                        "-z",
-                        "--stdin",
-                    ],
-                    added,
-                    &[0],
-                )
-            })?;
+            add(&scratch, &added)?;
         }
 
         // Every object the index names is here, so writing the tree checks that the tree has
@@ -245,12 +299,27 @@ impl PrivateRepo {
         Ok(WorktreeTree {
             tree,
             head,
-            filtered: filtered
-                .iter()
-                .map(|path| String::from_utf8_lossy(path).into_owned())
-                .collect(),
+            left_out: LeftOut {
+                filtered: filtered.iter().map(|path| path_text(path)).collect(),
+                unreadable: unreadable.iter().map(|path| path_text(path)).collect(),
+            },
         })
     }
+}
+
+/// Stages what is on disk at `paths` in the index `scratch` holds, all of them or none.
+#[tracing::instrument(name = "update_index_add", skip_all, fields(count = paths.len()))]
+fn add(scratch: &Scratch, paths: &[&[u8]]) -> Result<(), Error> {
+    let args = [
+        "update-index",
+        "--add",
+        "--remove",
+        "--replace",
+        "-z",
+        "--stdin",
+    ];
+    Repo::run_command_with_paths(scratch.command(), &args, paths.iter().copied(), &[0])?;
+    Ok(())
 }
 
 /// Lists the paths that differ in the working tree from the index `scratch` holds: modified,
@@ -305,7 +374,26 @@ fn changed_paths(scratch: &Scratch) -> Result<Changed, Error> {
     );
     paths.sort();
     paths.dedup();
-    Ok(Changed { paths, deleted })
+    let mut unreadable = BTreeSet::new();
+    let denied = |said: &[u8]| {
+        said.strip_suffix(b": Permission denied")
+            .map(<[u8]>::to_vec)
+    };
+    for said in modified.stderr.split(|&byte| byte == b'\n') {
+        unreadable.extend(denied(said));
+    }
+    for said in untracked.stderr.split(|&byte| byte == b'\n') {
+        let folder = said
+            .strip_prefix(b"warning: could not open directory '")
+            .and_then(denied)
+            .and_then(|folder| Some(folder.strip_suffix(b"'")?.to_vec()));
+        unreadable.extend(folder);
+    }
+    Ok(Changed {
+        paths,
+        deleted,
+        unreadable,
+    })
 }
 
 /// The paths that differ in the working tree from the index.
@@ -314,6 +402,9 @@ struct Changed {
     paths: Vec<Vec<u8>>,
     /// Those git finds gone from the working tree, deleted or beyond a symbolic link.
     deleted: BTreeSet<Vec<u8>>,
+    /// The folders git may not look into, and the tracked files in them: it skips both, says so
+    /// only on standard error, and exits with 0.
+    unreadable: BTreeSet<Vec<u8>>,
 }
 
 /// Returns those of `paths` whose `filter` attribute is set in the working tree's, the

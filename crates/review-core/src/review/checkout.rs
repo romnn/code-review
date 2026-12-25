@@ -14,7 +14,7 @@ use serde::Serialize;
 use super::github::{self, BranchPullRequest, CheckoutPullRequest, PullRequestState};
 use super::{Review, ReviewTarget, RevisionInput, clone};
 use crate::error::Error;
-use crate::git::{Busy, Head, IndexStamp, Repo};
+use crate::git::{Busy, Head, IndexStamp, LeftOut, Repo};
 use crate::ids::ObjectId;
 
 /// What a capture of a working tree was taken of, and compared with.
@@ -140,19 +140,6 @@ impl Subject {
     }
 }
 
-/// Says that `count` changed files under a filter driver, such as LFS, were kept at their
-/// staged version rather than captured, or `None` when there are none.
-#[must_use]
-pub fn filtered_note(count: usize) -> Option<String> {
-    match count {
-        0 => None,
-        1 => Some("1 filtered file (such as LFS) not captured until staged".to_owned()),
-        count => Some(format!(
-            "{count} filtered files (such as LFS) not captured until staged"
-        )),
-    }
-}
-
 /// Whether the ref `base` names `HEAD` or `branch`, the branch `HEAD` is on.
 fn names_head(base: &str, branch: Option<&str>) -> bool {
     base == "HEAD"
@@ -263,8 +250,8 @@ pub(super) struct Captured {
     pub input: RevisionInput,
     /// What the capture was taken of and compared with.
     pub subject: Subject,
-    /// See [`crate::WorktreeCapture::filtered`].
-    pub filtered: Vec<String>,
+    /// The changes the capture did not take.
+    pub left_out: LeftOut,
 }
 
 /// What a capture reads before and after itself.
@@ -699,7 +686,7 @@ impl Review {
         Ok(Observed::Captured(Box::new(Captured {
             input,
             subject,
-            filtered: capture.filtered,
+            left_out: capture.left_out,
         })))
     }
 
@@ -737,7 +724,7 @@ impl Review {
 
     /// Looks at the working tree twice and returns the second look when both observed the
     /// same: the subject (branch, `HEAD`, pull request and the commit the base resolved to),
-    /// the snapshot pair and the filtered paths; when they differ, the capture was
+    /// the snapshot pair and the paths left out; when they differ, the capture was
     /// [`Observed::Moved`].
     ///
     /// Each look already discards itself when something moved while it ran; the second one
@@ -756,7 +743,7 @@ impl Review {
         };
         let same = first.input == second.input
             && first.subject == second.subject
-            && first.filtered == second.filtered;
+            && first.left_out == second.left_out;
         Ok(if same {
             Observed::Captured(second)
         } else {

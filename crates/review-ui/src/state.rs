@@ -10,8 +10,8 @@ use std::hash::BuildHasher;
 use std::sync::Arc;
 
 use review_core::{
-    Counts, FileStatus, History, MarkVerdict, ObjectId, Review, ReviewPolicy, RevisionNumber,
-    RevisionView, ShownRun, Standing, Subject, UnitId, Verdict,
+    Counts, FileStatus, History, LeftOut, MarkVerdict, ObjectId, Review, ReviewPolicy,
+    RevisionNumber, RevisionView, ShownRun, Standing, Subject, UnitId, Verdict,
 };
 
 use review_core::tree::{NodeKind, TreeNode};
@@ -78,8 +78,8 @@ pub enum Mark {
     Committed {
         /// What the capture was taken of.
         subject: Box<Subject>,
-        /// The paths the capture kept at their staged version.
-        filtered: Arc<[String]>,
+        /// The changes the capture did not take.
+        left_out: Arc<LeftOut>,
     },
 }
 
@@ -96,8 +96,8 @@ impl MarkJob {
         match &self.mark {
             Mark::Units { units, verdict } => review.mark(&view, units, *verdict).map(|()| None),
             Mark::Run(run) => review.approve_run(&view, run).map(|()| None),
-            Mark::Committed { subject, filtered } => Ok(Some(
-                review.approve_committed(&view, subject, filtered)?.len(),
+            Mark::Committed { subject, left_out } => Ok(Some(
+                review.approve_committed(&view, subject, left_out)?.len(),
             )),
         }
     }

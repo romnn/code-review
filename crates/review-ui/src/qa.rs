@@ -267,7 +267,8 @@ fn live(model: &Model) -> Value {
         "updating": live.updating,
         "busy": live.busy.map(|busy| busy.to_string()),
         "replaced": model.replaced().map(|replaced| format!("{replaced:?}")),
-        "filtered": live.filtered.len(),
+        "filtered": live.left_out.filtered.len(),
+        "unreadable": live.left_out.unreadable.len(),
     })
 }
 

@@ -33,7 +33,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use review_core::tree::{NodeKind, TreeNode};
-use review_core::{History, MarkVerdict, ObjectId, Review, ReviewMeta, ReviewTarget, UnitId};
+use review_core::{
+    History, LeftOut, MarkVerdict, ObjectId, Review, ReviewMeta, ReviewTarget, UnitId,
+};
 
 use crate::frame::{Geometry, List, ListScroll, Scale, TextPan};
 use crate::front_end::FrontEnd;
@@ -1066,7 +1068,7 @@ impl Model {
             looking_up: self.pulls.running(),
             lookup_failed: self.pulls.failed(),
             unknown: live.unknown(),
-            filtered: live.filtered(),
+            left_out: live.left_out(),
             updating: live.updating(),
             busy: live.busy(),
         })
@@ -1795,8 +1797,8 @@ pub struct LiveState<'a> {
     /// Whether the capture on screen was compared without the branch's pull request, which
     /// `gh` could not look up.
     pub unknown: bool,
-    /// The paths the capture kept at their staged version, under a filter driver.
-    pub filtered: &'a [String],
+    /// The changes the capture did not take.
+    pub left_out: &'a LeftOut,
     /// Whether the view may miss a change, until it is captured again.
     pub updating: bool,
     /// What git is busy with in the checkout, which keeps the view on screen.

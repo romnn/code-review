@@ -454,7 +454,7 @@ impl Model {
         };
         Ok(Mark::Committed {
             subject: Box::new(subject.clone()),
-            filtered: Arc::clone(&live.filtered),
+            left_out: Arc::clone(&live.left_out),
         })
     }
 
