@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Files with tens of thousands of edits open in seconds.** Regenerated data and rebuilt bundles took
+  a minute or more, for a 5 MB JSON file 78 seconds instead of 7 now. A review you started earlier
+  keeps cutting its hunks as before, so that your marks stay, and stays slow on such a file.
 - **A double click counts when the app is slow.** The terminal app timed a press when it got to it,
   so a slow redraw between two presses split a double click into two single ones. It now goes by
   when the presses came.

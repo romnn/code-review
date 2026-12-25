@@ -2204,7 +2204,7 @@ fn recorded_alignment(events: &[Event]) -> Alignment {
         .unwrap_or_else(Alignment::stored_before)
 }
 
-/// Records [`Alignment::Code`] as the first event of the new review in `dir`, under `lock`, so
+/// Records [`Alignment::current`] as the first event of the new review in `dir`, under `lock`, so
 /// every event after it names chunks cut that way and a binary that predates the alignment never
 /// writes to the log.
 ///
@@ -2214,7 +2214,7 @@ fn recorded_alignment(events: &[Event]) -> Alignment {
 fn record_alignment(dir: &ReviewDir, lock: &LockGuard) -> Result<(), Error> {
     let (mut log, _) = LogWriter::open(&dir.events(), lock)?;
     log.append(&[Event::Aligned(AlignedEvent {
-        alignment: Alignment::Code,
+        alignment: Alignment::current(),
         at: store::now_seconds(),
     })])
 }

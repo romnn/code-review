@@ -39,7 +39,7 @@ pub(crate) const CONTEXT_LINES: usize = 3;
 ///
 /// Returns an error when git fails or an object is missing.
 pub fn analyze(repo: &Repo, base: &ObjectId, head: &ObjectId) -> Result<Analysis, Error> {
-    analyze_with_cache(repo, base, head, Alignment::Code, None)
+    analyze_with_cache(repo, base, head, Alignment::current(), None)
 }
 
 /// Prepared per-file inputs for analyzing `(base, head)` under `alignment`, plus a digest that
@@ -4281,7 +4281,7 @@ mod tests {
         "};
         let parsed = syntax::parse(Language::Rust, old).zip(syntax::parse(Language::Rust, new));
         let (old_side, new_side) = (Side::new(old), Side::new(new));
-        let hunk = text::diff_lines(&old_side.lines, &new_side.lines)
+        let hunk = text::diff_lines(&old_side.lines, &new_side.lines, text::Matching::Patience)
             .into_iter()
             .next()
             .unwrap();
@@ -4338,17 +4338,19 @@ mod tests {
             parsed: parsed.as_ref().map(|(old, new)| (old, new)),
             prose: OnceCell::new(),
         };
-        let proofs: Vec<Proof> = text::diff_lines(&old_side.lines, &new_side.lines)
-            .iter()
-            .map(|hunk| {
-                let mut budgets = Budgets {
-                    formatting: 0,
-                    rewrap: usize::MAX,
-                };
-                let (removed, added) = (old_side.join(&hunk.before), new_side.join(&hunk.after));
-                prove_chunk(&context, hunk, &removed, &added, &mut budgets).proof
-            })
-            .collect();
+        let proofs: Vec<Proof> =
+            text::diff_lines(&old_side.lines, &new_side.lines, text::Matching::Patience)
+                .iter()
+                .map(|hunk| {
+                    let mut budgets = Budgets {
+                        formatting: 0,
+                        rewrap: usize::MAX,
+                    };
+                    let (removed, added) =
+                        (old_side.join(&hunk.before), new_side.join(&hunk.after));
+                    prove_chunk(&context, hunk, &removed, &added, &mut budgets).proof
+                })
+                .collect();
         assert_eq!(proofs, [Proof::Unproven, Proof::Rewrap]);
     }
 
@@ -4455,7 +4457,7 @@ mod tests {
         assert!(proven.iter().all(|&proven| !proven), "{proven:?}");
         // Even taken as a whitespace-only candidate, the proof refuses it.
         let (old_side, new_side) = (Side::new(old), Side::new(new));
-        let hunk = text::diff_lines(&old_side.lines, &new_side.lines)
+        let hunk = text::diff_lines(&old_side.lines, &new_side.lines, text::Matching::Patience)
             .into_iter()
             .find(|hunk| hunk.before == (3..4))
             .unwrap();

@@ -69,7 +69,8 @@ use crate::text::{LineMap, split_lines};
 /// change that only rewraps comments since the older revision reformatted.
 /// Version 13 links a chunk unchanged, a piece, reformatted or changed only where it is placed
 /// alike, and untrusted where code moved into another construct with its context.
-pub const CORRESPONDENCE_FORMAT: u32 = 13;
+/// Version 14 maps lines by a diff split at the lines each side has once.
+pub const CORRESPONDENCE_FORMAT: u32 = 14;
 
 /// Renames are ambiguous when more candidates than this would need comparing.
 const MAX_RENAME_CANDIDATES: usize = 64;

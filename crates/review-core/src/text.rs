@@ -1,5 +1,6 @@
 //! Line and token diffs over text, and line maps between two versions of a file.
 
+use std::collections::HashSet;
 use std::hash::Hash;
 use std::ops::Range;
 
@@ -43,9 +44,43 @@ impl<'a, T: Copy + Hash + Eq> TokenSource for Tokens<'a, T> {
     }
 }
 
-/// Diffs two line sequences byte for byte with the histogram algorithm and git's indentation
-/// heuristic.
-pub(crate) fn diff_lines(before: &[&str], after: &[&str]) -> Vec<Hunk> {
+impl Hunk {
+    /// The hunk where the sequences it was found in start at these indices.
+    fn at(self, before: usize, after: usize) -> Self {
+        Self {
+            before: before + self.before.start..before + self.before.end,
+            after: after + self.after.start..after + self.after.end,
+        }
+    }
+}
+
+/// How a line diff finds what two versions share.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Matching {
+    /// The histogram algorithm over the whole files, which takes a pass over what is left of
+    /// them for every edit.
+    /// Only for reviews whose stored marks name the hunks it cuts.
+    Histogram,
+    /// The same algorithm between the lines both versions have once ([`split_at_unique`]).
+    Patience,
+}
+
+/// Diffs two line sequences byte for byte with git's indentation heuristic.
+pub(crate) fn diff_lines(before: &[&str], after: &[&str], matching: Matching) -> Vec<Hunk> {
+    line_hunks(before, after, before, after, matching)
+}
+
+/// Diffs the lines `before` and `after`, matching them by their keys.
+///
+/// Hunks slide only across lines equal byte for byte, to where git's indentation heuristic
+/// places them.
+fn line_hunks<K: Copy + Hash + Eq>(
+    before: &[&str],
+    after: &[&str],
+    before_keys: &[K],
+    after_keys: &[K],
+    matching: Matching,
+) -> Vec<Hunk> {
     if before.is_empty() && after.is_empty() {
         return Vec::new();
     }
@@ -55,14 +90,174 @@ pub(crate) fn diff_lines(before: &[&str], after: &[&str]) -> Vec<Hunk> {
             after: 0..after.len(),
         }];
     }
-    let input = InternedInput::new(Tokens(before), Tokens(after));
-    line_hunks(&input)
+    match matching {
+        Matching::Histogram => histogram_lines(before, after, before_keys, after_keys),
+        Matching::Patience => split_at_unique(before_keys, after_keys, |gap| {
+            // The line on each side of the gap, which the versions share, shows the heuristic
+            // where the gap's code stands.
+            let above = usize::from(gap.before.start > 0);
+            let below = usize::from(gap.before.end < before.len());
+            let old = gap.before.start - above..gap.before.end + below;
+            let new = gap.after.start - above..gap.after.end + below;
+            let (old_at, new_at) = (old.start, new.start);
+            let old_lines = before.get(old.clone()).unwrap_or_default();
+            let new_lines = after.get(new.clone()).unwrap_or_default();
+            // Equal lines at the end pair with each other, though one before them may have the
+            // same key, as a closing brace indented deeper has.
+            let equal = old_lines.iter().rev().zip(new_lines.iter().rev());
+            let equal = equal.take_while(|(old, new)| old == new).count();
+            let pinned = |keys: &[K]| -> Vec<(Option<K>, usize)> {
+                let from_end = (1..=keys.len()).rev();
+                let pin = |(&key, from_end): (&K, usize)| {
+                    if from_end <= equal {
+                        (None, from_end)
+                    } else {
+                        (Some(key), 0)
+                    }
+                };
+                keys.iter().zip(from_end).map(pin).collect()
+            };
+            let old_keys = pinned(before_keys.get(old).unwrap_or_default());
+            let new_keys = pinned(after_keys.get(new).unwrap_or_default());
+            histogram_lines(old_lines, new_lines, &old_keys, &new_keys)
+                .into_iter()
+                .map(|hunk| hunk.at(old_at, new_at))
+                .collect()
+        }),
+    }
 }
 
-fn line_hunks(input: &InternedInput<&str>) -> Vec<Hunk> {
-    let mut diff = Diff::compute(Algorithm::Histogram, input);
-    diff.postprocess_lines(input);
+fn histogram_lines<K: Copy + Hash + Eq>(
+    before: &[&str],
+    after: &[&str],
+    before_keys: &[K],
+    after_keys: &[K],
+) -> Vec<Hunk> {
+    let keyed = InternedInput::new(Tokens(before_keys), Tokens(after_keys));
+    let mut diff = Diff::compute(Algorithm::Histogram, &keyed);
+    // The lines themselves decide what may slide, and their indentation where to.
+    diff.postprocess_lines(&InternedInput::new(Tokens(before), Tokens(after)));
     collect_hunks(&diff)
+}
+
+/// Diffs two sequences in time that grows with their size, however many edits there are.
+///
+/// The histogram algorithm counts everything left on both sides anew for every stretch it
+/// matches.
+/// So the sequences are first split at the tokens each has once, as patience diff does, and each
+/// gap between those again, in which more tokens are the only ones of their kind.
+/// A gap with none, such as data whose unchanged lines all repeat, is split at every token both
+/// sides have where those are the same sequence, and otherwise is left to `diff_gap`.
+fn split_at_unique<T: Copy + Hash + Eq>(
+    before: &[T],
+    after: &[T],
+    diff_gap: impl Fn(&Hunk) -> Vec<Hunk>,
+) -> Vec<Hunk> {
+    let mut hunks = Vec::new();
+    let mut gaps = vec![Hunk {
+        before: 0..before.len(),
+        after: 0..after.len(),
+    }];
+    while let Some(gap) = gaps.pop() {
+        let old = before.get(gap.before.clone()).unwrap_or_default();
+        let new = after.get(gap.after.clone()).unwrap_or_default();
+        if old == new {
+            continue;
+        }
+        if old.is_empty() || new.is_empty() {
+            hunks.push(gap);
+            continue;
+        }
+        let mut shared = unique_in_both(old, new);
+        if shared.is_empty() {
+            shared = all_in_common(old, new);
+        }
+        if shared.is_empty() {
+            hunks.extend(diff_gap(&gap));
+            continue;
+        }
+        // The last gap goes on the stack first, so the hunks come in order.
+        let mut end = (gap.before.end, gap.after.end);
+        for (old, new) in shared.into_iter().rev() {
+            let (old, new) = (gap.before.start + old, gap.after.start + new);
+            gaps.push(Hunk {
+                before: old + 1..end.0,
+                after: new + 1..end.1,
+            });
+            end = (old, new);
+        }
+        gaps.push(Hunk {
+            before: gap.before.start..end.0,
+            after: gap.after.start..end.1,
+        });
+    }
+    hunks
+}
+
+/// The indices of the tokens that occur once in `before` and once in `after`, as many of them as
+/// are in the same order in both.
+fn unique_in_both<T: Copy + Hash + Eq>(before: &[T], after: &[T]) -> Vec<(usize, usize)> {
+    let input = InternedInput::new(Tokens(before), Tokens(after));
+    // How often each token occurs, and where it last does.
+    let occurrences = |tokens: &[Token]| {
+        let mut occurrences = vec![(0_usize, 0_usize); input.interner.num_tokens() as usize];
+        for (index, &Token(token)) in tokens.iter().enumerate() {
+            if let Some((count, last)) = occurrences.get_mut(token as usize) {
+                *count += 1;
+                *last = index;
+            }
+        }
+        occurrences
+    };
+    // Tokens are numbered as they first occur, so the pairs are in the order of `before`.
+    let pairs: Vec<(usize, usize)> = occurrences(&input.before)
+        .into_iter()
+        .zip(occurrences(&input.after))
+        .filter(|&((old_count, _), (new_count, _))| old_count == 1 && new_count == 1)
+        .map(|((_, old), (_, new))| (old, new))
+        .collect();
+
+    // The longest increasing sequence of the indices in `after`: for each length, the pair that
+    // ends a sequence of it earliest, and for each pair, the one before it in its sequence.
+    let mut ends: Vec<usize> = Vec::new();
+    let mut previous: Vec<Option<usize>> = Vec::with_capacity(pairs.len());
+    let new_of = |pair: usize| pairs.get(pair).map(|&(_, new)| new);
+    for pair in 0..pairs.len() {
+        let length = ends.partition_point(|&end| new_of(end) < new_of(pair));
+        let before = length.checked_sub(1).and_then(|shorter| ends.get(shorter));
+        previous.push(before.copied());
+        match ends.get_mut(length) {
+            Some(end) => *end = pair,
+            None => ends.push(pair),
+        }
+    }
+    let mut longest: Vec<(usize, usize)> = std::iter::successors(ends.last().copied(), |&pair| {
+        previous.get(pair).copied().flatten()
+    })
+    .filter_map(|pair| pairs.get(pair).copied())
+    .collect();
+    longest.reverse();
+    longest
+}
+
+/// The indices of every token that `before` and `after` have in common, if those are the same
+/// sequence in both, and nothing otherwise.
+fn all_in_common<T: Copy + Hash + Eq>(before: &[T], after: &[T]) -> Vec<(usize, usize)> {
+    let common = |tokens: &[T], other: &[T]| -> (Vec<usize>, Vec<T>) {
+        let other: HashSet<&T> = other.iter().collect();
+        let tokens = tokens.iter().enumerate();
+        tokens
+            .filter(|(_, token)| other.contains(token))
+            .map(|(index, &token)| (index, token))
+            .unzip()
+    };
+    let (old, old_tokens) = common(before, after);
+    let (new, new_tokens) = common(after, before);
+    if old_tokens == new_tokens {
+        old.into_iter().zip(new).collect()
+    } else {
+        Vec::new()
+    }
 }
 
 /// Aligns the lines of two versions of a file to cut its changes into chunks: outside the hunks,
@@ -73,8 +268,8 @@ fn line_hunks(input: &InternedInput<&str>) -> Vec<Hunk> {
 /// A byte-exact alignment cannot match a re-indented line to its old version, so an unchanged
 /// line nearby, such as `"releases": [` above a block of JSON nested one level deeper, anchors
 /// the alignment instead and splits the change into a removal and an addition.
-/// Hunks slide only across lines equal byte for byte, where git's indentation heuristic places
-/// them, so sliding never pairs two lines that differ.
+/// Hunks slide only across lines equal byte for byte, so sliding never pairs two lines that
+/// differ.
 ///
 /// Each run of aligned lines of code that differ only in their whitespace is a hunk of its own,
 /// apart from any hunk it touches, so the formatting proof judges it on its own.
@@ -84,21 +279,12 @@ fn line_hunks(input: &InternedInput<&str>) -> Vec<Hunk> {
 /// Where hunks touch, the byte-exact diff of their lines replaces them when it changes no more
 /// lines, a line that only changed its whitespace counting once and a line removed and another
 /// added counting twice, so an exact match is never given up for one that only trims alike.
-pub(crate) fn align_lines(before: &[&str], after: &[&str]) -> Vec<Hunk> {
-    // Lines only added or only removed align one way.
-    if before.is_empty() || after.is_empty() {
-        return diff_lines(before, after);
-    }
-    let exact = InternedInput::new(Tokens(before), Tokens(after));
+pub(crate) fn align_lines(before: &[&str], after: &[&str], matching: Matching) -> Vec<Hunk> {
     let before_keys: Vec<LineKey<'_>> = before.iter().map(|line| LineKey::of(line)).collect();
     let after_keys: Vec<LineKey<'_>> = after.iter().map(|line| LineKey::of(line)).collect();
-    let keyed = InternedInput::new(Tokens(&before_keys), Tokens(&after_keys));
-    let mut diff = Diff::compute(Algorithm::Histogram, &keyed);
-    // The exact input's tokens decide what may slide, and its lines their indentation.
-    diff.postprocess_lines(&exact);
     let mut pieces: Vec<Piece> = Vec::new();
     let (mut old, mut new) = (0, 0);
-    for hunk in collect_hunks(&diff) {
+    for hunk in line_hunks(before, after, &before_keys, &after_keys, matching) {
         for run in whitespace_runs(before, after, old..hunk.before.start, new) {
             join(&mut pieces, run);
         }
@@ -127,13 +313,11 @@ pub(crate) fn align_lines(before: &[&str], after: &[&str]) -> Vec<Hunk> {
         let exact = diff_lines(
             before.get(old.clone()).unwrap_or_default(),
             after.get(new.clone()).unwrap_or_default(),
+            matching,
         );
         let cost = |hunk: &Hunk| hunk.before.len() + hunk.after.len();
         if exact.iter().map(cost).sum::<usize>() <= region.iter().map(|piece| piece.cost).sum() {
-            hunks.extend(exact.into_iter().map(|hunk| Hunk {
-                before: old.start + hunk.before.start..old.start + hunk.before.end,
-                after: new.start + hunk.after.start..new.start + hunk.after.end,
-            }));
+            hunks.extend(exact.into_iter().map(|hunk| hunk.at(old.start, new.start)));
         } else {
             hunks.extend(region.iter().map(|piece| piece.hunk.clone()));
         }
@@ -234,12 +418,20 @@ pub(crate) fn anchorable(line: &str) -> bool {
     line.chars().any(char::is_alphanumeric)
 }
 
-/// Diffs two token sequences with the histogram algorithm.
+/// Diffs two token sequences.
 pub(crate) fn diff_tokens<T: Copy + Hash + Eq>(before: &[T], after: &[T]) -> Vec<Hunk> {
-    let input = InternedInput::new(Tokens(before), Tokens(after));
-    let mut diff = Diff::compute(Algorithm::Histogram, &input);
-    diff.postprocess_no_heuristic(&input);
-    collect_hunks(&diff)
+    split_at_unique(before, after, |gap| {
+        let input = InternedInput::new(
+            Tokens(before.get(gap.before.clone()).unwrap_or_default()),
+            Tokens(after.get(gap.after.clone()).unwrap_or_default()),
+        );
+        let mut diff = Diff::compute(Algorithm::Histogram, &input);
+        diff.postprocess_no_heuristic(&input);
+        collect_hunks(&diff)
+            .into_iter()
+            .map(|hunk| hunk.at(gap.before.start, gap.after.start))
+            .collect()
+    })
 }
 
 fn collect_hunks(diff: &Diff) -> Vec<Hunk> {
@@ -278,7 +470,7 @@ impl LineMap {
     /// Builds the map from the diff of `before` against `after`.
     pub(crate) fn new(before: &[&str], after: &[&str]) -> Self {
         let input = InternedInput::new(Tokens(before), Tokens(after));
-        let hunks = line_hunks(&input);
+        let hunks = diff_lines(before, after, Matching::Patience);
         let mut counts = vec![0_u8; input.interner.num_tokens() as usize];
         for &Token(token) in input.before.iter().chain(&input.after) {
             if let Some(count) = counts.get_mut(token as usize) {
@@ -495,9 +687,11 @@ pub(crate) fn escape_bytes(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use color_eyre::eyre;
     use indoc::{formatdoc, indoc};
 
     use super::*;
+    use crate::testing;
 
     #[test]
     fn a_gap_before_upstream_copies_of_its_context_is_not_anchored() {
@@ -550,7 +744,10 @@ mod tests {
     }
 
     fn hunks(before: &str, after: &str) -> Vec<(Range<usize>, Range<usize>)> {
-        align_lines(&split_lines(before), &split_lines(after))
+        let (before, after) = (split_lines(before), split_lines(after));
+        let hunks = align_lines(&before, &after, Matching::Patience);
+        assert_eq!(hunks, align_lines(&before, &after, Matching::Histogram));
+        hunks
             .into_iter()
             .map(|Hunk { before, after }| (before, after))
             .collect()
@@ -617,6 +814,70 @@ mod tests {
             hunks(before, after),
             [(2..2, 2..3), (2..3, 3..4), (3..3, 4..5)]
         );
+    }
+
+    /// A line that moved leaves the lines it passed in place.
+    #[test]
+    fn a_moved_line_moves_alone() {
+        let before = "a\nb\nc\nd\ne\n";
+        assert_eq!(
+            hunks(before, "e\na\nb\nc\nd\n"),
+            [(0..0, 0..1), (4..5, 5..5)]
+        );
+    }
+
+    /// A function deleted between two others goes with its own documentation and the blank line
+    /// below it.
+    #[test]
+    fn a_deleted_function_goes_as_a_whole() {
+        let before = indoc! {"
+            fn first() {
+                1
+            }
+
+            /// Goes.
+            fn gone() {
+                2
+            }
+
+            fn second() {
+                3
+            }
+        "};
+        let after = indoc! {"
+            fn first() {
+                1
+            }
+
+            fn second() {
+                3
+            }
+        "};
+        assert_eq!(hunks(before, after), [(4..9, 4..4)]);
+    }
+
+    /// The time a diff takes grows with the file, not with the file times its edits, where
+    /// every unchanged line is the only one of its kind and where every one repeats.
+    #[test]
+    fn many_edits_diff_in_linear_time() -> eyre::Result<()> {
+        let rows: [fn(usize, &str) -> String; 2] = [
+            |at, version| format!("row {at}\nvalue {at} {version}\n"),
+            |at, version| format!("{{\nkind\nvalue {at} {version}\n}}\n"),
+        ];
+        for row in rows {
+            testing::grows_linearly(1_000, |edits| {
+                let file = |version| -> String { (0..edits).map(|at| row(at, version)).collect() };
+                let (before, after) = (file("old"), file("new"));
+                let (before, after) = (split_lines(&before), split_lines(&after));
+                testing::cpu_time(|| {
+                    let hunks = align_lines(&before, &after, Matching::Patience);
+                    assert_eq!(hunks.len(), edits);
+                    assert_eq!(diff_tokens(&before, &after).len(), edits);
+                    Ok(())
+                })
+            })?;
+        }
+        Ok(())
     }
 
     /// Lines that differ only in their whitespace are changes too, even with no other change

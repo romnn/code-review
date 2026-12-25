@@ -37,7 +37,7 @@ impl Review {
     /// Opens the archive of the review in `dir` under its `lock`, creating it on first use,
     /// importing from `repo` every snapshot the log records whose commit it lacks, and pinning
     /// every one it does not pin; with it, what it read of the log, and how the review cuts its
-    /// chunks as that read records, a new review's log recording [`Alignment::Code`] first.
+    /// chunks as that read records, a new review's log recording [`Alignment::current`] first.
     ///
     /// # Errors
     ///

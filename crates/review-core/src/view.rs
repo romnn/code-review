@@ -17,7 +17,7 @@ use crate::history::{History, RevisionData, RevisionRecord, UnitState, Verdict};
 use crate::ids::{MoveId, RevisionNumber, UnitId, UnitIndex};
 use crate::scope::{Scope, ScopeMap};
 use crate::standing::{ReviewPolicy, Standing};
-use crate::text::{diff_lines, split_lines};
+use crate::text::{Matching, diff_lines, split_lines};
 
 /// A view of one revision of a review, deciding under its [`ReviewPolicy`] which units still
 /// need the reviewer.
@@ -215,7 +215,7 @@ impl<'h> Delta<'h> {
         let old = split_lines(before);
         let new = split_lines(after);
         let (old_starts, new_starts) = (line_starts(&old), line_starts(&new));
-        diff_lines(&old, &new)
+        diff_lines(&old, &new, Matching::Patience)
             .into_iter()
             .map(|run| LineRun {
                 unit: self.unit,
@@ -1963,7 +1963,7 @@ fn side_diff(reviewed: &str, current: &str) -> SideDiff {
     };
     let mut lines = Vec::new();
     let mut before_index = 0;
-    for hunk in diff_lines(&before, &after) {
+    for hunk in diff_lines(&before, &after, Matching::Patience) {
         for text in before
             .get(before_index..hunk.before.start)
             .unwrap_or_default()
