@@ -1111,18 +1111,26 @@ fn show_on_a_clean_main_says_nothing_is_to_review() -> eyre::Result<()> {
 /// with the file it was on and the unit it was written on, and only for the files asked for.
 #[test]
 fn show_keeps_a_note_that_lost_its_hunk() -> eyre::Result<()> {
-    let base = "one\ntwo\nthree\n".to_owned() + &"line\n".repeat(10);
+    let base = indoc! {"
+        one
+        two
+        three
+        four
+    "};
+    let text = indoc! {"
+        must stay
+        positive"};
     let changed = base
         .replace("one", "1")
         .replace("two", "2")
         .replace("three", "3");
-    let files = [("a.txt", base.as_str()), ("b.txt", "b\n")];
+    let files = [("a.txt", base), ("b.txt", "b\n")];
     let repo_dir = repo_with_change(&files, &[("a.txt", &changed), ("b.txt", "c\n")])?;
     let data_dir = tempfile::tempdir()?;
     let (repo, data) = (repo_dir.path(), data_dir.path());
     let first = cr_json(repo, data, &["show", "--file", "a.txt"])?;
     let unit = shown_ids(&first).concat();
-    cr(repo, data, &["note", &unit, "must stay\npositive"])?;
+    cr(repo, data, &["note", &unit, text])?;
 
     // The middle line is as it was before, which leaves two hunks.
     write_files(repo, &[("a.txt", &changed.replace("2\n", "two\n"))])?;
@@ -1136,14 +1144,14 @@ fn show_keeps_a_note_that_lost_its_hunk() -> eyre::Result<()> {
     assert!(shown.ends_with(&section), "{shown}");
     let json = cr_json(repo, data, &["show"])?;
     let note = serde_json::json!({
-        "path": "a.txt", "written_on": unit, "text": "must stay\npositive",
+        "path": "a.txt", "written_on": unit, "text": text,
     });
     assert_eq!(json["outdated_notes"], serde_json::json!([note]));
     let other = cr(repo, data, &["show", "--file", "b.txt"])?;
     assert!(!other.contains("Outdated"), "{other}");
 
     // Nothing of the file's changes is left.
-    write_files(repo, &[("a.txt", &base)])?;
+    write_files(repo, &[("a.txt", base)])?;
     let shown = cr(repo, data, &["show", "--color", "never"])?;
     assert!(shown.ends_with(&section), "{shown}");
     Ok(())
