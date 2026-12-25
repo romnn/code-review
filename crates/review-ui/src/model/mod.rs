@@ -661,8 +661,12 @@ pub struct Model {
     pulls: pulls::Pulls,
     /// What took the place of what the review was read from, which ends the review here.
     replaced: Option<Replaced>,
-    /// Marks and decisions on trust waiting for the engine, saved one at a time in order.
+    /// Marks, decisions on trust and captures waiting for the engine, saved one at a time in
+    /// order.
     saves: VecDeque<marks::Save>,
+    /// The unit whose ID is copied once its capture is recorded, unless something else is
+    /// copied first.
+    copying: Option<UnitId>,
     /// Whether a mark or a decision on trust is being saved.
     saving: bool,
     /// Whether a revocation takes effect in the engine's language servers' owner, whose record
@@ -809,6 +813,7 @@ impl Model {
             pulls: pulls::Pulls::default(),
             replaced: None,
             saves: VecDeque::new(),
+            copying: None,
             saving: false,
             revoking: false,
             config_edits: VecDeque::new(),

@@ -44,6 +44,8 @@ pub(crate) enum Save {
     Mark(MarkJob),
     /// A decision on trust.
     Trust(Decision),
+    /// The capture shown, as a revision, for the unit ID being copied to name.
+    Capture(state::Snapshot),
 }
 
 /// An approval saving now, as much of it as the window needs, without the batch the save job
@@ -456,7 +458,7 @@ impl Model {
                 .filter(|job| self.shows_mark_snapshot(job))
                 .filter_map(|job| match &job.mark {
                     Mark::Run(run) => Some(run),
-                    Mark::Units { .. } | Mark::Committed { .. } | Mark::Copied(_) => None,
+                    Mark::Units { .. } | Mark::Committed { .. } => None,
                 }),
         )
     }
@@ -473,7 +475,7 @@ impl Model {
     pub(super) fn queued_marks(&self) -> impl Iterator<Item = &MarkJob> {
         self.saves.iter().filter_map(|save| match save {
             Save::Mark(job) => Some(job),
-            Save::Trust(_) => None,
+            Save::Trust(_) | Save::Capture(_) => None,
         })
     }
 
@@ -615,7 +617,7 @@ impl Model {
                     Mark::Run(run) if self.shows_mark_snapshot(&job) => {
                         Some(Marking::Run(run.clone()))
                     }
-                    Mark::Units { .. } | Mark::Run(_) | Mark::Copied(_) => None,
+                    Mark::Units { .. } | Mark::Run(_) => None,
                     Mark::Committed { .. } => Some(Marking::Committed),
                 };
                 self.spawn_with(Lane::Own, Subject::Always(Because::Save), move |parts| {
@@ -629,6 +631,14 @@ impl Model {
                 });
             }
             Save::Trust(decision) => self.save_decision(decision),
+            Save::Capture(state::Snapshot {
+                history, revision, ..
+            }) => {
+                self.spawn_with(Lane::Own, Subject::Always(Because::Save), move |parts| {
+                    let view = history.view(revision);
+                    Outcome::Recorded(view.and_then(|view| parts.review.record_shown(&view)))
+                });
+            }
         }
     }
 
@@ -670,10 +680,6 @@ impl Model {
         let mut failures = Vec::new();
         let mut committed = None;
         let unsaved = match (saved, &job.mark) {
-            (Ok(_), Mark::Copied(unit)) => {
-                self.copy_unit_id(*unit);
-                false
-            }
             (Ok(count), _) => {
                 committed = count;
                 false
@@ -977,6 +983,5 @@ fn what(mark: &Mark) -> String {
         Mark::Units { units, .. } => format!("the mark of {}", plural(units.len(), "unit")),
         Mark::Run(run) => format!("the approval of a change of {}", run.unit),
         Mark::Committed { .. } => "the approval of what the commits hold".to_owned(),
-        Mark::Copied(unit) => format!("the revision of {unit}"),
     }
 }

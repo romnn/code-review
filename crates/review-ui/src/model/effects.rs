@@ -196,6 +196,8 @@ pub(super) enum Outcome {
     Marked(Marked),
     /// A decision on trust recorded, or why it could not be.
     Decided(Decided),
+    /// The capture shown recorded for a unit ID to name, or why it could not be.
+    Recorded(Result<(), review_core::Error>),
     /// Whether tools may run on the snapshot on screen, read in the background, unless the
     /// reading no longer counted.
     TrustRead(Option<Reading>),
@@ -254,6 +256,7 @@ impl Outcome {
             | Self::OnDisk(Err(Unanswered::Replaced(replaced)))
             | Self::Definition(Err(Unanswered::Replaced(replaced))) => Some(*replaced),
             Self::Marked(marked) => marked.replaced(),
+            Self::Recorded(Err(err)) => super::live::replaced(err),
             Self::Refreshed(refreshed) => refreshed.replaced(),
             _ => None,
         }
@@ -488,7 +491,9 @@ impl Model {
             Outcome::Compared(_) => self.images.ended(),
             Outcome::PdfRead(_) => self.pdfs.ended(),
             Outcome::DataRead(_) => self.data.ended(),
-            Outcome::Marked(_) | Outcome::Decided(_) => self.saving = false,
+            Outcome::Marked(_) | Outcome::Decided(_) | Outcome::Recorded(_) => {
+                self.saving = false;
+            }
             Outcome::Refreshed(_) => self.sync.step.set(None),
             Outcome::FoldersSaved(_) => self.folders.saving = false,
             Outcome::ConfigSaved(_) => self.config_saving = false,
@@ -562,6 +567,7 @@ impl Model {
             Outcome::DataRead(read) => self.data_read(read.map(|read| *read)),
             Outcome::Marked(marked) => self.marked(marked),
             Outcome::Decided(decided) => self.decided(decided),
+            Outcome::Recorded(recorded) => self.recorded(recorded),
             Outcome::TrustRead(reading) => {
                 if let Some(reading) = reading {
                     self.take_reading(reading);
