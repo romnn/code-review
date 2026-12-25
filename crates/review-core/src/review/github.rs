@@ -16,12 +16,35 @@ use crate::ids::ObjectId;
 /// How long a `gh` command that the caller gave no time limit may take.
 const GH_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// What `gh pr view` reports about a pull request.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct PullRequestInfo {
-    pub url: String,
-    pub base_ref_name: String,
+/// `gh pr view --json url` output.
+#[derive(Deserialize)]
+struct GhUrl {
+    url: String,
+}
+
+/// What GitHub's REST API reports about a pull request.
+#[derive(Deserialize)]
+struct RestPullRequest {
+    html_url: String,
+    state: String,
+    base: RestBase,
+}
+
+/// The branch a pull request merges into, and the commit GitHub keeps as its base.
+#[derive(Deserialize)]
+struct RestBase {
+    #[serde(rename = "ref")]
+    branch: String,
+    sha: ObjectId,
+}
+
+/// What a pull request's head is compared with.
+pub(crate) enum PullRequestBase {
+    /// The branch it merges into, as `refs/heads/<name>`, at its current tip.
+    Branch(String),
+    /// The commit GitHub keeps as its base once it is merged or closed: by then the branch may
+    /// contain the head, or be gone.
+    Commit(ObjectId),
 }
 
 /// A pull request's repository coordinates, parsed from its URL.
@@ -55,9 +78,41 @@ pub(crate) fn parse_url(url: &str) -> Option<PullRequestUrl> {
     })
 }
 
-/// Runs `gh pr view <spec>` in the repository and returns the pull request's metadata.
-pub(crate) fn view(repo: &Repo, spec: &str) -> Result<PullRequestInfo, Error> {
-    pr_view(repo, Some(spec), "url,baseRefName", GH_TIMEOUT)
+/// Runs `gh pr view <spec>` in the repository and returns the pull request's web page.
+pub(crate) fn url_of(repo: &Repo, spec: &str) -> Result<String, Error> {
+    let GhUrl { url } = pr_view(repo, Some(spec), "url", GH_TIMEOUT)?;
+    Ok(url)
+}
+
+/// Returns where the pull request `asked` is now, its repository perhaps renamed since, and what
+/// its head is compared with.
+///
+/// It asks GitHub's REST API, since `gh pr view` has the base commit only in versions that Linux
+/// distributions do not ship yet.
+pub(crate) fn look_up(
+    repo: &Repo,
+    asked: &PullRequestUrl,
+) -> Result<(PullRequestUrl, PullRequestBase), Error> {
+    let path = format!(
+        "repos/{}/{}/pulls/{}",
+        asked.owner, asked.repo, asked.number
+    );
+    let stdout = run_gh(repo, &["api", "--hostname", &asked.host, &path], GH_TIMEOUT)?;
+    let unexpected = |detail: String| Error::UnexpectedOutput {
+        program: "gh",
+        command: "api".to_owned(),
+        detail,
+    };
+    let found: RestPullRequest =
+        serde_json::from_slice(&stdout).map_err(|err| unexpected(err.to_string()))?;
+    let url = parse_url(&found.html_url)
+        .ok_or_else(|| unexpected(format!("unrecognized pull request URL {}", found.html_url)))?;
+    let base = match found.state.as_str() {
+        "open" => PullRequestBase::Branch(format!("refs/heads/{}", found.base.branch)),
+        "closed" => PullRequestBase::Commit(found.base.sha),
+        other => return Err(unexpected(format!("unknown pull request state {other}"))),
+    };
+    Ok((url, base))
 }
 
 /// Runs `gh pr view <spec>` for the pull request's title, description, author, labels and
@@ -372,52 +427,60 @@ fn drain<R: std::io::Read + Send + 'static>(pipe: Option<R>) -> std::thread::Joi
     })
 }
 
-/// The two refs of an explicit pull request review, as named on its base repository.
+/// The two sides of an explicit pull request review, as its base repository has them.
 pub(crate) struct PullRequestRefs {
     remote: String,
     head: String,
-    target: String,
+    base: PullRequestBase,
 }
 
 impl PullRequestRefs {
     pub(crate) fn new(
         repo: &Repo,
         url: &PullRequestUrl,
-        base_ref_name: &str,
+        base: PullRequestBase,
     ) -> Result<Self, Error> {
         Ok(Self {
             remote: remote_for(repo, url)?,
             head: format!("refs/pull/{}/head", url.number),
-            target: format!("refs/heads/{base_ref_name}"),
+            base,
         })
     }
 
     /// Reads both current tips without transferring their objects.
     pub(crate) fn advertised(&self, repo: &Repo) -> Result<Option<PullRequestTips>, Error> {
-        let mut head = None;
-        let mut target = None;
-        for entry in repo.advertised_refs(&self.remote, &[&self.head, &self.target])? {
-            if entry.name == self.head {
-                head = Some(entry.target);
-            } else if entry.name == self.target {
-                target = Some(entry.target);
-            }
+        let mut names = vec![self.head.as_str()];
+        if let PullRequestBase::Branch(branch) = &self.base {
+            names.push(branch);
         }
-        Ok(head
+        let refs = repo.advertised_refs(&self.remote, &names)?;
+        let tip = |name: &str| {
+            let entry = refs.iter().find(|entry| entry.name == name);
+            entry.map(|entry| entry.target.clone())
+        };
+        let target = match &self.base {
+            PullRequestBase::Branch(branch) => tip(branch),
+            PullRequestBase::Commit(commit) => Some(commit.clone()),
+        };
+        Ok(tip(&self.head)
             .zip(target)
             .map(|(head, target)| PullRequestTips { head, target }))
     }
 
-    /// Fetches both refs into a transient repository under `root`.
+    /// Fetches both sides into a transient repository under `root`.
     ///
     /// The returned tips come from the fetch, which may have seen refs move since discovery.
     pub(crate) fn fetch(&self, repo: &Repo, root: &Path) -> Result<FetchedPullRequest, Error> {
         let fetched = FetchRepo::new(root, repo)?;
+        let target = match &self.base {
+            PullRequestBase::Branch(branch) => branch.as_str(),
+            PullRequestBase::Commit(commit) => commit.as_str(),
+        };
         fetched.fetch(
             &self.remote,
             &[
                 format!("+{}:refs/code-review/head", self.head),
-                format!("+{}:refs/code-review/target", self.target),
+                format!("+{target}:refs/code-review/target"),
             ],
             &[],
         )?;
@@ -431,7 +494,7 @@ impl PullRequestRefs {
     }
 }
 
-/// The commits of a pull request's pushed head and its target branch.
+/// The commits of a pull request's pushed head and of what it is compared with.
 pub(crate) struct PullRequestTips {
     pub head: ObjectId,
     pub target: ObjectId,
@@ -576,7 +639,8 @@ mod tests {
             repo: "repo".to_owned(),
             number: 7,
         };
-        let refs = PullRequestRefs::new(&repo, &pull_request, "main")?;
+        let base = PullRequestBase::Branch("refs/heads/main".to_owned());
+        let refs = PullRequestRefs::new(&repo, &pull_request, base)?;
         let listed = refs
             .advertised(&repo)?
             .ok_or_else(|| color_eyre::eyre::eyre!("missing PR refs"))?;

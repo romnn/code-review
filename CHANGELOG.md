@@ -46,6 +46,9 @@
   not open, and with `log.showSignature` a commit showed its signature check instead of its ID.
 - **A pull request shows its title and state as of the last sync.** They were those of the sync
   before, so a merged pull request still said "open".
+- **A merged pull request shows its changes.** One that landed with a merge commit opened empty, a
+  review under way lost its hunks at the next sync, and one whose base branch was deleted did not
+  open.
 - **`cr show | head` ends quietly.** A command whose reader stopped reading ended in a crash report.
 
 ## v0.4.1
