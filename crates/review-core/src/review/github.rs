@@ -491,7 +491,7 @@ impl PullRequestRefs {
                 format!("+{}:refs/code-review/head", self.head),
                 format!("+{target}:refs/code-review/target"),
             ],
-            &[],
+            None,
         )?;
         Ok(FetchedPullRequest {
             tips: PullRequestTips {

@@ -74,13 +74,14 @@ impl FetchRepo {
     /// no tags, no `FETCH_HEAD`, no submodules, every object whatever a partial clone filters,
     /// and an empty `--refmap`, so only the refspecs' own destinations move.
     ///
+    /// With `deepen`, a shallow history gets that many more commits.
     /// It reaches the remote over the transports the user allows, and as
     /// [`Repo::forbid_prompts`] has it.
     pub(crate) fn fetch(
         &self,
         remote: &str,
         refspecs: &[String],
-        options: &[&str],
+        deepen: Option<u32>,
     ) -> Result<(), Error> {
         let mut args: Vec<String> = [
             "-c",
@@ -97,8 +98,8 @@ impl FetchRepo {
             "--refmap=",
         ]
         .into_iter()
-        .chain(options.iter().copied())
         .map(str::to_owned)
+        .chain(deepen.map(|commits| format!("--deepen={commits}")))
         .collect();
         args.push(remote.to_owned());
         args.extend(refspecs.iter().cloned());
@@ -173,13 +174,13 @@ impl FetchRepo {
                 .filter(|line| !line.is_empty())
                 .map(str::to_owned),
         );
-        if self.fetch(remote, &wants, &["--deepen=200"]).is_ok() {
+        if self.fetch(remote, &wants, Some(200)).is_ok() {
             return true;
         }
         let mut deepened = false;
         for want in &wants {
             deepened |= self
-                .fetch(remote, std::slice::from_ref(want), &["--deepen=200"])
+                .fetch(remote, std::slice::from_ref(want), Some(200))
                 .is_ok();
         }
         deepened

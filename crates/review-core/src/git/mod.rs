@@ -14,6 +14,7 @@ mod compact;
 mod diff_tree;
 pub(crate) mod fetch;
 mod ignore;
+mod log;
 mod private;
 mod refs;
 mod scratch;
@@ -229,13 +230,15 @@ pub struct GrepLine {
     pub text: String,
 }
 
-/// Rename detection policy for batched `git diff-tree --stdin` tree-pair comparisons.
+/// How a comparison of two trees finds renames.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DiffRenames {
     /// Configured rename detection (`-M`), matching [`Repo::diff_tree`].
     Configured,
     /// Fixed rename limit (`-M -l1000`), matching [`Repo::diff_tree_fixed`].
     Fixed,
+    /// No rename detection, matching [`Repo::diff_tree_unrenamed`].
+    None,
 }
 
 impl DiffRenames {
@@ -243,6 +246,7 @@ impl DiffRenames {
         match self {
             Self::Configured => &[],
             Self::Fixed => &[RENAME_LIMIT],
+            Self::None => &["--no-renames"],
         }
     }
 }
@@ -790,17 +794,21 @@ impl Repo {
     ///
     /// Returns an error when `rev` does not name a commit.
     pub fn resolve_commit(&self, rev: &str) -> Result<ObjectId, Error> {
-        let spec = format!("{rev}^{{commit}}");
-        let text = self
-            .run_text([
-                "rev-parse",
-                "--verify",
-                "--quiet",
-                "--end-of-options",
-                &spec,
-            ])
-            .map_err(|_| Error::InvalidTarget(rev.to_owned()))?;
-        Ok(ObjectId::parse(&text)?)
+        let commit = self.commit_at(rev).ok().flatten();
+        commit.ok_or_else(|| Error::InvalidTarget(rev.to_owned()))
+    }
+
+    /// Returns the commit `rev` leads to, or `None` when it leads to none.
+    pub(crate) fn commit_at(&self, rev: &str) -> Result<Option<ObjectId>, Error> {
+        self.object_at(&format!("{rev}^{{commit}}"))
+    }
+
+    fn object_at(&self, rev: &str) -> Result<Option<ObjectId>, Error> {
+        match self.run(["rev-parse", "--verify", "--quiet", "--end-of-options", rev]) {
+            Ok(output) => Ok(parse_oid_lines(&output.stdout)?.into_iter().next()),
+            Err(Error::CommandFailed { .. }) => Ok(None),
+            Err(err) => Err(err),
+        }
     }
 
     /// Returns every merge base of `target` and `head`, best first.
@@ -934,7 +942,7 @@ impl Repo {
     ///
     /// Returns an error when git fails or prints output the engine cannot parse.
     pub fn diff_tree(&self, base: &ObjectId, head: &ObjectId) -> Result<Vec<RawChange>, Error> {
-        self.diff_tree_with(base, head, &[])
+        self.diff_tree_with(base, head, DiffRenames::Configured)
     }
 
     /// Lists the changed entries between two commits, as [`Self::diff_tree`] does, with rename
@@ -949,7 +957,7 @@ impl Repo {
         base: &ObjectId,
         head: &ObjectId,
     ) -> Result<Vec<RawChange>, Error> {
-        self.diff_tree_with(base, head, &[RENAME_LIMIT])
+        self.diff_tree_with(base, head, DiffRenames::Fixed)
     }
 
     /// Lists the changed entries between two commits without finding renames, which only
@@ -963,7 +971,7 @@ impl Repo {
         base: &ObjectId,
         head: &ObjectId,
     ) -> Result<Vec<RawChange>, Error> {
-        self.diff_tree_with(base, head, &["--no-renames"])
+        self.diff_tree_with(base, head, DiffRenames::None)
     }
 
     /// Resolves each snapshot in `snapshots` to its root tree (`<oid>^{tree}`) via one
@@ -1057,47 +1065,18 @@ impl Repo {
         diff_tree::parse_tree_batch(&stdout, tree_pairs).ok()
     }
 
-    /// Lists the changed entries between two commits with the diff options `options`.
+    /// Lists the changed entries between two commits, finding renames as `renames` says.
     fn diff_tree_with(
         &self,
         base: &ObjectId,
         head: &ObjectId,
-        options: &[&str],
+        renames: DiffRenames,
     ) -> Result<Vec<RawChange>, Error> {
         let mut args = vec!["diff-tree", "-r", "-z", "--raw", "-M"];
-        args.extend(options);
+        args.extend(renames.options());
         args.extend(["--no-abbrev", "--no-ext-diff", base.as_str(), head.as_str()]);
         let output = self.run(args)?;
         diff_tree::parse(&output.stdout)
-    }
-
-    /// Lists the commits in `base..head`, or every commit of `head` without a base, newest
-    /// first, at most 500.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when git fails.
-    pub fn commits(
-        &self,
-        base: Option<&str>,
-        head: &str,
-    ) -> Result<Vec<crate::review::Commit>, Error> {
-        let range = match base {
-            Some(base) => format!("{base}..{head}"),
-            None => head.to_owned(),
-        };
-        let output = self.run([
-            "log",
-            "--max-count=500",
-            // The user's configuration may turn it on, and it prints above each commit.
-            "--no-show-signature",
-            crate::review::LOG_FORMAT,
-            &range,
-            "--",
-        ])?;
-        Ok(crate::review::parse_log(&String::from_utf8_lossy(
-            &output.stdout,
-        )))
     }
 
     /// Returns the object `name` points to, or `None` when the ref does not exist.
@@ -1106,11 +1085,7 @@ impl Repo {
     ///
     /// Returns an error when git prints output the engine cannot parse.
     pub fn ref_target(&self, name: &str) -> Result<Option<ObjectId>, Error> {
-        match self.run(["rev-parse", "--verify", "--quiet", name]) {
-            Ok(output) => Ok(parse_oid_lines(&output.stdout)?.into_iter().next()),
-            Err(Error::CommandFailed { .. }) => Ok(None),
-            Err(err) => Err(err),
-        }
+        self.object_at(name)
     }
 
     /// Returns whether `ancestor` is `descendant` or one of its ancestors; an object that does
@@ -1779,7 +1754,7 @@ impl Repo {
             return Ok(Some(name));
         }
         for name in ["refs/heads/main", "refs/heads/master"] {
-            if self.ref_target(&format!("{name}^{{commit}}"))?.is_some() {
+            if self.commit_at(name)?.is_some() {
                 return Ok(Some(name.to_owned()));
             }
         }
@@ -1801,7 +1776,7 @@ impl Repo {
             format!("refs/remotes/{remote}/main"),
             format!("refs/remotes/{remote}/master"),
         ] {
-            if self.ref_target(&format!("{name}^{{commit}}"))?.is_some() {
+            if self.commit_at(&name)?.is_some() {
                 return Ok(Some(name));
             }
         }
@@ -1826,9 +1801,7 @@ impl Repo {
             Err(Error::CommandFailed { .. }) => return Ok(None),
             Err(err) => return Err(err),
         };
-        Ok(self
-            .ref_target(&format!("{target}^{{commit}}"))?
-            .map(|_| target))
+        Ok(self.commit_at(&target)?.map(|_| target))
     }
 }
 
@@ -2060,7 +2033,11 @@ mod tests {
             (&c3, &c3),
             (&c3, &c1),
         ];
-        for renames in [DiffRenames::Configured, DiffRenames::Fixed] {
+        for renames in [
+            DiffRenames::Configured,
+            DiffRenames::Fixed,
+            DiffRenames::None,
+        ] {
             let batched = git
                 .try_diff_tree_batch(&tree_pairs, renames)
                 .ok_or_else(|| eyre::eyre!("expected tree-pair batch to succeed"))?;
@@ -2068,6 +2045,7 @@ mod tests {
                 let expected = match renames {
                     DiffRenames::Configured => git.diff_tree(base, head)?,
                     DiffRenames::Fixed => git.diff_tree_fixed(base, head)?,
+                    DiffRenames::None => git.diff_tree_unrenamed(base, head)?,
                 };
                 assert_eq!(got, &expected);
             }

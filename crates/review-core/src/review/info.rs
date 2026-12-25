@@ -109,31 +109,6 @@ impl From<GhPullRequest> for PullRequest {
 pub(crate) const GH_FIELDS: &str =
     "number,title,body,author,state,baseRefName,headRefName,labels,createdAt,updatedAt,url";
 
-/// Parses `git log` output written with [`LOG_FORMAT`]: records separated by `\x1e`, fields by
-/// `\x1f`.
-pub(crate) fn parse_log(output: &str) -> Vec<Commit> {
-    output
-        .split('\u{1e}')
-        .filter_map(|record| {
-            let mut fields = record.trim_start_matches('\n').split('\u{1f}');
-            let id = fields.next()?.trim();
-            if id.is_empty() {
-                return None;
-            }
-            Some(Commit {
-                id: id.to_owned(),
-                author: fields.next()?.to_owned(),
-                date: fields.next()?.to_owned(),
-                subject: fields.next()?.to_owned(),
-                body: fields.next().unwrap_or_default().trim().to_owned(),
-            })
-        })
-        .collect()
-}
-
-/// The `git log --format` that [`parse_log`] reads.
-pub(crate) const LOG_FORMAT: &str = "--format=%H%x1f%an%x1f%aI%x1f%s%x1f%b%x1e";
-
 #[cfg(test)]
 mod tests {
     use indoc::indoc;
@@ -141,7 +116,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gh_output_and_git_log_parse() {
+    fn gh_output_parses() {
         let gh: GhPullRequest = serde_json::from_str(indoc! {r#"
             {"number":7,"title":"T","body":"B","author":{"login":"ana"},"state":"OPEN",
              "baseRefName":"main","headRefName":"f","labels":[{"name":"bug"}],
@@ -154,18 +129,5 @@ mod tests {
             (pr.number, pr.author.as_str(), pr.labels.as_slice()),
             (7, "ana", &["bug".to_owned()][..])
         );
-
-        let log = indoc! {"
-            abc\u{1f}Ana\u{1f}2026-01-01T00:00:00+00:00\u{1f}Fix it\u{1f}Because.
-            \u{1e}
-            def\u{1f}Bo\u{1f}2026-01-02T00:00:00+00:00\u{1f}Add\u{1f}\u{1e}
-        "};
-        let commits = parse_log(log);
-        assert_eq!(commits.len(), 2);
-        assert_eq!(
-            (commits[0].subject.as_str(), commits[0].body.as_str()),
-            ("Fix it", "Because.")
-        );
-        assert_eq!(commits[1].body, "");
     }
 }

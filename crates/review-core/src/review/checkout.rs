@@ -441,10 +441,7 @@ impl Review {
             )));
         };
         let name = format!("{remote}/{branch}");
-        let Some(commit) = self
-            .repo
-            .ref_target(&format!("refs/remotes/{name}^{{commit}}"))?
-        else {
+        let Some(commit) = self.repo.commit_at(&format!("refs/remotes/{name}"))? else {
             return Ok(Err(name));
         };
         // Only the default branch the remote named may override what the pull request names,
