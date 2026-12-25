@@ -2056,10 +2056,7 @@ impl Review {
         paths: &[String],
         verdict: MarkVerdict,
     ) -> Result<Vec<UnitId>, Error> {
-        let units = view.units_under(paths);
-        if units.is_empty() {
-            return Err(Error::NoChangedFiles(paths.to_vec()));
-        }
+        let units = view.units_under(paths)?;
         self.mark(view, &units, verdict)?;
         Ok(units)
     }

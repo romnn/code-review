@@ -423,6 +423,36 @@ impl Repo {
         self.work_tree.as_deref()
     }
 
+    /// Returns the path from the root of a working tree of this clone to its directory
+    /// `directory`, such as `src/app/` or nothing for the root itself, from which git takes a
+    /// path argument; `None` when `directory` is in no working tree of this clone.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when git cannot run, or when the path is not UTF-8.
+    pub fn prefix(&self, directory: &Path) -> Result<Option<String>, Error> {
+        let probe = Self {
+            work_tree: Some(directory.to_path_buf()),
+            ..self.clone()
+        };
+        let args = [
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-common-dir",
+            "--show-prefix",
+        ];
+        match probe.run_text(args) {
+            Ok(text) => {
+                let (common_dir, prefix) = text.split_once('\n').unwrap_or((&text, ""));
+                let ours = Path::new(common_dir) == self.common_dir;
+                Ok(ours.then(|| prefix.to_owned()))
+            }
+            // No repository is there.
+            Err(Error::CommandFailed { .. }) => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
     /// Returns the absolute git directory.
     #[must_use]
     pub fn git_dir(&self) -> &Path {
