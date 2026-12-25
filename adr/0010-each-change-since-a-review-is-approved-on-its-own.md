@@ -90,5 +90,5 @@ diff that can align differently whenever either side changes.
 - `crates/review-core/src/view.rs` (`Delta::approving`, `ReviewedBaseline`, `ShownRun`)
 - `crates/review-core/src/review/mod.rs` (`Review::approve_run`)
 - `crates/review-ui/src/rows/mod.rs` (`Hunk`, `Shown`)
-- `crates/review-ui/src/model/marks.rs` (`approve_change`, `unfold_changes`)
+- `crates/review-ui/src/model/marks.rs` (`approve_change`, `show_first`)
 - PLAN.md, "Carrying state across revisions" and "Views"

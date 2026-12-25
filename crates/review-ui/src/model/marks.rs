@@ -232,16 +232,10 @@ impl Model {
             && frame.hunk() == self.frame_hunk();
         if toward == MarkVerdict::Accepted {
             match &target.accept {
-                super::presented::Accept::Unfold(unit) => {
-                    if frame.shown == self.shown {
-                        self.unfold_changes(*unit);
+                super::presented::Accept::Show(hunk) => {
+                    if frame.mode == self.mode && frame.accepts_diff(self) {
+                        self.show_first(hunk);
                     }
-                    return;
-                }
-                super::presented::Accept::Run(_) | super::presented::Accept::Units
-                    if target.only_in_diff && target.approve == MarkVerdict::Accepted =>
-                {
-                    self.show_in_diff(still_selected);
                     return;
                 }
                 super::presented::Accept::Run(change) => {
@@ -294,32 +288,16 @@ impl Model {
         self.rows.hunks.get(hunk)
     }
 
-    /// Space on a unit the reviewer folded whose changes since review show as hunks of their
-    /// own: unfolds it and selects its first change, so Space never approves changes it hides.
-    fn unfold_changes(&mut self, unit: UnitId) {
-        self.revealed();
-        self.open_unit(unit);
-        self.pending_nav
-            .set_destination(Some(super::selected::Destination::Unit {
-                unit,
-                line: None,
-            }));
-        self.rebuild();
-        self.refuse(SHOWN_FIRST);
-    }
-
-    /// Space in the buffer on a hunk that removes or replaces lines, which the buffer does not
-    /// show: shows the hunk in the diff, unfolded, so Space never approves code that was not on
-    /// screen.
-    fn show_in_diff(&mut self, still_selected: bool) {
-        self.revealed();
-        if still_selected {
-            self.leave_buffer();
-            if let Some(hunk) = self.frame_hunk().cloned()
-                && self.rows.is_folded(hunk.unit)
-            {
-                self.toggle_fold(&hunk);
-            }
+    /// Space on a hunk with lines the frame hides: shows its text in the diff, where the next
+    /// press approves it, so Space never approves code that was not on screen.
+    fn show_first(&mut self, hunk: &rows::Hunk) {
+        let path = self.view().and_then(|view| {
+            let file = view.file(hunk.unit).ok()?;
+            Some(file.display_path().to_owned())
+        });
+        if let Some(path) = path {
+            let destination = super::selected::Destination::Hunk(hunk.clone());
+            self.show_text_at(&path, hunk.unit, destination);
         }
         self.refuse(SHOWN_FIRST);
     }

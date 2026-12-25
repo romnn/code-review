@@ -48,6 +48,7 @@ use super::compare::{Pair, Running, read};
 use super::effects::{Because, Outcome, Subject};
 use super::pool::Lane;
 use super::presented::Refusal;
+use super::selected::Destination;
 use super::{Mode, Model};
 use crate::images::Encoded;
 use crate::rows::{self, DataEntry, DataShows, DataStop, DataView, EntryKind, Spot, TextOnly};
@@ -776,7 +777,11 @@ impl Model {
                     .and_then(|data| data.text_only.get(index).copied())
             });
             if let Some(unit) = text_only {
-                self.show_text_at(&path, unit, None);
+                self.show_text_at(
+                    &path,
+                    unit,
+                    Destination::Hunk(rows::Hunk { unit, change: None }),
+                );
             }
             return;
         };
@@ -819,7 +824,8 @@ impl Model {
             self.notice("No hunk shows its text");
             return;
         };
-        self.show_text_at(&path, unit, Some(at));
+        let (side, line) = at;
+        self.show_text_at(&path, unit, Destination::Line { unit, side, line });
     }
 
     /// Shows the text of the lockfile at `path` at the first hunk that changes a line of what
@@ -834,7 +840,11 @@ impl Model {
                 .as_ref()
                 .and_then(|data| data.text_only.first().copied());
             if let Some(unit) = outside {
-                self.show_text_at(path, unit, None);
+                self.show_text_at(
+                    path,
+                    unit,
+                    Destination::Hunk(rows::Hunk { unit, change: None }),
+                );
             }
             return;
         };
@@ -852,15 +862,16 @@ impl Model {
             self.notice("No hunk shows its text");
             return;
         };
-        self.show_text_at(path, unit, Some(at));
+        let (side, line) = at;
+        self.show_text_at(path, unit, Destination::Line { unit, side, line });
     }
 
-    /// Shows the text of the data file at `path` at the hunk of `unit`: with `at`, its hunk that
-    /// holds that line of that version, the line in view, and else its first hunk.
+    /// Shows the text of the file at `path` rather than its data, at `destination`, a hunk of
+    /// `unit`.
     ///
     /// The hunk shows its code: unfolded where the reviewer folded it or it folds as approved,
     /// and a noise file's change expanded from its rule.
-    fn show_text_at(&mut self, path: &str, unit: UnitId, at: Option<(Side, usize)>) {
+    pub(super) fn show_text_at(&mut self, path: &str, unit: UnitId, destination: Destination) {
         self.data.chosen.insert(path.to_owned(), false);
         self.open_unit(unit);
         let noise = self
@@ -869,10 +880,6 @@ impl Model {
         if noise {
             self.folds.expanded.insert(unit);
         }
-        let destination = match at {
-            Some((side, line)) => super::selected::Destination::Line { unit, side, line },
-            None => super::selected::Destination::Unit { unit, line: None },
-        };
         self.pending_nav.set_destination(Some(destination));
         self.request_layout();
         self.revealed();

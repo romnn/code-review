@@ -16614,12 +16614,10 @@ fn the_buffer_approves_only_the_change_under_the_cursor() {
     assert_eq!(run_lines(host.model()), [11]);
 }
 
-/// Space in the buffer approves a hunk only where the buffer shows all of it: one that replaces
-/// or removes lines shows in the diff first, unfolded, where the next press approves it.
-#[test]
-fn the_buffer_approves_only_what_it_shows() {
-    let dir = tempfile::tempdir().unwrap();
-    let same = "same\n".repeat(20);
+/// The window over `path`, changed in three hunks: it adds a line at line 1, replaces one at
+/// `same` lines on, and removes one another `same` lines on.
+fn added_replaced_removed(dir: &Path, path: &str, same: usize, settings: Settings) -> Host {
+    let same = "same\n".repeat(same);
     let base = formatdoc! {"
         {same}check(old)
         {same}check(user)
@@ -16628,25 +16626,35 @@ fn the_buffer_approves_only_what_it_shows() {
         new line
         {same}check(new)
         {same}{same}"};
-    let (review, _repo) = worktree_review_of(dir.path(), &[("a.txt", &base)], &[("a.txt", &head)]);
-    let mut host = Host::open_with(review, settings());
-    host.update(|model| model.show_file("a.txt"));
-    host.dispatch(Action::FocusDiff);
+    let (review, _repo) = worktree_review_of(dir, &[(path, &base)], &[(path, &head)]);
+    let mut host = Host::open_with(review, settings);
+    host.update(|model| model.show_file(path));
     host.settle();
+    host.dispatch(Action::FocusDiff);
     assert_eq!(host.model().rows.hunks.len(), 3);
-    let press_in_buffer = |host: &mut Host, hunk: usize| {
-        host.update(|model| model.select_hunk_at_once(hunk));
-        host.present_current();
-        host.dispatch(Action::ToggleBuffer);
-        assert_eq!(host.model().mode, Mode::Buffer);
-        assert_eq!(host.model().buffer_hunk(), Some(hunk));
-        host.review_frame();
-        host.dispatch(Action::ToggleApprove);
-        host.settle();
-    };
+    host
+}
+
+/// Opens the buffer on the first hunk, moves its cursor to `row`, and presses Space there.
+fn approve_in_buffer(host: &mut Host, row: usize) {
+    host.update(|model| model.select_hunk_at_once(0));
+    host.present_current();
+    host.dispatch(Action::ToggleBuffer);
+    host.update(|model| model.set_buffer_cursor(row, 0));
+    host.review_frame();
+    host.dispatch(Action::ToggleApprove);
+}
+
+/// Space in the buffer approves a hunk only where the buffer shows all of it: one that replaces
+/// or removes lines shows in the diff first, unfolded, where the next press approves it.
+#[test]
+fn the_buffer_approves_only_what_it_shows() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = added_replaced_removed(dir.path(), "a.txt", 20, settings());
 
     // Added lines are all there is to see.
-    press_in_buffer(&mut host, 0);
+    approve_in_buffer(&mut host, 0);
+    host.settle();
     assert_eq!(host.model().mode, Mode::Buffer);
     assert_eq!(hunk_badges(host.model(), 0), [rows::Badge::Accepted]);
     host.present_current();
@@ -16657,8 +16665,9 @@ fn the_buffer_approves_only_what_it_shows() {
     host.present_current();
     host.dispatch(Action::ToggleFold);
     host.settle();
-    for hunk in [1, 2] {
-        press_in_buffer(&mut host, hunk);
+    for (hunk, row) in [(1, 21), (2, 42)] {
+        approve_in_buffer(&mut host, row);
+        host.settle();
         let model = host.model();
         assert_eq!(model.mode, Mode::Diff, "hunk {hunk}");
         assert_eq!(model.hunk(), Some(hunk));
@@ -16673,9 +16682,82 @@ fn the_buffer_approves_only_what_it_shows() {
     }
 
     // Taking an approval back approves nothing, so the buffer does it.
-    press_in_buffer(&mut host, 1);
+    approve_in_buffer(&mut host, 21);
+    host.settle();
     assert_eq!(host.model().mode, Mode::Buffer);
     assert_eq!(hunk_badges(host.model(), 1), [rows::Badge::Unreviewed]);
+}
+
+/// While a long file is laid out for a hunk Space shows first, the buffer stays, so a press in
+/// between never approves the fold row the diff still has.
+#[test]
+fn a_hunk_shown_first_opens_before_the_buffer_closes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = added_replaced_removed(dir.path(), "a.txt", 1_000, whole_file());
+    host.update(|model| model.select_hunk_at_once(1));
+    host.present_current();
+    host.dispatch(Action::ToggleFold);
+    host.settle();
+    approve_in_buffer(&mut host, 1_001);
+    assert!(host.model().selected_layout.has_active());
+    host.present_current();
+    host.dispatch(Action::ToggleApprove);
+    assert_eq!(host.model().mode, Mode::Buffer);
+    assert!(host.model().saves.is_empty() && !host.model().saving);
+
+    host.settle();
+    let model = host.model();
+    assert_eq!((model.mode, model.hunk()), (Mode::Diff, Some(1)));
+    assert!(!model.rows.is_folded(model.rows.hunks[1].unit));
+    assert_eq!(hunk_badges(model, 1), [rows::Badge::Unreviewed]);
+}
+
+/// A generated file's change shows its code when Space shows it first, not the rule that
+/// stands for it.
+#[test]
+fn a_generated_hunk_shown_first_shows_its_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = added_replaced_removed(dir.path(), "page.snap", 20, settings());
+    let hidden = |host: &Host| {
+        let rows = host.model().rows.all_rows();
+        !rows
+            .iter()
+            .any(|row| matches!(row.kind(), rows::RowKind::Removed | rows::RowKind::Edited))
+    };
+    assert!(hidden(&host), "a rule stands for each change");
+    approve_in_buffer(&mut host, 21);
+    host.settle();
+    assert_eq!(host.model().mode, Mode::Diff);
+    assert!(!hidden(&host));
+    assert_eq!(hunk_badges(host.model(), 1), [rows::Badge::Unreviewed]);
+}
+
+/// Space in the buffer on a folded unit with two changes since its review shows the first of
+/// them in the diff, and on a change whose approval is saving, says so.
+#[test]
+fn the_buffer_shows_the_changes_of_a_folded_unit_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = accepted_then_edited(dir.path(), "a.rs", &[10, 40]);
+    host.present_current();
+    host.dispatch(Action::FocusDiff);
+    host.present_current();
+    host.dispatch(Action::ToggleFold);
+    host.settle();
+    approve_in_buffer(&mut host, 41);
+    host.settle();
+    let model = host.model();
+    assert_eq!(model.mode, Mode::Diff);
+    assert_eq!(run_lines(model), [11, 41]);
+    assert_eq!(model.rows.hunks[model.hunk().unwrap()].at(), Some(11));
+
+    host.review_frame();
+    host.dispatch(Action::ToggleApprove);
+    assert!(host.model().saving);
+    approve_in_buffer(&mut host, 11);
+    assert_eq!(host.model().mode, Mode::Buffer);
+    assert_eq!(host.model().status(), "Already approved");
+    host.settle();
+    assert_eq!(run_lines(host.model()), [41]);
 }
 
 /// Flagging a change since review flags the whole unit, which then shows whole as one hunk.
@@ -17319,6 +17401,7 @@ fn repeats_after_a_reveal_approve_nothing() {
     host.dispatch(Action::ToggleFold);
     host.review_frame();
     host.key(Action::ToggleApprove, false);
+    host.review_frame();
     host.key(Action::ToggleApprove, true);
     assert!(
         host.model().saves.is_empty() && !host.model().saving,
@@ -17342,6 +17425,7 @@ fn repeats_after_a_reveal_approve_nothing() {
         "{}",
         host.model().status()
     );
+    host.review_frame();
     host.key(Action::ToggleApprove, true);
     assert!(
         host.model().saves.is_empty() && !host.model().saving,
@@ -17361,6 +17445,7 @@ fn repeats_after_a_reveal_approve_nothing() {
     host.review_frame();
     host.key(Action::ToggleApprove, false);
     assert_eq!(host.model().mode, Mode::Diff);
+    host.review_frame();
     host.key(Action::ToggleApprove, true);
     assert!(
         host.model().saves.is_empty() && !host.model().saving,
