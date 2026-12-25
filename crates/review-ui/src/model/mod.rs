@@ -983,14 +983,12 @@ impl Model {
                 .is_some_and(pending::Pending::verifying)
     }
 
-    /// The window title: the pull request or range under review, or for the checkout, its
-    /// directory with the branch and its pull request, such as `code-review · feat/x #12`.
+    /// The window title, as the review shows text: the pull request or range under review, or
+    /// for the checkout, its directory with the branch and its pull request, such as
+    /// `code-review · feat/x #12`.
     #[must_use]
     pub fn title(&self) -> String {
-        if let Some(title) = self.checkout_title() {
-            return title;
-        }
-        match &self.info {
+        let title = self.checkout_title().unwrap_or_else(|| match &self.info {
             Some(review_core::ReviewInfo::PullRequest(pr)) => {
                 format!("#{} {}", pr.number, pr.title)
             }
@@ -998,7 +996,10 @@ impl Model {
                 || "Code review".to_owned(),
                 |meta| format!("Review of {}", meta.key),
             ),
-        }
+        });
+        crate::paint::display::DisplayLine::new(&title)
+            .text()
+            .to_owned()
     }
 
     /// The title of a review of the checkout, from its directory and what the capture on

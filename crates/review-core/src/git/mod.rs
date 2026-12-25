@@ -1081,6 +1081,8 @@ impl Repo {
         let output = self.run([
             "log",
             "--max-count=500",
+            // The user's configuration may turn it on, and it prints above each commit.
+            "--no-show-signature",
             crate::review::LOG_FORMAT,
             &range,
             "--",
@@ -1304,7 +1306,17 @@ impl Repo {
         use std::sync::atomic::{AtomicBool, Ordering};
 
         let mut command = self.command();
-        command.args(["grep", "-n", "-z", "-I", "--no-color", "--fixed-strings"]);
+        // The user's configuration may turn on columns, colors and searching submodules.
+        command.args([
+            "grep",
+            "-n",
+            "-z",
+            "-I",
+            "--no-column",
+            "--no-color",
+            "--no-recurse-submodules",
+            "--fixed-strings",
+        ]);
         if ignore_case {
             command.arg("--ignore-case");
         }

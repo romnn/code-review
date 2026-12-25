@@ -276,10 +276,8 @@ fn document(model: &Model, palette: &Palette, width: u16) -> Document {
                     ],
                     ..Row::default()
                 });
-                if let Some(body) = commit.body {
-                    for line in body.text.lines() {
-                        document.wrapped(subject_at, &plain(line), body.color, false);
-                    }
+                for line in commit.body {
+                    document.wrapped(subject_at, &plain(&line.text), line.color, false);
                 }
             }
         }

@@ -226,6 +226,9 @@ pub struct Recorded {
     pub head: ObjectId,
     /// Every merge base; more than one is worth telling the user about.
     pub merge_bases: Vec<ObjectId>,
+    /// What the review is about, as this call read it, if it read it.
+    #[serde(skip)]
+    pub info: Option<ReviewInfo>,
     /// Why the pull request's metadata or the range's commits could not be refreshed, if they
     /// could not; the revision is recorded regardless.
     pub info_error: Option<String>,
@@ -666,10 +669,10 @@ impl Review {
         .err()
         .map(|err| with_causes(&err));
         progress(RefreshStep::Describing);
-        recorded.info_error = self
-            .describe(recorded.subject.as_deref())
-            .err()
-            .map(|err| err.to_string());
+        match self.describe(recorded.subject.as_deref()) {
+            Ok(info) => recorded.info = Some(info),
+            Err(err) => recorded.info_error = Some(err.to_string()),
+        }
         Ok(recorded)
     }
 
@@ -1170,6 +1173,7 @@ impl Review {
                 base: existing.base.clone(),
                 head: existing.head.clone(),
                 merge_bases: existing.merge_bases.clone(),
+                info: None,
                 info_error: None,
                 sync_error: None,
                 subject: None,
@@ -1211,6 +1215,7 @@ impl Review {
             base: input.base,
             head: input.head,
             merge_bases: input.merge_bases,
+            info: None,
             info_error: None,
             sync_error: None,
             subject: None,

@@ -27,7 +27,7 @@ use review_ui::model::{Mode, Overlay, Phase, Updated};
 use review_ui::paint::annotation::{self, Annotation, HunkHeader, NotePan, Scope};
 use review_ui::paint::bars::{self, BarRoom, StatusRoom};
 use review_ui::paint::code::{self, At, BufferLines, Cap, Frame};
-use review_ui::paint::display::display_width;
+use review_ui::paint::display::{DisplayLine, display_width};
 use review_ui::paint::files::{self, ProgressLine};
 use review_ui::paint::header::{self, METER_BAR_CELLS, Meter, StateCard};
 use review_ui::paint::{self, Bar, Palette, Piece, Room};
@@ -484,7 +484,7 @@ impl ReviewApp {
             // A file's path, flush with the file header's path above the diff.
             Annotation::File { path, background } => {
                 let whole = path.text.clone();
-                let path = self.value_piece(Pane::Diff, at, ink::shown_text(path), Some(&whole));
+                let path = self.value_piece(Pane::Diff, at, path, Some(&whole));
                 base.bg(to_gpui(background)).child(path.px(px(GRID * 3.0)))
             }
             Annotation::Gap {
@@ -982,7 +982,7 @@ impl ReviewApp {
         }
     }
 
-    /// The width `piece` takes where [`Self::fitted_piece`] draws it: as the review shows its
+    /// The width `piece` takes where [`Self::around_piece`] draws it: as the review shows its
     /// text, in the window's font at the piece's weight and slant and at the window's text size,
     /// as gpui shapes it, a fallback font's glyphs included, and rounds up a text element's
     /// width. review-ui fits the file header's second row and the status line by it, so they fit
@@ -991,11 +991,11 @@ impl ReviewApp {
         let base = self.fonts.code.clone();
         let size = px(self.sizes().ui_size());
         move |piece| {
-            let piece = ink::shown_text(piece.clone());
-            let text = piece.text.as_str();
+            let line = DisplayLine::new(&piece.text);
+            let text = line.text();
             let run = TextRun {
                 len: text.len(),
-                font: ink::font(&base, &piece),
+                font: ink::font(&base, piece),
                 color: Hsla::default(),
                 background_color: None,
                 underline: None,
@@ -1004,12 +1004,6 @@ impl ReviewApp {
             let line = window.text_system().layout_line(text, size, &[run], None);
             f32::from(line.width.ceil())
         }
-    }
-
-    /// `piece` of a row review-ui fitted by [`Self::text_width`], as text of row `row` of `pane`:
-    /// as the review shows it, laid out as [`Self::around_piece`] lays out a piece.
-    fn fitted_piece(&self, pane: Pane, row: usize, piece: Piece) -> Div {
-        self.around_piece(pane, row, ink::shown_text(piece))
     }
 
     /// The selected file's header: on its first row its change kind, path and progress, and
@@ -1062,14 +1056,14 @@ impl ReviewApp {
                     .min_w_0()
                     .child(
                         // Cut from its start, it keeps against the name.
-                        path(ink::shown_text(file.dir), &file.path)
+                        path(file.dir, &file.path)
                             .min_w_0()
                             .overflow_hidden()
                             .text_ellipsis_start()
                             .text_right(),
                     )
                     .child(
-                        path(ink::shown_text(file.name), &file.path)
+                        path(file.name, &file.path)
                             .flex_shrink_0()
                             .max_w_full()
                             .truncate(),
@@ -1090,7 +1084,7 @@ impl ReviewApp {
         let pieces = |pieces: Vec<Piece>| {
             pieces
                 .into_iter()
-                .map(|part| self.fitted_piece(Pane::Header, 1, part).flex_none())
+                .map(|part| self.around_piece(Pane::Header, 1, part).flex_none())
         };
         let second = h_flex()
             .flex_1()
@@ -1506,7 +1500,7 @@ impl ReviewApp {
         let divided = !hints.is_empty();
         let last = label.len().saturating_sub(1);
         let piece = |row, piece| self.around_piece(Pane::Bars, row, piece);
-        let fitted = |piece| self.fitted_piece(Pane::Bars, 0, piece);
+        let fitted = |piece| self.around_piece(Pane::Bars, 0, piece);
         v_flex()
             .flex_none()
             .text_size(px(small))
@@ -1844,6 +1838,8 @@ fn progress_line(line: ProgressLine, piece: impl Fn(Piece) -> Div) -> Div {
 
 /// A centered card for loading, empty and error states.
 fn state_card(card: StateCard, colors: &Palette) -> impl IntoElement + use<> {
+    let StateCard { title, detail } = card;
+    let line = |line| ink::piece(Piece::new(line, detail.color));
     v_flex()
         .max_w(px(560.0))
         .p(px(GRID * 6.0))
@@ -1851,8 +1847,8 @@ fn state_card(card: StateCard, colors: &Palette) -> impl IntoElement + use<> {
         .bg(to_gpui(colors.surface))
         .border_1()
         .border_color(to_gpui(colors.hairline))
-        .child(ink::piece(card.title))
-        .child(ink::piece(card.detail))
+        .child(ink::piece(title))
+        .child(v_flex().children(detail.text.lines().map(line)))
 }
 
 impl ReviewApp {

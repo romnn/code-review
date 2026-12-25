@@ -111,8 +111,8 @@ pub struct CommitRow {
     pub subject: Piece,
     /// Its author and date.
     pub byline: Piece,
-    /// The rest of its message, under the subject.
-    pub body: Option<Piece>,
+    /// The lines of the rest of its message, under the subject.
+    pub body: Vec<Piece>,
 }
 
 /// A revision of the review.
@@ -286,8 +286,11 @@ fn commits_about(model: &Model, palette: &Palette, commits: &[review_core::Commi
                     format!("{} · {}", commit.author, short_time(&commit.date)),
                     palette.faint,
                 ),
-                body: (!commit.body.is_empty())
-                    .then(|| Piece::new(commit.body.clone(), palette.dim)),
+                body: commit
+                    .body
+                    .lines()
+                    .map(|line| Piece::new(line, palette.dim))
+                    .collect(),
             })
             .collect(),
     }

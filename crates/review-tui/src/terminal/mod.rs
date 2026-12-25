@@ -323,15 +323,6 @@ pub fn install_panic_hook(log: Log) {
     }));
 }
 
-/// The terminal's text for the window title `title`: the review's title without control
-/// characters, which could end the title's sequence and act on the terminal.
-fn clean_title(title: &str) -> String {
-    title
-        .chars()
-        .filter(|character| !character.is_control())
-        .collect()
-}
-
 /// Does what the model asked of the terminal's output.
 fn send(stdout: &mut impl io::Write, outgoing: Vec<Outgoing>) -> io::Result<()> {
     for item in outgoing {
@@ -340,7 +331,7 @@ fn send(stdout: &mut impl io::Write, outgoing: Vec<Outgoing>) -> io::Result<()> 
             Outgoing::CopyPrimary(text) => {
                 queue!(stdout, CopyToClipboard::to_primary_from(text))?;
             }
-            Outgoing::Title(title) => queue!(stdout, SetTitle(clean_title(&title)))?,
+            Outgoing::Title(title) => queue!(stdout, SetTitle(title))?,
             Outgoing::Escape(sequence) => write!(stdout, "{sequence}")?,
         }
     }
@@ -913,16 +904,6 @@ mod tests {
         });
         assert!(hung_up.is_err());
         assert_eq!(tries, 1, "a terminal that went away is not tried again");
-    }
-
-    /// A title from the review cannot carry control sequences to the terminal.
-    #[test]
-    fn titles_lose_control_characters() {
-        assert_eq!(
-            clean_title("#12 Fix\x07 it\x1b]0;evil\x1b\\"),
-            r"#12 Fix it]0;evil\"
-        );
-        assert_eq!(clean_title("Review of x\u{9c}y"), "Review of xy");
     }
 
     /// The model's copies reach the terminal as OSC 52 sequences, to the clipboard or the

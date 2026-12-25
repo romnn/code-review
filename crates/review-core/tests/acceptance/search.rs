@@ -58,7 +58,7 @@ fn tree_file_finds_one_path() -> eyre::Result<()> {
 }
 
 /// Grep searches the pinned commit rather than the working tree, as a fixed string, with
-/// zero-based line numbers.
+/// zero-based line numbers, whatever the user has `git grep` print.
 #[gtest]
 fn grep_searches_the_commit_as_a_fixed_string() -> eyre::Result<()> {
     let repo = TestRepo::new()?;
@@ -73,6 +73,7 @@ fn grep_searches_the_commit_as_a_fixed_string() -> eyre::Result<()> {
     repo.write("dir/b.txt", "Needle (x) twice\n")?;
     let commit = ObjectId::parse(&repo.commit("init")?)?;
     repo.write("a.txt", "needle (x) only in the working tree\n")?;
+    repo.git(&["config", "grep.column", "true"])?;
     let git = Repo::discover(repo.path())?;
     let cancel = AtomicBool::new(false);
 

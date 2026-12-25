@@ -856,7 +856,10 @@ impl Model {
     /// Takes in a fetch of the latest changes: the history it read, and whether it recorded a
     /// new revision.
     pub(super) fn refreshed(&mut self, refreshed: Refreshed) {
-        let replaced = refreshed.replaced();
+        if let Some(replaced) = refreshed.replaced() {
+            self.stop(replaced, false);
+            return;
+        }
         match refreshed.synced {
             Ok(Some(synced)) => self.sync.synced = Some(synced),
             Ok(None) => {}
@@ -864,12 +867,17 @@ impl Model {
                 "could not read when the review synced: {err:#}"
             ))),
         }
-        if let Some(replaced) = replaced {
-            self.stop(replaced, false);
-            return;
-        }
         match (refreshed.recorded, refreshed.history) {
             (Ok(recorded), Ok(history)) => {
+                if let Some(info) = recorded.info {
+                    self.info = Some(info);
+                    self.effect(Effect::Title(self.title()));
+                }
+                if let Some(err) = &recorded.info_error {
+                    self.effect(Effect::Log(format!(
+                        "could not read what the review is about: {err}"
+                    )));
+                }
                 self.take_history(history);
                 // The history may carry marks saved elsewhere since, which what shows derives
                 // from.
