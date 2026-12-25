@@ -106,31 +106,34 @@ impl Context {
         }
     }
 
-    /// The path from the repository's root that `path` names in the directory `cr` runs in, as
-    /// git takes a path argument. Outside a working tree, which `--review` allows, it is taken
-    /// from the root.
-    fn repository_path(&self, path: &str) -> eyre::Result<String> {
-        let outside = || eyre::eyre!("{path} is outside the repository");
-        let repo = Repo::discover(&self.repo_dir).ok();
-        let (directory, root) = match repo.as_ref().and_then(Repo::work_tree) {
-            Some(root) => (self.repo_dir.canonicalize()?, root.canonicalize()?),
-            None => (PathBuf::new(), PathBuf::new()),
-        };
-        let mut full = PathBuf::new();
-        for component in directory.join(path).components() {
-            match component {
-                Component::CurDir => {}
-                Component::ParentDir => {
-                    if !full.pop() {
-                        return Err(outside());
+    /// The paths from the root of `review`'s repository that `paths` name in the directory `cr`
+    /// runs in, as git takes path arguments. In no working tree of that clone, where `--review`
+    /// works too, they are taken from the root.
+    fn repository_paths(&self, review: &Review, paths: &[String]) -> eyre::Result<Vec<String>> {
+        let prefix = review.repo().prefix(&self.repo_dir)?.unwrap_or_default();
+        let resolve = |path: &String| {
+            let outside = || eyre::eyre!("{path} is not a path below the repository's root");
+            let mut names = Vec::new();
+            for component in Path::new(&prefix)
+                .components()
+                .chain(Path::new(path).components())
+            {
+                match component {
+                    Component::Normal(name) => names.push(name.to_string_lossy()),
+                    Component::CurDir => {}
+                    Component::ParentDir => {
+                        names.pop().ok_or_else(outside)?;
                     }
+                    Component::RootDir | Component::Prefix(_) => return Err(outside()),
                 }
-                component => full.push(component),
             }
-        }
-        let below = full.strip_prefix(&root).map_err(|_| outside())?;
-        let names: Vec<_> = below.iter().map(|name| name.to_string_lossy()).collect();
-        Ok(names.join("/"))
+            Ok(if names.is_empty() {
+                ".".to_owned()
+            } else {
+                names.join("/")
+            })
+        };
+        paths.iter().map(resolve).collect()
     }
 
     /// Loads the review to show, as [`Self::load`] does, and when it is the review of a
@@ -412,7 +415,8 @@ pub fn show(context: &Context, options: &ShowOptions) -> eyre::Result<()> {
     }
     let named: Option<BTreeSet<UnitId>> = match &options.file {
         Some(path) => {
-            let units = view.units_under(&[context.repository_path(path)?])?;
+            let paths = context.repository_paths(&review, std::slice::from_ref(path))?;
+            let units = view.units_under(&paths)?;
             Some(units.into_iter().collect())
         }
         None => None,
@@ -507,10 +511,7 @@ pub fn mark(context: &Context, options: &MarkOptions<'_>) -> eyre::Result<()> {
             review.mark(&view, &units, verdict)?;
             units
         } else {
-            let paths: Vec<String> = files
-                .iter()
-                .map(|path| context.repository_path(path))
-                .collect::<eyre::Result<_>>()?;
+            let paths = context.repository_paths(&review, files)?;
             review.mark_files(&view, &paths, verdict)?
         };
         return print_marked(context, &review, verdict, marked);

@@ -1765,7 +1765,7 @@ impl Changes<'_> {
     }
 
     /// Returns every unit of the files at `paths`, or below them when a path is a directory,
-    /// matching both the head and the base path of renamed files. An empty path is the
+    /// matching both the head and the base path of renamed files. The path `.` is the
     /// repository's root.
     ///
     /// # Errors
@@ -1775,7 +1775,7 @@ impl Changes<'_> {
         let matches = |path: &str| {
             paths
                 .iter()
-                .any(|node| node.is_empty() || crate::tree::is_under(path, node))
+                .any(|node| node == "." || crate::tree::is_under(path, node))
         };
         let units: Vec<UnitId> = self
             .diff

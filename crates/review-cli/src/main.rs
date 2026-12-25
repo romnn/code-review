@@ -9,6 +9,7 @@ mod render;
 
 use std::path::PathBuf;
 
+use clap::builder::NonEmptyStringValueParser;
 use clap::{Parser, Subcommand, ValueEnum};
 use color_eyre::eyre;
 
@@ -143,7 +144,7 @@ enum Command {
         #[arg(long)]
         step: Option<usize>,
         /// Only this file, or the files below this directory.
-        #[arg(long)]
+        #[arg(long, value_name = "PATH", value_parser = NonEmptyStringValueParser::new())]
         file: Option<String>,
         /// Expand formatting-only, moved and noise units instead of collapsing them.
         #[arg(long)]
@@ -175,7 +176,7 @@ enum Command {
         category: Option<commands::Category>,
         /// Mark every unit of this file, or of every file below this directory, in the current
         /// revision instead; repeatable.
-        #[arg(long = "file", value_name = "PATH")]
+        #[arg(long = "file", value_name = "PATH", value_parser = NonEmptyStringValueParser::new())]
         files: Vec<String>,
         /// The revision the marks of --category or --file are for, `3@<tag>` as `cr show`
         /// prints it; refused when it is not the current one.

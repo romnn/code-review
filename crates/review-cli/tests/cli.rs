@@ -302,6 +302,16 @@ fn show_at_the_limit_shows_the_recorded_revision() -> eyre::Result<()> {
     Ok(())
 }
 
+/// Writes each of `files`, a path and its text, below `repo`.
+fn write_files(repo: &Path, files: &[(&str, &str)]) -> eyre::Result<()> {
+    for (path, text) in files {
+        let path = repo.join(path);
+        std::fs::create_dir_all(path.parent().unwrap_or(repo))?;
+        std::fs::write(path, text)?;
+    }
+    Ok(())
+}
+
 /// Creates a repository with `base` files on `main` and `changed` files on `feature`.
 fn repo_with_change(
     files: &[(&str, &str)],
@@ -310,15 +320,11 @@ fn repo_with_change(
     let repo_dir = tempfile::tempdir()?;
     let repo = repo_dir.path();
     git(repo, &["init", "--quiet", "--initial-branch=main"])?;
-    for (path, text) in files {
-        std::fs::write(repo.join(path), text)?;
-    }
+    write_files(repo, files)?;
     git(repo, &["add", "--all"])?;
     git(repo, &["commit", "--quiet", "-m", "base"])?;
     git(repo, &["checkout", "--quiet", "-b", "feature"])?;
-    for (path, text) in changed {
-        std::fs::write(repo.join(path), text)?;
-    }
+    write_files(repo, changed)?;
     git(repo, &["add", "--all"])?;
     git(
         repo,
@@ -715,35 +721,7 @@ fn mark_file_covers_a_file_or_directory() -> eyre::Result<()> {
     assert_eq!(status["total"]["accepted"], 2);
     assert_eq!(status["total"]["new"], 1);
 
-    // A path is taken from the directory `cr` runs in, as a shell completes it there.
-    let absolute = repo.join("src/app").display().to_string();
-    for (directory, path, units) in [
-        ("", "src/", 2),
-        ("", "./src/b.rs", 1),
-        ("", ".", 3),
-        ("src", "app/", 1),
-        ("src", "../c.rs", 1),
-        ("src/app", "..", 2),
-        ("src", &absolute, 1),
-    ] {
-        let directory = repo.join(directory);
-        let mark = ["mark", "--file", path, "--revision", "1", "seen"];
-        let marked = cr_json_in(&directory, data, &key, &mark)?;
-        assert_eq!(
-            marked["marked"].as_array().map(Vec::len),
-            Some(units),
-            "{path}"
-        );
-        let shown = cr_json_in(&directory, data, &key, &["show", "--file", path])?;
-        assert_eq!(shown_ids(&shown).len(), units, "{path}");
-    }
-
-    // A path without changes fails instead of marking or showing nothing.
-    let shown = cr_fails(repo, data, &["show", "--file", "docs", "--review", &key])?;
-    assert!(
-        shown.contains("no changed file at or below docs"),
-        "{shown}"
-    );
+    // A path without changes fails instead of marking nothing.
     cr_fails(
         repo,
         data,
@@ -758,6 +736,75 @@ fn mark_file_covers_a_file_or_directory() -> eyre::Result<()> {
             &key,
         ],
     )?;
+    Ok(())
+}
+
+/// `--file` takes a path from the directory `cr` runs in, as git does, whichever working tree of
+/// the clone that is in; elsewhere, where `--review` works too, it takes one from the root. It
+/// never takes in more than the path names.
+#[test]
+fn a_file_is_named_from_the_directory_cr_runs_in() -> eyre::Result<()> {
+    let files = [
+        ("a.rs", "a\n"),
+        ("src/a.rs", "a\n"),
+        ("src/app/b.rs", "b\n"),
+    ];
+    let repo_dir = repo_with_change(&[("keep.txt", "keep\n")], &files)?;
+    let other_dir = repo_with_change(&files, &[])?;
+    let data_dir = tempfile::tempdir()?;
+    let (repo, data) = (repo_dir.path(), data_dir.path());
+    let key = open_range(repo, data)?;
+    let linked_dir = tempfile::tempdir()?;
+    let linked = linked_dir.path().join("linked");
+    let target = linked.display().to_string();
+    git(repo, &["worktree", "add", "--quiet", "--detach", &target])?;
+
+    let (root, src) = (repo.to_owned(), repo.join("src"));
+    for (directory, path, named) in [
+        (&root, "src/", &["src/a.rs", "src/app/b.rs"][..]),
+        (&root, "./a.rs", &["a.rs"]),
+        (&root, ".", &["a.rs", "src/a.rs", "src/app/b.rs"]),
+        (&src, "a.rs", &["src/a.rs"]),
+        (&src, "app/", &["src/app/b.rs"]),
+        (&src, "../a.rs", &["a.rs"]),
+        (&linked.join("src"), "a.rs", &["src/a.rs"]),
+        (&other_dir.path().join("src"), "a.rs", &["a.rs"]),
+        (&data.to_owned(), "src/app", &["src/app/b.rs"]),
+    ] {
+        let shown = cr_json_in(directory, data, &key, &["show", "--file", path])?;
+        let mut paths: Vec<&str> = shown["steps"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|step| step["units"].as_array())
+            .flatten()
+            .filter_map(|unit| unit["location"]["path"].as_str())
+            .collect();
+        paths.sort_unstable();
+        assert_eq!(paths, named, "{path} in {}", directory.display());
+    }
+    for (path, error) in [
+        ("docs", "no changed file at or below src/docs"),
+        ("../../a.rs", "not a path below the repository's root"),
+        ("/a.rs", "not a path below the repository's root"),
+        ("", "a value is required"),
+    ] {
+        let args = ["show", "--file", path, "--review", &key];
+        let shown = cr_fails(&src, data, &args)?;
+        assert!(shown.contains(error), "{shown}");
+    }
+
+    let mark = ["mark", "--file", "a.rs", "--revision", "1", "seen"];
+    cr_json_in(&src, data, &key, &mark)?;
+    let status = cr_json_in(repo, data, &key, &["status"])?;
+    let seen: Vec<&str> = status["files"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|file| file["counts"]["reviewed"] == 1)
+        .filter_map(|file| file["path"].as_str())
+        .collect();
+    assert_eq!(seen, ["src/a.rs"]);
     Ok(())
 }
 
