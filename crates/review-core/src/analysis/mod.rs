@@ -77,7 +77,9 @@ impl<'a> Checkpoints<'a> {
 /// with [`EditKind::Rewrap`] in comments.
 /// Version 26 proves a change of a plain string's quotes formatting, and makes it
 /// [`EditKind::Layout`] in edit scripts; 25 was written only by development builds.
-pub const ANALYSIS_FORMAT: u32 = 26;
+/// Version 27 keeps the line break after a Markdown line that marks a block, such as
+/// `[!WARNING]`.
+pub const ANALYSIS_FORMAT: u32 = 27;
 
 /// How the lines of a file's two versions are aligned to cut its changes into chunks.
 ///

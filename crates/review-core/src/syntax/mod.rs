@@ -2299,7 +2299,7 @@ fn python_value(parent: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use indoc::indoc;
+    use indoc::{formatdoc, indoc};
 
     use super::*;
 
@@ -5028,6 +5028,52 @@ mod tests {
             since_review(item),
             since_review("Read the items 1) first.\n")
         );
+    }
+
+    /// Joining the line that marks a block with its text unmakes the block, so it is formatting
+    /// neither for the per-chunk proof nor since a review, while other lines still wrap.
+    #[test]
+    fn markdown_keeps_the_break_after_a_line_that_marks_a_block() {
+        let chunk = |text: &str| parse(Language::Markdown, text).unwrap().canonical.unwrap();
+        let since_review = |text: &str| since_review_canonical(Language::Markdown, text).unwrap();
+        for marker in [
+            "[!WARNING]",
+            "[!custom-type]- Folded",
+            "[^limit]:",
+            ":::danger",
+            r#"!!! warning "Deployment""#,
+            "{% note %}",
+            "{notice}",
+        ] {
+            for text in ["Never run this.", "(Never run this.)"] {
+                let block = formatdoc! {"
+                    > {marker}
+                    > {text}
+                "};
+                let joined = formatdoc! {"
+                    > {marker} {text}
+                "};
+                assert_ne!(chunk(&block), chunk(&joined), "{joined}");
+                assert_ne!(since_review(&block), since_review(&joined), "{joined}");
+            }
+        }
+        for line in [
+            "Never run this",
+            "[![build](state.svg)](runs)",
+            "[!WARNING](alerts.md) is documented",
+        ] {
+            let wrapped = formatdoc! {"
+                > [!WARNING]
+                > {line}
+                > in production.
+            "};
+            let joined = formatdoc! {"
+                > [!WARNING]
+                > {line} in production.
+            "};
+            assert_eq!(chunk(&wrapped), chunk(&joined), "{joined}");
+            assert_eq!(since_review(&wrapped), since_review(&joined), "{joined}");
+        }
     }
 
     #[test]

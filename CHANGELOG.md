@@ -13,6 +13,9 @@
 - **Space in the whole file never approves lines you have not seen.** The view `=` opens shows the
   new version only, yet Space there approved hunks that remove or replace lines. It now opens such
   a hunk in the diff instead, where you can approve it.
+- **A broken Markdown alert is no longer approved as reformatting.** Joining `[!WARNING]` with the
+  text on the next line turns GitHub's warning box into a plain quote, and the same goes for
+  containers such as `:::danger`. Such a change now stays open for review.
 
 ## v0.4.1
 

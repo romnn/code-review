@@ -201,12 +201,12 @@ fn words(text: &str, root: Node<'_>) -> Option<Vec<Word>> {
     prose(&mut words, copied..text.len());
     // A space, or a line break alone that the proof's rule takes for one.
     let soft = |before: &Range<usize>, after: &Range<usize>| {
-        let gap = text.get(before.end..after.start).unwrap_or_default();
-        let last = text
-            .get(..before.end)
-            .and_then(|text| text.chars().next_back());
-        let next = text.get(after.start..).and_then(|text| text.chars().next());
-        gap == " " || (matches!(gap, "\n" | "\r\n") && is_soft(last, next, Breaks::BeforeWords))
+        let gap = before.end..after.start;
+        match text.get(gap.clone()) {
+            Some(" ") => true,
+            Some("\n" | "\r\n") => is_soft(text, gap, Breaks::BeforeWords),
+            _ => false,
+        }
     };
     Some(
         words
@@ -373,8 +373,7 @@ fn soft_breaks(source: &str, range: Range<usize>, breaks: Breaks) -> Option<Vec<
         let newline = range.start + offset;
         let before = source.get(..newline)?;
         let before = before.strip_suffix('\r').unwrap_or(before);
-        let next = source.get(newline + 1..)?.chars().next();
-        if before.len() >= copied && is_soft(before.chars().next_back(), next, breaks) {
+        if before.len() >= copied && is_soft(source, before.len()..newline + 1, breaks) {
             output.extend_from_slice(source.get(copied..before.len())?.as_bytes());
             output.push(b' ');
             copied = newline + 1;
@@ -384,14 +383,40 @@ fn soft_breaks(source: &str, range: Range<usize>, breaks: Breaks) -> Option<Vec<
     Some(output)
 }
 
-/// Whether a line break between the characters `before` and `after`, a CRLF's `\r` left out, is
-/// a soft break that `breaks` takes for a space: it follows a word, not whitespace or a
-/// backslash, and a word follows it, or an opening parenthesis where `breaks` says so.
-fn is_soft(before: Option<char>, after: Option<char>, breaks: Breaks) -> bool {
-    let follows_word =
-        before.is_some_and(|character| !character.is_whitespace() && character != '\\');
-    let opens = after.is_some_and(|character| {
+/// Whether the line break `gap` of the paragraph `text` is a soft break that `breaks` takes for a
+/// space: it follows a word, not whitespace, a backslash or a line that marks a block, and a
+/// word follows it, or an opening parenthesis where `breaks` says so.
+fn is_soft(text: &str, gap: Range<usize>, breaks: Breaks) -> bool {
+    let (Some(before), Some(after)) = (text.get(..gap.start), text.get(gap.end..)) else {
+        return false;
+    };
+    let follows_word = before
+        .chars()
+        .next_back()
+        .is_some_and(|character| !character.is_whitespace() && character != '\\');
+    let opens = after.chars().next().is_some_and(|character| {
         character.is_alphabetic() || (breaks == Breaks::AlsoBeforeParentheses && character == '(')
     });
-    follows_word && opens
+    follows_word && opens && !before.lines().next_back().is_some_and(marks_block)
+}
+
+/// Whether a line, which the grammar reads as prose of a paragraph, marks a block to a renderer
+/// that extends Markdown, so that text joined to it unmakes the block or becomes part of its
+/// title.
+fn marks_block(line: &str) -> bool {
+    let line = line.trim();
+    // GitHub's alerts and Obsidian's callouts, `[!WARNING]`, but not the link `[!WARNING](…)`.
+    let alert = line
+        .strip_prefix("[!")
+        .and_then(|marker| marker.split_once(']'))
+        .is_some_and(|(kind, rest)| {
+            kind.starts_with(char::is_alphabetic) && !rest.starts_with(['(', '['])
+        });
+    // A footnote's definition, `[^1]:`.
+    let footnote = line.starts_with("[^") && line.ends_with("]:");
+    // A container of Docusaurus or Pandoc, `:::danger`, or an admonition of MkDocs, `!!! note`.
+    let container = line.starts_with(":::") || line.starts_with("!!!");
+    // A tag of Liquid, Hugo or Kramdown, `{% note %}`, or an expression of MDX, `{notice}`.
+    let tag = line.starts_with('{') && line.ends_with('}');
+    alert || footnote || container || tag
 }

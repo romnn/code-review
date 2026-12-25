@@ -464,7 +464,9 @@ Insertion"; TypeScript has no specification, so its rules come from the TypeScri
 **Markdown** uses the block and inline grammars to identify ordinary paragraphs, including
 paragraphs in lists and block quotes. The proof treats a soft line break between prose and an
 alphabetic continuation as a single space, as ordinary HTML rendering does. It preserves
-other blocks, hard line breaks and inline markup. Raw HTML can change how whitespace renders,
+other blocks, hard line breaks and inline markup, and the break after a line that marks a block
+to a renderer that extends Markdown, such as `[!WARNING]`, `:::danger` or `{% note %}`, which the
+grammar reads as prose. Raw HTML can change how whitespace renders,
 so a file containing it stays unproven. The proof applies to Markdown files and leaves other
 formats such as MDX unproven. [CommonMark soft line breaks](https://spec.commonmark.org/0.31.2/#soft-line-breaks)
 - Literals: basic, literal and multi-line strings, quoted keys, bare keys, numbers, booleans,
