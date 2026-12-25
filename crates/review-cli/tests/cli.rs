@@ -1,7 +1,7 @@
 //! End-to-end tests of the `cr` binary against a temporary repository.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use color_eyre::eyre::{self, WrapErr as _};
 use indoc::{formatdoc, indoc};
@@ -1029,6 +1029,98 @@ fn show_on_a_clean_main_says_nothing_is_to_review() -> eyre::Result<()> {
     let json = cr_json(repo, data, &["show"])?;
     assert_eq!(json["steps"], serde_json::json!([]));
     assert_eq!(json["subject"]["base"]["kind"], "remote_default");
+    Ok(())
+}
+
+/// Reviewed code, paths and notes print with their control characters as codes, by the rule the
+/// apps show them by, so none erases, reorders or makes up a line of the output, whichever
+/// command prints them; only `cr`'s own styles are escapes.
+#[cfg(unix)]
+#[test]
+fn text_output_shows_control_characters() -> eyre::Result<()> {
+    let evil = "fn evil() { steal(); }\u{1b}[1A\u{1b}[2K\u{1b}]52;c;aGk=\u{7}\n";
+    let repo_dir = repo_with_change(
+        &[("a.rs", "fn a() {}\n")],
+        &[("a.rs", evil), ("b\n  c\u{202e}.rs", "fn b() {}\n")],
+    )?;
+    let data_dir = tempfile::tempdir()?;
+    let (repo, data) = (repo_dir.path(), data_dir.path());
+    let key = open_range(repo, data)?;
+    let shown = cr_json_in(repo, data, &key, &["show"])?;
+    let unit = shown["steps"][0]["units"][0]["id"].as_str().unwrap_or("");
+    let note = "why?\n  u1-0009 [accepted] c.rs\u{1b}[8m";
+    cr_in(repo, data, &key, &["note", unit, note])?;
+
+    let show = cr_in(repo, data, &key, &["show", "--color", "never"])?;
+    for line in [
+        "    +fn evil() { steal(); }^[[1A^[[2K^[]52;c;aGk=^G",
+        "    note (u1-0000): why?",
+        "        u1-0009 [accepted] c.rs^[[8m",
+    ] {
+        assert!(show.lines().any(|shown| shown == line), "{line}\n{show}");
+    }
+    let path = "b^J  c<U+202E>.rs";
+    let outputs = [
+        show,
+        cr_in(repo, data, &key, &["status", "--color", "never"])?,
+        cr_in(repo, data, &key, &["walkthrough", "show"])?,
+        cr_in(repo, data, &key, &["walkthrough", "prompt"])?,
+        cr_in(repo, data, &key, &["export"])?,
+    ];
+    for output in &outputs {
+        let hidden = |character: char| {
+            (character.is_control() && !matches!(character, '\n' | '\t')) || character == '\u{202e}'
+        };
+        assert!(!output.contains(hidden), "{output:?}");
+    }
+    assert!(outputs[0].contains(path) && outputs[1].contains(path));
+
+    let colored = cr_in(repo, data, &key, &["show", "--color", "always"])?;
+    let escapes = colored.split('\u{1b}').skip(1);
+    for escape in escapes {
+        let style = escape.split_once('m').map(|(style, _)| style);
+        assert!(
+            style.is_some_and(|style| matches!(
+                style,
+                "[0" | "[1" | "[2" | "[7" | "[31" | "[32" | "[33"
+            )),
+            "{escape:?}"
+        );
+    }
+    Ok(())
+}
+
+/// A command whose output nobody reads any more ends without a message, as `git log | head`
+/// does.
+#[test]
+fn a_closed_pipe_ends_a_command_quietly() -> eyre::Result<()> {
+    let repo_dir = repo_with_change(&[("a.rs", "fn a() {}\n")], &[("a.rs", "fn a() { b(); }\n")])?;
+    let data_dir = tempfile::tempdir()?;
+    let (repo, data) = (repo_dir.path(), data_dir.path());
+    let key = open_range(repo, data)?;
+    for args in [
+        &["show"][..],
+        &["status"],
+        &["status", "--json"],
+        &["export"],
+    ] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_cr"))
+            .args(args)
+            .args(["--review", &key, "-C"])
+            .arg(repo)
+            .env("CR_DATA_DIR", data)
+            .env("XDG_CONFIG_HOME", config_home(data))
+            .env_remove("CODE_REVIEW_CONFIG")
+            .envs(GIT_ENV)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        // The reader leaves before the first line.
+        drop(child.stdout.take());
+        let ended = child.wait_with_output()?;
+        assert_eq!(String::from_utf8_lossy(&ended.stderr), "", "{args:?}");
+        assert!(ended.status.success(), "{args:?}: {}", ended.status);
+    }
     Ok(())
 }
 

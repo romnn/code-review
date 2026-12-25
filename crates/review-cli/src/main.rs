@@ -3,6 +3,7 @@
 mod app;
 mod commands;
 mod config;
+mod output;
 mod reference;
 mod render;
 
@@ -258,11 +259,18 @@ fn main() -> eyre::Result<()> {
     };
     app::refuse_with_command(&cli.app)?;
     let context = commands::Context::new(&cli.options)?;
+    match run(&context, command) {
+        Err(err) if output::reader_left(&err) => Ok(()),
+        ended => ended,
+    }
+}
+
+fn run(context: &commands::Context, command: Command) -> eyre::Result<()> {
     match command {
         Command::Open { target, worktree } => {
-            commands::open(&context, target.as_deref(), worktree.as_deref())
+            commands::open(context, target.as_deref(), worktree.as_deref())
         }
-        Command::Status { revision } => commands::status(&context, revision.as_ref()),
+        Command::Status { revision } => commands::status(context, revision.as_ref()),
         Command::Show {
             unreviewed,
             step,
@@ -270,7 +278,7 @@ fn main() -> eyre::Result<()> {
             expand,
             revision,
         } => commands::show(
-            &context,
+            context,
             &commands::ShowOptions {
                 unreviewed,
                 step,
@@ -286,7 +294,7 @@ fn main() -> eyre::Result<()> {
             files,
             revision,
         } => commands::mark(
-            &context,
+            context,
             &commands::MarkOptions {
                 args: &args,
                 committed,
@@ -295,19 +303,19 @@ fn main() -> eyre::Result<()> {
                 revision: revision.as_ref(),
             },
         ),
-        Command::Note { unit, text } => commands::note(&context, &unit, &text.join(" ")),
+        Command::Note { unit, text } => commands::note(context, &unit, &text.join(" ")),
         Command::Export { format, revision } => {
-            commands::export(&context, format, revision.as_ref())
+            commands::export(context, format, revision.as_ref())
         }
         Command::Walkthrough { command } => match command {
-            WalkthroughCommand::Prompt => commands::walkthrough_prompt(&context),
-            WalkthroughCommand::Import { file } => commands::walkthrough_import(&context, &file),
+            WalkthroughCommand::Prompt => commands::walkthrough_prompt(context),
+            WalkthroughCommand::Import { file } => commands::walkthrough_import(context, &file),
             WalkthroughCommand::Show { revision } => {
-                commands::walkthrough_show(&context, revision.as_ref())
+                commands::walkthrough_show(context, revision.as_ref())
             }
         },
-        Command::Drop { review } => commands::drop_review(&context, &review),
-        Command::Watch { interval, count } => commands::watch(&context, interval, count),
+        Command::Drop { review } => commands::drop_review(context, &review),
+        Command::Watch { interval, count } => commands::watch(context, interval, count),
     }
 }
 

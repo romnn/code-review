@@ -16,6 +16,10 @@
 - **A broken Markdown alert is no longer approved as reformatting.** Joining `[!WARNING]` with the
   text on the next line turns GitHub's warning box into a plain quote, and the same goes for
   containers such as `:::danger`. Such a change now stays open for review.
+- **`cr`'s commands show control characters as codes.** An escape sequence in reviewed code, a path
+  or a note could erase lines of `cr show`'s output on a terminal or write to the clipboard. It
+  now prints as the apps show it, such as `^[[2K` or `<U+202E>`; `--json` has the text as it is.
+- **`cr show | head` ends quietly.** A command whose reader stopped reading ended in a crash report.
 
 ## v0.4.1
 
