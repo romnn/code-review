@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::Error;
 use crate::git::fetch::FetchRepo;
-use crate::git::{BranchIdentity, Remote, Repo};
+use crate::git::{BranchIdentity, Repo};
 use crate::ids::ObjectId;
 
 /// How long a `gh` command that the caller gave no time limit may take.
@@ -460,28 +460,24 @@ pub(crate) fn matching_remote(
     name: &str,
 ) -> Result<Option<String>, Error> {
     let wanted = format!("{owner}/{name}").to_lowercase();
+    let matches = |url: &str| {
+        RemoteLocation::of(url).is_some_and(|location| {
+            let path = location.path.trim_end_matches('/');
+            let path = path.strip_suffix(".git").unwrap_or(path).to_lowercase();
+            let named = path == wanted || path.ends_with(&format!("/{wanted}"));
+            named && canonical_host(location.host) == canonical_host(host)
+        })
+    };
     // A URL as configured counts as well as as rewritten, so a remote whose `insteadOf`
     // shorthand names the forge matches, and so does one rewritten to a mirror of it.
-    let configured = repo.remotes()?;
-    let mut rewritten = Vec::with_capacity(configured.len());
-    for Remote { name, url } in &configured {
-        rewritten.push(Remote {
-            name: name.clone(),
-            url: repo.rewritten_url(url)?,
-        });
-    }
-    for remote in rewritten.into_iter().chain(configured) {
-        let Some(location) = RemoteLocation::of(&remote.url) else {
-            continue;
-        };
-        let path = location.path.trim_end_matches('/');
-        let path = path.strip_suffix(".git").unwrap_or(path).to_lowercase();
-        let named = path == wanted || path.ends_with(&format!("/{wanted}"));
-        if canonical_host(location.host) == canonical_host(host) && named {
-            return Ok(Some(remote.name));
+    let remotes = repo.remotes()?;
+    for remote in &remotes {
+        if matches(&repo.fetch_url(&remote.name)?) {
+            return Ok(Some(remote.name.clone()));
         }
     }
-    Ok(None)
+    let configured = remotes.into_iter().find(|remote| matches(&remote.url));
+    Ok(configured.map(|remote| remote.name))
 }
 
 /// Where a remote's URL points: its host and the path on it.
@@ -651,6 +647,29 @@ mod tests {
         assert_eq!(
             matching_remote(&short_git, "github.com", "owner", "repo")?.as_deref(),
             Some("origin")
+        );
+        Ok(())
+    }
+
+    /// The remote that fetches from the repository matches, not one that only pushes there or
+    /// whose URL is another remote's name, and one without a URL is in nobody's way.
+    #[test]
+    fn a_remote_matches_by_the_url_it_fetches_from() -> color_eyre::eyre::Result<()> {
+        let repo = crate::testing::committed(&[("a.txt", "a\n")])?;
+        for (name, url) in [
+            ("a-backup", "upstream"),
+            ("a-fork", "https://github.com/me/repo.git"),
+            ("a-fork", "https://github.com/owner/repo.git"),
+            ("a-off", ""),
+            ("upstream", "https://github.com/owner/repo.git"),
+        ] {
+            let key = format!("remote.{name}.url");
+            crate::testing::git(repo.path(), &["config", "--add", &key, url])?;
+        }
+        let git = Repo::discover(repo.path())?;
+        assert_eq!(
+            matching_remote(&git, "github.com", "owner", "repo")?.as_deref(),
+            Some("upstream")
         );
         Ok(())
     }

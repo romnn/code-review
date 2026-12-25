@@ -22,7 +22,7 @@ mod snapshot;
 mod state;
 mod version;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -308,7 +308,7 @@ pub struct RefEntry {
 pub struct Remote {
     /// The remote's name, such as `origin`.
     pub name: String,
-    /// A URL it is configured with.
+    /// The URL it is configured to fetch from.
     pub url: String,
 }
 
@@ -1656,8 +1656,8 @@ impl Repo {
         Ok(origin.or(remotes.first()).map(|remote| remote.name.clone()))
     }
 
-    /// Lists the remotes that have a URL, by name, with their URLs as configured, before any
-    /// `insteadOf` rewrite, which [`Self::rewritten_url`] applies.
+    /// Lists the remotes that have a URL, by name, with the one git fetches from as configured,
+    /// before any `insteadOf` rewrite, which [`Self::fetch_url`] applies.
     ///
     /// They come from the configuration, since `git remote` also lists a remote that only has
     /// other settings, such as a `remote.origin.prune` for every repository.
@@ -1669,36 +1669,42 @@ impl Repo {
         // `git config --get-regexp` exits with 1 when nothing matches.
         let output = Self::run_command_with_paths(
             self.command(),
-            &["config", "-z", "--get-regexp", r"^remote\..*\.url$"],
+            &["config", "-z", "--get-regexp", r"^remote\..+\.url$"],
             [],
             &[0, 1],
         )?;
-        // Records of `key NL value NUL`, with the remote's name, which may hold dots, between
-        // `remote.` and `.url`.
-        let mut remotes: Vec<Remote> = output
-            .stdout
-            .split(|&byte| byte == 0)
-            .filter_map(|record| {
-                let text = std::str::from_utf8(record).ok()?;
+        let mut urls: BTreeMap<String, String> = BTreeMap::new();
+        for record in output.stdout.split(|&byte| byte == 0) {
+            // A record is `key NL value`, with the remote's name, which may hold dots, between
+            // `remote.` and `.url`.
+            let Some((name, url)) = std::str::from_utf8(record).ok().and_then(|text| {
                 let (key, url) = text.split_once('\n')?;
-                let name = key.strip_prefix("remote.")?.strip_suffix(".url")?;
-                (!url.is_empty()).then(|| Remote {
-                    name: name.to_owned(),
-                    url: url.to_owned(),
-                })
-            })
-            .collect();
-        remotes.sort_by(|one, other| one.name.cmp(&other.name));
-        Ok(remotes)
+                Some((key.strip_prefix("remote.")?.strip_suffix(".url")?, url))
+            }) else {
+                continue;
+            };
+            // Git fetches from a remote's first URL and only pushes to the others, and an empty
+            // one takes back those before it.
+            if url.is_empty() {
+                urls.remove(name);
+            } else {
+                urls.entry(name.to_owned())
+                    .or_insert_with(|| url.to_owned());
+            }
+        }
+        Ok(urls
+            .into_iter()
+            .map(|(name, url)| Remote { name, url })
+            .collect())
     }
 
-    /// Returns the URL git fetches from for `url`, after any `insteadOf` rewrite.
+    /// Returns the URL git fetches the remote `name` from, after any `insteadOf` rewrite.
     ///
     /// # Errors
     ///
     /// Returns an error when git fails.
-    pub(crate) fn rewritten_url(&self, url: &str) -> Result<String, Error> {
-        self.run_text(["ls-remote", "--get-url", "--", url])
+    pub(crate) fn fetch_url(&self, name: &str) -> Result<String, Error> {
+        self.run_text(["ls-remote", "--get-url", "--", name])
     }
 
     /// Returns the value of the git configuration `key` for the repository, such as
