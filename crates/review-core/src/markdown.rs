@@ -202,11 +202,9 @@ fn words(text: &str, root: Node<'_>) -> Option<Vec<Word>> {
     // A space, or a line break alone that the proof's rule takes for one.
     let soft = |before: &Range<usize>, after: &Range<usize>| {
         let gap = text.get(before.end..after.start).unwrap_or_default();
-        let last = text
-            .get(..before.end)
-            .and_then(|text| text.chars().next_back());
-        let next = text.get(after.start..).and_then(|text| text.chars().next());
-        gap == " " || (matches!(gap, "\n" | "\r\n") && is_soft(last, next, Breaks::BeforeWords))
+        let (before, after) = (text.get(..before.end), text.get(after.start..));
+        let (before, after) = (before.unwrap_or_default(), after.unwrap_or_default());
+        gap == " " || (matches!(gap, "\n" | "\r\n") && is_soft(before, after, Breaks::BeforeWords))
     };
     Some(
         words
@@ -373,8 +371,8 @@ fn soft_breaks(source: &str, range: Range<usize>, breaks: Breaks) -> Option<Vec<
         let newline = range.start + offset;
         let before = source.get(..newline)?;
         let before = before.strip_suffix('\r').unwrap_or(before);
-        let next = source.get(newline + 1..)?.chars().next();
-        if before.len() >= copied && is_soft(before.chars().next_back(), next, breaks) {
+        let after = source.get(newline + 1..)?;
+        if before.len() >= copied && is_soft(before, after, breaks) {
             output.extend_from_slice(source.get(copied..before.len())?.as_bytes());
             output.push(b' ');
             copied = newline + 1;
@@ -384,14 +382,30 @@ fn soft_breaks(source: &str, range: Range<usize>, breaks: Breaks) -> Option<Vec<
     Some(output)
 }
 
-/// Whether a line break between the characters `before` and `after`, a CRLF's `\r` left out, is
-/// a soft break that `breaks` takes for a space: it follows a word, not whitespace or a
-/// backslash, and a word follows it, or an opening parenthesis where `breaks` says so.
-fn is_soft(before: Option<char>, after: Option<char>, breaks: Breaks) -> bool {
-    let follows_word =
-        before.is_some_and(|character| !character.is_whitespace() && character != '\\');
-    let opens = after.is_some_and(|character| {
+/// Whether the line break of a paragraph between the text `before` and `after` it, a CRLF's `\r`
+/// left out, is a soft break that `breaks` takes for a space: it follows a word, not whitespace,
+/// a backslash or a line that marks a block, and a word follows it, or an opening parenthesis
+/// where `breaks` says so.
+fn is_soft(before: &str, after: &str, breaks: Breaks) -> bool {
+    let follows_word = before
+        .chars()
+        .next_back()
+        .is_some_and(|character| !character.is_whitespace() && character != '\\');
+    let opens = after.chars().next().is_some_and(|character| {
         character.is_alphabetic() || (breaks == Breaks::AlsoBeforeParentheses && character == '(')
     });
-    follows_word && opens
+    follows_word && opens && !before.lines().next_back().is_some_and(marks_block)
+}
+
+/// Whether a paragraph's line marks a block to a renderer that extends Markdown, which looks for
+/// the marker alone on its line: an alert such as `[!WARNING]`, a container such as `:::danger`,
+/// or a template tag such as `{% note %}`.
+///
+/// The grammar reads such a line as prose of the paragraph.
+fn marks_block(line: &str) -> bool {
+    let line = line.trim();
+    line.strip_prefix("[!")
+        .is_some_and(|kind| kind.starts_with(char::is_alphabetic))
+        || line.starts_with(":::")
+        || (line.starts_with('{') && line.ends_with('}'))
 }

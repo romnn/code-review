@@ -5030,6 +5030,70 @@ mod tests {
         );
     }
 
+    /// Joining the line that marks a block with its text unmakes the block, so it is formatting
+    /// neither for the per-chunk proof nor since a review, while the block's prose still wraps.
+    #[test]
+    fn markdown_keeps_the_break_after_a_line_that_marks_a_block() {
+        let proven = |before: &str, after: &str| {
+            let since_review = |text| since_review_canonical(Language::Markdown, text);
+            let chunk = equivalent(Language::Markdown, before, after);
+            assert_eq!(since_review(before) == since_review(after), chunk);
+            chunk
+        };
+        for (block, joined) in [
+            (
+                indoc! {"
+                    > [!WARNING]
+                    > Never run this against production.
+                "},
+                indoc! {"
+                    > [!WARNING] Never run this against production.
+                "},
+            ),
+            (
+                indoc! {"
+                    :::danger
+                    Never run this against production.
+                "},
+                indoc! {"
+                    :::danger Never run this against production.
+                "},
+            ),
+            (
+                indoc! {"
+                    {% note %}
+                    Never run this against production.
+                "},
+                indoc! {"
+                    {% note %} Never run this against production.
+                "},
+            ),
+        ] {
+            assert!(!proven(block, joined), "{joined}");
+        }
+        assert!(proven(
+            indoc! {"
+                > [!WARNING]
+                > Never run this against production.
+            "},
+            indoc! {"
+                > [!WARNING]
+                > Never run this
+                > against production.
+            "},
+        ));
+        // A badge that starts a line marks no block.
+        assert!(proven(
+            indoc! {"
+                [![build](state.svg)](runs)
+                shows the state.
+            "},
+            indoc! {"
+                [![build](state.svg)](runs) shows the state.
+            "},
+        ));
+    }
+
     #[test]
     fn markdown_preserves_markup_and_paragraph_boundaries() {
         for (before, after) in [
