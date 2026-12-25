@@ -1,8 +1,8 @@
 Third-party notices for PDF previews in cr
 
-cr uses pdfium-wasm v0.2.0 under the MIT license. It embeds the WebAssembly
-module distributed with that tag, with the notices from module/licenses/.
-Wasmtime and Cranelift v51.0.1 run and compile the module.
+cr uses pdfium-wasm v0.2.1 under the MIT license. It embeds the WebAssembly
+module distributed with that release, with the notices from module/licenses/.
+Wasmtime and Cranelift v51.0.2 run and compile the module.
 
 Portions of this software are copyright © The FreeType Project (www.freetype.org).
 All rights reserved.

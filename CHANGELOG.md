@@ -8,6 +8,8 @@
 - **`cr` works with git 2.34 and newer.** It failed with `unknown option` on a git before 2.40, such
   as that of Ubuntu 22.04 or Debian 12. It now uses the options the installed git has, and says
   which version to install when that is too old.
+- **The PDF sandbox has wasmtime's latest security fixes.** wasmtime 51.0.2, which runs it, fixes
+  RUSTSEC-2026-0691, RUSTSEC-2026-0692 and RUSTSEC-2026-0693.
 
 ## v0.4.1
 
