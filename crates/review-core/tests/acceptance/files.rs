@@ -1,6 +1,6 @@
 //! File units, renames, noise and working-tree snapshots.
 
-use color_eyre::eyre::{self, OptionExt as _};
+use color_eyre::eyre;
 use googletest::prelude::*;
 use indoc::indoc;
 use review_core::analysis::{FileUnit, NoiseCategory, UnitKind};
@@ -520,6 +520,8 @@ fn a_capture_names_the_folders_git_may_not_look_into() -> eyre::Result<()> {
 #[test]
 fn a_file_name_that_is_not_utf_8_is_escaped() -> eyre::Result<()> {
     use std::os::unix::ffi::OsStrExt as _;
+
+    use color_eyre::eyre::OptionExt as _;
 
     let repo = TestRepo::new()?;
     repo.write("a.txt", "one\n")?;
