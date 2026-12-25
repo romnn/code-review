@@ -203,20 +203,20 @@ pub struct Shown<'a> {
     /// Its units in steps, as far as the options keep them.
     pub parts: &'a Partition,
     /// The notes on files it shows that lost their unit.
-    pub outdated_notes: Vec<OutdatedNote>,
+    pub outdated_notes: &'a [OutdatedNote],
     /// What the command recorded of the checkout before showing it, if it did.
     pub recorded: Option<&'a Recorded>,
 }
 
 /// Renders the steps of a partition with each unit's change, and the notes that lost theirs.
 pub fn show(page: &mut Page, shown: &Shown<'_>, expand: bool) -> eyre::Result<()> {
-    let &Shown {
+    let Shown {
         key,
         view,
         parts,
-        ref outdated_notes,
+        outdated_notes,
         recorded,
-    } = shown;
+    } = *shown;
     capture(page, recorded);
     let record = view.record();
     page.line(format_args!(
@@ -585,14 +585,14 @@ pub struct ShowJson<'a> {
     warnings: Vec<String>,
 }
 
-pub fn show_json<'a>(shown: &'a Shown<'a>) -> eyre::Result<ShowJson<'a>> {
-    let &Shown {
+pub fn show_json<'a>(shown: &Shown<'a>) -> eyre::Result<ShowJson<'a>> {
+    let Shown {
         key,
         view,
         parts,
-        ref outdated_notes,
+        outdated_notes,
         recorded,
-    } = shown;
+    } = *shown;
     let notes = view.notes();
     let steps = parts
         .steps

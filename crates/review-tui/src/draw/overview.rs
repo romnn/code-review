@@ -295,8 +295,8 @@ fn document(model: &Model, palette: &Palette, width: u16) -> Document {
     }
     for note in content.notes {
         document.wrapped(0, &plain(&note.origin.text), note.origin.color, false);
-        for line in note.text.text.lines() {
-            document.wrapped(2, &plain(line), note.text.color, false);
+        for line in note.lines {
+            document.wrapped(2, &plain(&line.text), line.color, false);
         }
     }
     section(&mut document, &content.revisions_title);

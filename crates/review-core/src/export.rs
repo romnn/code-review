@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 
 use crate::history::Verdict;
-use crate::ids::{ReviewKey, ReviewTag, RevisionNumber, Tagged, UnitId};
+use crate::ids::{ReviewKey, RevisionNumber, Tagged, UnitId};
 use crate::standing::Standing;
 use crate::view::{Location, NoteAttachment, RevisionView};
 
@@ -53,13 +53,16 @@ pub struct Export {
     pub outdated_notes: Vec<OutdatedNote>,
 }
 
-/// The notes of `view` that lost their unit, in the review tagged `tag`.
+/// Collects the flagged, accepted and annotated units of `view`.
 #[must_use]
-pub fn outdated_notes(view: &RevisionView<'_>, tag: ReviewTag) -> Vec<OutdatedNote> {
-    view.notes()
-        .into_iter()
-        .filter_map(|note| match note.attached {
-            NoteAttachment::File { path } => Some(OutdatedNote {
+pub fn export(view: &RevisionView<'_>, review: &ReviewKey) -> Export {
+    let tag = review.tag();
+    let mut notes: BTreeMap<UnitId, Vec<String>> = BTreeMap::new();
+    let mut outdated_notes = Vec::new();
+    for note in view.notes() {
+        match note.attached {
+            NoteAttachment::Unit { unit } => notes.entry(unit).or_default().push(note.text),
+            NoteAttachment::File { path } => outdated_notes.push(OutdatedNote {
                 path,
                 written_on: Tagged {
                     id: note.written_on,
@@ -67,19 +70,6 @@ pub fn outdated_notes(view: &RevisionView<'_>, tag: ReviewTag) -> Vec<OutdatedNo
                 },
                 text: note.text,
             }),
-            NoteAttachment::Unit { .. } => None,
-        })
-        .collect()
-}
-
-/// Collects the flagged, accepted and annotated units of `view`.
-#[must_use]
-pub fn export(view: &RevisionView<'_>, review: &ReviewKey) -> Export {
-    let tag = review.tag();
-    let mut notes: BTreeMap<UnitId, Vec<String>> = BTreeMap::new();
-    for note in view.notes() {
-        if let NoteAttachment::Unit { unit } = note.attached {
-            notes.entry(unit).or_default().push(note.text);
         }
     }
     let mut items: Vec<ExportItem> = view
@@ -113,7 +103,7 @@ pub fn export(view: &RevisionView<'_>, review: &ReviewKey) -> Export {
         review: review.as_str().to_owned(),
         revision: view.number(),
         items,
-        outdated_notes: outdated_notes(view, tag),
+        outdated_notes,
     }
 }
 

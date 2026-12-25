@@ -18994,7 +18994,10 @@ fn a_note_that_lost_its_hunk_still_shows() {
         let notes = crate::paint::overview::overview(host.model(), &palette).notes;
         notes
             .into_iter()
-            .map(|note| (note.origin.text, note.text.text))
+            .map(|note| {
+                let lines: Vec<String> = note.lines.into_iter().map(|line| line.text).collect();
+                (note.origin.text, lines)
+            })
             .collect::<Vec<_>>()
     };
 
@@ -19018,10 +19021,7 @@ fn a_note_that_lost_its_hunk_still_shows() {
     );
     let kept = [(
         "a.rs · u1-0000".to_owned(),
-        indoc! {"
-            must stay
-            positive"}
-        .to_owned(),
+        ["must stay", "positive"].map(str::to_owned).to_vec(),
     )];
     assert_eq!(overview(&host), kept);
 

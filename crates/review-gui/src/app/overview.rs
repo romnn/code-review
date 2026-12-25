@@ -233,8 +233,12 @@ impl ReviewApp {
             .children(content.notes.into_iter().map(|note| {
                 v_flex()
                     .py(px(GRID))
-                    .child(piece(row(), note.origin))
-                    .child(piece(row(), note.text).pl(px(GRID * 4.0)))
+                    .child(shown(row(), note.origin))
+                    .children(
+                        note.lines
+                            .into_iter()
+                            .map(|line| shown(row(), line).pl(px(GRID * 4.0))),
+                    )
             }))
             .child(self.section(row(), content.revisions_title))
             .children(content.revisions.into_iter().map(|revision| {

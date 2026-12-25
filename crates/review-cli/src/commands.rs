@@ -7,9 +7,7 @@ use std::time::Duration;
 
 use clap::ValueEnum;
 use color_eyre::eyre::{self, OptionExt as _, WrapErr as _};
-use review_core::export::outdated_notes;
 use review_core::github::{self, CheckoutPullRequest};
-use review_core::tree::is_under;
 use review_core::walkthrough::{partition, prompt};
 use review_core::{
     Capture, History, MarkVerdict, MoveId, ParseIdError, Recorded, Repo, Review, ReviewKey,
@@ -415,29 +413,36 @@ pub fn show(context: &Context, options: &ShowOptions) -> eyre::Result<()> {
         let selected = parts.steps.get(index).cloned().ok_or_eyre("no such step")?;
         parts.steps = vec![selected];
     }
-    let mut outdated_notes = outdated_notes(&view, review.key().tag());
-    let named: Option<BTreeSet<UnitId>> = match &options.file {
-        Some(path) => {
-            let paths = context.repository_paths(&review, std::slice::from_ref(path))?;
-            outdated_notes.retain(|note| paths.iter().any(|path| is_under(&note.path, path)));
-            Some(view.units_under(&paths)?.into_iter().collect())
+    if let Some(path) = &options.file {
+        let paths = context.repository_paths(&review, std::slice::from_ref(path))?;
+        let named: BTreeSet<UnitId> = view.units_under(&paths)?.into_iter().collect();
+        for step in &mut parts.steps {
+            step.units.retain(|unit| named.contains(unit));
         }
-        None => None,
-    };
-    for step in &mut parts.steps {
-        step.units.retain(|unit| {
-            let in_file = named.as_ref().is_none_or(|units| units.contains(unit));
-            let needs_review =
-                !options.unreviewed || view.standing(*unit).is_ok_and(Standing::needs_review);
-            in_file && needs_review
-        });
+    }
+    let mut outdated_notes = review_core::export::export(&view, review.key()).outdated_notes;
+    if options.step.is_some() || options.file.is_some() {
+        // Part of the review shows the notes on its own files.
+        let files: BTreeSet<&str> = parts
+            .steps
+            .iter()
+            .flat_map(|step| &step.units)
+            .filter_map(|&unit| Some(view.file(unit).ok()?.display_path()))
+            .collect();
+        outdated_notes.retain(|note| files.contains(note.path.as_str()));
+    }
+    if options.unreviewed {
+        for step in &mut parts.steps {
+            step.units
+                .retain(|&unit| view.standing(unit).is_ok_and(Standing::needs_review));
+        }
     }
     parts.steps.retain(|step| !step.units.is_empty());
     let shown = render::Shown {
         key: review.key(),
         view: &view,
         parts: &parts,
-        outdated_notes,
+        outdated_notes: &outdated_notes,
         recorded: recorded.as_ref(),
     };
     if context.json {

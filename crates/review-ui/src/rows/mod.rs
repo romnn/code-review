@@ -1076,15 +1076,6 @@ pub(crate) fn build_until(
             (RowKind::FileHeader, path.clone())
         };
         push_plain(&mut layout, file_index, first, kind, label);
-        let outdated: Vec<&ResolvedNote> = notes
-            .iter()
-            .filter(|note| match &note.attached {
-                NoteAttachment::File { path: lost } => {
-                    path == *lost || section.old_path.as_ref() == Some(lost)
-                }
-                NoteAttachment::Unit { .. } => false,
-            })
-            .collect();
         layout.files.push(section);
         let shows = SectionShows::of(view, &group, folds);
         layout.folded.extend(shows.folded());
@@ -1097,7 +1088,8 @@ pub(crate) fn build_until(
             }
             continue;
         }
-        for note in outdated {
+        let lost = NoteAttachment::File { path: path.clone() };
+        for note in notes.iter().filter(|note| note.attached == lost) {
             let tag = format!("outdated note · {}", note.written_on);
             push_review_note(&mut layout, file_index, first, tag, &note.text);
         }

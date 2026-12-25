@@ -98,8 +98,8 @@ pub struct Pill {
 pub struct NoteRow {
     /// The file it was on and the unit it was written on.
     pub origin: Piece,
-    /// Its text, which may have several lines, under its origin.
-    pub text: Piece,
+    /// The lines of its text, under its origin.
+    pub lines: Vec<Piece>,
 }
 
 /// A commit of the reviewed range.
@@ -227,14 +227,16 @@ pub fn overview(model: &Model, palette: &Palette) -> Overview {
         progress: meter(palette, reviewed, total),
         notes_title: section("Outdated notes"),
         notes: model
-            .view()
-            .map(|view| view.notes())
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|note| match note.attached {
+            .outdated_notes
+            .iter()
+            .filter_map(|note| match &note.attached {
                 NoteAttachment::File { path } => Some(NoteRow {
                     origin: Piece::new(format!("{path} · {}", note.written_on), palette.dim),
-                    text: Piece::new(note.text, palette.text),
+                    lines: note
+                        .text
+                        .lines()
+                        .map(|line| Piece::new(line, palette.text))
+                        .collect(),
                 }),
                 NoteAttachment::Unit { .. } => None,
             })
