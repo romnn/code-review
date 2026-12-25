@@ -20737,7 +20737,7 @@ fn a_branch_that_cannot_be_read_still_opens_on_the_recorded_revision() {
         &git,
         indoc! {r#"
             #!/bin/sh
-            case "$*" in *--get-regexp*) echo 'fatal: bad config' >&2; exit 128;; esac
+            case "$*" in *--get-regexp*branch*) echo 'fatal: bad config' >&2; exit 128;; esac
             PATH=${PATH#*:} exec git "$@"
         "#},
     )
