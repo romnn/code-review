@@ -308,7 +308,8 @@ impl Model {
     /// Space in the buffer on a hunk with lines the buffer does not show: leaves it for the
     /// diff at the hunk, its code showing, where the next press approves it.
     fn show_in_diff(&mut self, hunk: &rows::Hunk) {
-        self.leave_buffer_at(Some(hunk));
+        self.enter_mode(Mode::Diff);
+        self.go_to(super::cursor::On::Hunk(hunk.clone()));
         // The rows may show the hunk folded or as a generated file's rule, so none shows until
         // its code is laid out.
         self.clear_selected_rows();
