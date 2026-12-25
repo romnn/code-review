@@ -295,6 +295,8 @@ processes left behind.
   A capture every 30 seconds catches what a watch cannot see, and every 5 seconds replaces the
   watch when the system refuses one; every 5 minutes it first walks the tree again, catching a
   directory whose events were lost without a word.
+  A directory the user may not read is left out until it opens up, and captures look twice
+  meanwhile, since git may still see a tracked file in it change.
 
 ## Consequences
 

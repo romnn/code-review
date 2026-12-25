@@ -628,11 +628,24 @@ impl Shared {
                 Ok(()) => {
                     directories.insert(path);
                 }
-                Err(err) if out_of_sight(&err) => {}
-                Err(err) => return Err(err.into()),
+                Err(err) => self.refused(err)?,
             }
         }
         Ok(())
+    }
+
+    /// Takes in why a directory got no watch. One removed since the walk has nothing left to
+    /// watch, and one the user may not read leaves the watch short of covering the tree, since
+    /// git may still see a tracked file in it change; anything else fails the watch.
+    fn refused(&self, err: notify::Error) -> Result<(), WatchError> {
+        match &err.kind {
+            notify::ErrorKind::PathNotFound => Ok(()),
+            notify::ErrorKind::Io(io) if io.kind() == std::io::ErrorKind::PermissionDenied => {
+                self.incomplete.store(true, Ordering::Relaxed);
+                Ok(())
+            }
+            _ => Err(err.into()),
+        }
     }
 
     /// See [`Watch::rewalk`].
@@ -659,21 +672,10 @@ impl Shared {
                 Ok(()) => {
                     directories.insert(path);
                 }
-                Err(err) if out_of_sight(&err) => {}
-                Err(err) => return Err(err.into()),
+                Err(err) => self.refused(err)?,
             }
         }
         Ok(())
-    }
-}
-
-/// Whether a watch was refused for a directory that holds nothing to see: one removed since the
-/// walk, or one the user may not look into, whose files git cannot read either.
-fn out_of_sight(err: &notify::Error) -> bool {
-    match &err.kind {
-        notify::ErrorKind::PathNotFound => true,
-        notify::ErrorKind::Io(err) => err.kind() == std::io::ErrorKind::PermissionDenied,
-        _ => false,
     }
 }
 
@@ -1093,8 +1095,31 @@ mod tests {
         wakes(&mut waiter, "a link changed in place");
     }
 
-    /// A directory the user may not look into leaves the rest watched, and is watched itself once
-    /// it opens up; a watch can start with one there.
+    /// A directory made later that cannot be watched, here one nobody may read, leaves the
+    /// watch short of covering the tree, and it says so.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_directory_that_cannot_be_watched_leaves_the_watch_short() {
+        use std::os::unix::fs::DirBuilderExt as _;
+
+        let tree = Tree::new();
+        let (watch, mut waiter) = tree.watch();
+        assert!(watch.covers_all());
+        std::fs::DirBuilder::new()
+            .mode(0o000)
+            .create(tree.path("src/sealed"))
+            .unwrap();
+        if std::fs::read_dir(tree.path("src/sealed")).is_ok() {
+            eprintln!("skipped: permissions do not apply to this user");
+            return;
+        }
+        wakes(&mut waiter, "a directory made");
+        assert!(!watch.covers_all());
+    }
+
+    /// A directory the user may not read leaves the rest watched, though the watch is short of
+    /// covering the tree, and is watched itself once it opens up; a watch can start with one
+    /// there.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_directory_is_watched_once_it_can_be_looked_into() {
@@ -1112,7 +1137,7 @@ mod tests {
             return;
         }
         let (watch, mut waiter) = tree.watch();
-        assert!(watch.covers_all());
+        assert!(!watch.covers_all());
         tree.write("src/lib.rs", "fn main() { edited(); }\n");
         wakes(&mut waiter, "an edit beside the sealed directory");
 
@@ -1120,7 +1145,6 @@ mod tests {
         wakes(&mut waiter, "the directory opened up");
         tree.write("src/sealed/one.rs", "edited\n");
         wakes(&mut waiter, "an edit in it");
-        assert!(watch.covers_all());
     }
 
     /// Writes to an ignored file are judged by one copy of the rules, which a changed rule
