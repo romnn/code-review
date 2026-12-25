@@ -2,6 +2,7 @@
 
 use std::path::Path;
 use std::process::Command;
+use std::time::Duration;
 
 use color_eyre::eyre;
 use cpu_time::ThreadTime;
@@ -22,22 +23,30 @@ pub(crate) const GIT_ENV: [(&str, &str); 6] = [
     ("GIT_COMMITTER_EMAIL", "test@example.com"),
 ];
 
-/// Checks that the time `work` takes grows with the size it is given, not with its square.
-///
-/// It compares two sizes by the CPU time of this thread, so neither a slow machine nor a busy one
-/// changes the answer: four times the size takes four times as long, or sixteen times when the
-/// time grows with the square.
+/// The CPU time of this thread that `work` takes, which other work on the machine hardly changes.
+pub(crate) fn cpu_time(work: impl FnOnce() -> eyre::Result<()>) -> eyre::Result<Duration> {
+    let started = ThreadTime::now();
+    work()?;
+    Ok(started.elapsed())
+}
+
+/// Checks that the [`cpu_time`] `run` measures at a size grows with that size, not with its
+/// square: four times the size takes four times as long rather than sixteen.
 pub(crate) fn grows_linearly(
     size: usize,
-    mut work: impl FnMut(usize) -> eyre::Result<()>,
+    mut run: impl FnMut(usize) -> eyre::Result<Duration>,
 ) -> eyre::Result<()> {
     let mut time = |size| {
-        let started = ThreadTime::now();
-        work(size)?;
-        eyre::Ok(started.elapsed())
+        // The first run also fills caches.
+        run(size)?;
+        let (mut spent, mut runs) = (Duration::ZERO, 0);
+        // Windows's clock ticks every 16 ms.
+        while spent < Duration::from_millis(100) {
+            spent += run(size)?;
+            runs += 1;
+        }
+        eyre::Ok(spent / runs)
     };
-    // The first run also fills caches.
-    time(size)?;
     let (small, large) = (time(size)?, time(size * 4)?);
     assert!(
         large < small * 8,

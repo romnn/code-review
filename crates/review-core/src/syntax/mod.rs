@@ -3877,7 +3877,7 @@ mod tests {
 
     /// The work per gap does not grow with the tree's depth: a long left-deep sum serializes in
     /// time linear in its length, where looking up through ancestors for every gap would take
-    /// over a billion steps.
+    /// time that grows with its square.
     #[test]
     fn deep_trees_serialize_in_linear_time() -> eyre::Result<()> {
         for (language, prefix, suffix) in [
@@ -3894,10 +3894,12 @@ mod tests {
         ] {
             testing::grows_linearly(5_000, |terms| {
                 let source = format!("{prefix}{}{suffix}", vec!["1"; terms].join(" + "));
-                let parsed = parse(language, &source).unwrap();
-                assert!(parsed.canonical.is_some(), "{language:?}");
-                assert!(parsed.tokens.len() > terms);
-                Ok(())
+                testing::cpu_time(|| {
+                    let parsed = parse(language, &source).unwrap();
+                    assert!(parsed.canonical.is_some(), "{language:?}");
+                    assert!(parsed.tokens.len() > terms);
+                    Ok(())
+                })
             })?;
         }
         Ok(())

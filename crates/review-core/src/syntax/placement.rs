@@ -2817,12 +2817,14 @@ mod tests {
                 }}
             ", comments = "// note\n".repeat(comments)};
             let mut placed = parsed(Language::Rust, &text).unwrap();
-            let mut budget = usize::MAX;
-            for line in 0..comments {
-                let key = placed.key(line..line + 1, &Place::Kept, &mut budget);
-                assert!(key.is_some());
-            }
-            Ok(())
+            testing::cpu_time(|| {
+                let mut budget = usize::MAX;
+                for line in 0..comments {
+                    let key = placed.key(line..line + 1, &Place::Kept, &mut budget);
+                    assert!(key.is_some());
+                }
+                Ok(())
+            })
         })
     }
 
@@ -2837,10 +2839,12 @@ mod tests {
             ", terms = "    + 1\n".repeat(terms)};
             let mut placed = parsed(Language::Rust, &text).unwrap();
             let line = terms / 2;
-            let mut budget = usize::MAX;
-            let key = placed.key(line..line + 1, &Place::Kept, &mut budget);
-            assert!(key.is_some());
-            Ok(())
+            testing::cpu_time(|| {
+                let mut budget = usize::MAX;
+                let key = placed.key(line..line + 1, &Place::Kept, &mut budget);
+                assert!(key.is_some());
+                Ok(())
+            })
         })
     }
 }

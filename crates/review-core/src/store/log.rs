@@ -204,8 +204,8 @@ impl<'lock> LogWriter<'lock> {
         Ok(bytes.get(..complete).unwrap_or_default())
     }
 
-    /// Appends `events` in one write and syncs them to disk before returning, so many take no
-    /// longer than one; when the write fails, the log stays as it was.
+    /// Appends `events` in one write and one sync, so many take no longer than one; when either
+    /// fails, the log stays as it was.
     pub(crate) fn append(&mut self, events: &[Event]) -> Result<(), Error> {
         let mut records = Vec::new();
         for event in events {
@@ -219,15 +219,14 @@ impl<'lock> LogWriter<'lock> {
             .file
             .seek(SeekFrom::End(0))
             .map_err(|source| Error::io("seek", &self.path, source))?;
-        if let Err(source) = self.file.write_all(&records) {
-            // Some of them may be in the log already.
-            self.file.set_len(end).ok();
-            return Err(Error::io("append to", &self.path, source));
-        }
-        self.file
-            .sync_data()
-            .map_err(|source| Error::io("sync", &self.path, source))?;
-        Ok(())
+        let appended = self.file.write_all(&records);
+        appended
+            .and_then(|()| self.file.sync_data())
+            .map_err(|source| {
+                // A reader would take the records written so far for saved ones.
+                self.file.set_len(end).ok();
+                Error::io("append to", &self.path, source)
+            })
     }
 }
 

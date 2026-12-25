@@ -888,8 +888,10 @@ mod tests {
                 .collect();
             let old = format!("{{{}}}", members.join(", "));
             let new = old.replacen(r#""k0": 0"#, r#""k0": 1"#, 1);
-            assert_eq!(described(&old, &new)?, ["replace /k0 0 -> /k0 1"]);
-            Ok(())
+            testing::cpu_time(|| {
+                assert_eq!(described(&old, &new)?, ["replace /k0 0 -> /k0 1"]);
+                Ok(())
+            })
         })
     }
 
@@ -1118,10 +1120,13 @@ mod tests {
                 .collect();
             format!("[{}]", digits.join(","))
         };
-        testing::grows_linearly(5_000, |count| {
-            let diff = diff_json(&digits(count), &digits(count))?;
-            assert_ne!(diff.edits.len(), 0);
-            Ok(())
+        // Both sizes are past what the budget lets align in full.
+        testing::grows_linearly(10_000, |count| {
+            let (old, new) = (digits(count), digits(count));
+            testing::cpu_time(|| {
+                assert_ne!(diff_json(&old, &new)?.edits.len(), 0);
+                Ok(())
+            })
         })
     }
 
