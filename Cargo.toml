@@ -125,6 +125,8 @@ color-eyre = "0.6"
 mimalloc = "0.1"
 
 # Test dependencies.
+# The time a test itself computes, whatever else the machine does.
+cpu-time = "1.0.0"
 googletest = "0.14"
 # Writes the PNGs of few colors that review-tui sends and the animated ones of review-ui's tests,
 # which `image` cannot; the version `image` links.

@@ -1,9 +1,10 @@
-//! Temporary git repositories for the unit tests.
+//! Temporary git repositories for the unit tests, and a check of how their time grows.
 
 use std::path::Path;
 use std::process::Command;
 
 use color_eyre::eyre;
+use cpu_time::ThreadTime;
 
 use crate::git::{PrivateRepo, Repo};
 
@@ -20,6 +21,30 @@ pub(crate) const GIT_ENV: [(&str, &str); 6] = [
     ("GIT_COMMITTER_NAME", "Test"),
     ("GIT_COMMITTER_EMAIL", "test@example.com"),
 ];
+
+/// Checks that the time `work` takes grows with the size it is given, not with its square.
+///
+/// It compares two sizes by the CPU time of this thread, so neither a slow machine nor a busy one
+/// changes the answer: four times the size takes four times as long, or sixteen times when the
+/// time grows with the square.
+pub(crate) fn grows_linearly(
+    size: usize,
+    mut work: impl FnMut(usize) -> eyre::Result<()>,
+) -> eyre::Result<()> {
+    let mut time = |size| {
+        let started = ThreadTime::now();
+        work(size)?;
+        eyre::Ok(started.elapsed())
+    };
+    // The first run also fills caches.
+    time(size)?;
+    let (small, large) = (time(size)?, time(size * 4)?);
+    assert!(
+        large < small * 8,
+        "{size} took {small:?} and four times as many {large:?}"
+    );
+    Ok(())
+}
 
 /// Runs git in `dir`, isolated as [`GIT_ENV`] says, and returns its trimmed standard output.
 pub(crate) fn git(dir: &Path, args: &[&str]) -> eyre::Result<String> {

@@ -38,6 +38,7 @@ windows-sys.workspace = true
 
 [dev-dependencies]
 color-eyre.workspace = true
+cpu-time.workspace = true
 googletest.workspace = true
 strum.workspace = true
 tempfile.workspace = true

@@ -749,11 +749,9 @@ fn container(side: Side, value: &Value, location: &Location) -> DataEdit {
 
 #[cfg(test)]
 mod tests {
-    use std::ops::Range;
-    use std::time::{Duration, Instant};
-
     use color_eyre::eyre;
     use indoc::{formatdoc, indoc};
+    use std::ops::Range;
 
     use super::super::align::Budget;
     use super::super::json;
@@ -763,6 +761,7 @@ mod tests {
         DataEdit, Holder, Limits, Location, StructuralDiff, compare, compare_read, diff_json,
         diff_json_within,
     };
+    use crate::testing;
     use crate::view::Side;
 
     /// A changelog with five unreleased entries.
@@ -1366,30 +1365,21 @@ mod tests {
                 "#},
             )
         };
-        let started = Instant::now();
-        let (old, new) = release(&vec![r#"{"t": 1}"#.to_owned(); 100_000]);
-        let diff = diff_json(&old, &new)?;
-        assert!(
-            !diff
-                .edits
-                .iter()
-                .any(|edit| matches!(edit, DataEdit::Move { .. })),
-            "a repeated entry never moves"
-        );
-        let distinct: Vec<String> = (0..50_000).map(|at| format!(r#"{{"t": {at}}}"#)).collect();
-        let (old, new) = release(&distinct);
-        let diff = diff_json(&old, &new)?;
-        let moves = diff
-            .edits
-            .iter()
-            .filter(|edit| matches!(edit, DataEdit::Move { .. }))
-            .count();
-        assert_eq!(moves, 50_000);
-        assert!(
-            started.elapsed() < Duration::from_secs(30),
-            "took {:?}",
-            started.elapsed()
-        );
-        Ok(())
+        let moves = |entries: &[String]| -> eyre::Result<usize> {
+            let (old, new) = release(entries);
+            let edits = diff_json(&old, &new)?.edits;
+            let moved = |edit: &&DataEdit| matches!(edit, DataEdit::Move { .. });
+            Ok(edits.iter().filter(moved).count())
+        };
+        testing::grows_linearly(5_000, |count| {
+            let repeated = vec![r#"{"t": 1}"#.to_owned(); count];
+            assert_eq!(moves(&repeated)?, 0, "a repeated entry never moves");
+            Ok(())
+        })?;
+        testing::grows_linearly(5_000, |count| {
+            let distinct: Vec<String> = (0..count).map(|at| format!(r#"{{"t": {at}}}"#)).collect();
+            assert_eq!(moves(&distinct)?, count);
+            Ok(())
+        })
     }
 }
