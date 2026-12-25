@@ -60,9 +60,9 @@
 - **A log file written all the time costs next to nothing.** Every write to an ignored file in a watched
   folder ran several git commands over the whole index.
 - **The overview's revisions follow the checkout.** They stayed as they were when the window opened.
-- **Approving many hunks at once is instant.** `Space` on a folder, `gA` and `cr mark` with `--committed`,
-  `--file` or `--category` waited for the disk once per hunk, over a minute for 5,000, and could end with
-  part of them marked.
+- **Approving many hunks at once is instant.** `Space` on a folder, `gA` and `cr mark` with
+  `--committed`, `--file` or `--category` waited for the disk once per hunk, 12 seconds for 5,000 on a
+  fast one, and could end with part of them marked.
 - **`cr show | head` ends quietly.** A command whose reader stopped reading ended in a crash report.
 
 ## v0.4.1

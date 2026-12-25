@@ -1370,14 +1370,14 @@ mod tests {
             let moved = |edit: &&DataEdit| matches!(edit, DataEdit::Move { .. });
             Ok(edits.iter().filter(moved).count())
         };
-        testing::grows_linearly(5_000, |count| {
+        testing::grows_linearly(2_500, |count| {
             let repeated = release(&vec![r#"{"t": 1}"#.to_owned(); count]);
             testing::cpu_time(|| {
                 assert_eq!(moves(&repeated)?, 0, "a repeated entry never moves");
                 Ok(())
             })
         })?;
-        testing::grows_linearly(5_000, |count| {
+        testing::grows_linearly(2_500, |count| {
             let distinct: Vec<String> = (0..count).map(|at| format!(r#"{{"t": {at}}}"#)).collect();
             let distinct = release(&distinct);
             testing::cpu_time(|| {

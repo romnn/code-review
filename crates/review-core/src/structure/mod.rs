@@ -882,7 +882,7 @@ mod tests {
     /// square of its size.
     #[test]
     fn many_members_read_quickly() -> eyre::Result<()> {
-        testing::grows_linearly(10_000, |count| {
+        testing::grows_linearly(5_000, |count| {
             let members: Vec<String> = (0..count)
                 .map(|index| format!(r#""k{index}": 0"#))
                 .collect();

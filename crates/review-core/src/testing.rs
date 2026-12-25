@@ -23,34 +23,30 @@ pub(crate) const GIT_ENV: [(&str, &str); 6] = [
     ("GIT_COMMITTER_EMAIL", "test@example.com"),
 ];
 
-/// The CPU time of this thread that `work` takes, which other work on the machine hardly changes.
-pub(crate) fn cpu_time(work: impl FnOnce() -> eyre::Result<()>) -> eyre::Result<Duration> {
-    let started = ThreadTime::now();
+/// The CPU time of this thread that a run of `work` takes: other work on the machine slows it only
+/// through the caches they share.
+pub(crate) fn cpu_time(mut work: impl FnMut() -> eyre::Result<()>) -> eyre::Result<Duration> {
+    // The first run also fills caches.
     work()?;
-    Ok(started.elapsed())
+    let (started, mut runs) = (ThreadTime::now(), 0);
+    // Windows's clock ticks every 16 ms.
+    while started.elapsed() < Duration::from_millis(100) {
+        work()?;
+        runs += 1;
+    }
+    Ok(started.elapsed() / runs)
 }
 
 /// Checks that the [`cpu_time`] `run` measures at a size grows with that size, not with its
-/// square: four times the size takes four times as long rather than sixteen.
+/// square: eight times the size takes about eight times as long rather than 64.
 pub(crate) fn grows_linearly(
     size: usize,
     mut run: impl FnMut(usize) -> eyre::Result<Duration>,
 ) -> eyre::Result<()> {
-    let mut time = |size| {
-        // The first run also fills caches.
-        run(size)?;
-        let (mut spent, mut runs) = (Duration::ZERO, 0);
-        // Windows's clock ticks every 16 ms.
-        while spent < Duration::from_millis(100) {
-            spent += run(size)?;
-            runs += 1;
-        }
-        eyre::Ok(spent / runs)
-    };
-    let (small, large) = (time(size)?, time(size * 4)?);
+    let (small, large) = (run(size)?, run(size * 8)?);
     assert!(
-        large < small * 8,
-        "{size} took {small:?} and four times as many {large:?}"
+        large < small * 24,
+        "{size} took {small:?} and eight times as many {large:?}"
     );
     Ok(())
 }

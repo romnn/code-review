@@ -3892,7 +3892,7 @@ mod tests {
                 "\n",
             ),
         ] {
-            testing::grows_linearly(5_000, |terms| {
+            testing::grows_linearly(2_500, |terms| {
                 let source = format!("{prefix}{}{suffix}", vec!["1"; terms].join(" + "));
                 testing::cpu_time(|| {
                     let parsed = parse(language, &source).unwrap();

@@ -2810,7 +2810,7 @@ mod tests {
     /// a file that opens with many comments take no time for them.
     #[test]
     fn the_comments_that_open_a_file_cost_its_keys_nothing() -> eyre::Result<()> {
-        testing::grows_linearly(10_000, |comments| {
+        testing::grows_linearly(5_000, |comments| {
             let text = formatdoc! {"
                 {comments}fn main() {{
                     reviewed();
@@ -2832,7 +2832,7 @@ mod tests {
     /// in the middle of a long left-deep sum, every line one term, has a key at once.
     #[test]
     fn deep_trees_key_in_linear_time() -> eyre::Result<()> {
-        testing::grows_linearly(5_000, |terms| {
+        testing::grows_linearly(2_500, |terms| {
             let text = formatdoc! {"
                 const SUM: u64 = 0
                 {terms}    ;
