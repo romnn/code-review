@@ -2535,7 +2535,8 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn base_index_counts_unnamed_paths_and_decodes_lines_individually() -> eyre::Result<()> {
+    fn base_index_counts_paths_that_are_not_utf_8_and_decodes_lines_individually()
+    -> eyre::Result<()> {
         use std::ffi::OsStr;
         use std::os::unix::ffi::OsStrExt as _;
         use std::path::Path;
@@ -2582,9 +2583,9 @@ mod tests {
         let base = commit_staged(dir, "duplicate base")?;
         testing::stage_bytes(dir, head_files)?;
         let head = commit_staged(dir, "move and copy with duplicates")?;
-        let unnamed = check_indexed_pair(&repo, &SnapshotPair { base, head }, &cache)?;
-        assert_eq!(unnamed.moves, []);
-        assert_eq!(unnamed.copies, []);
+        let duplicated = check_indexed_pair(&repo, &SnapshotPair { base, head }, &cache)?;
+        assert_eq!(duplicated.moves, []);
+        assert_eq!(duplicated.copies, []);
         Ok(())
     }
 

@@ -215,17 +215,6 @@ impl Scratch {
         self.unmerged
     }
 
-    /// Whether the user may read what is at `path` in the working tree, where git reads the
-    /// content only of files.
-    pub(crate) fn can_read(&self, path: &[u8]) -> bool {
-        let path = self.work_tree.join(super::os_string(path));
-        match path.symlink_metadata() {
-            Ok(found) => !found.is_file() || std::fs::File::open(&path).is_ok(),
-            // Git removes a path that is gone.
-            Err(err) => err.kind() == std::io::ErrorKind::NotFound,
-        }
-    }
-
     fn index(&self) -> PathBuf {
         self.repo.git_dir().join("index")
     }

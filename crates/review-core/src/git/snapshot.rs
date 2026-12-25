@@ -56,19 +56,22 @@ pub struct LeftOut {
     /// may be listed too.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub filtered: Vec<String>,
-    /// Those, sorted, that git cannot read: files and folders the user may not read, tracked
-    /// files in such a folder, whether or not they changed, and repositories in the working tree
-    /// without a commit. A folder ends in `/`.
+    /// Those, sorted, that git cannot read: what it refuses to add, such as a file the user may
+    /// not read or a repository without a commit, and the folders it cannot look into, which end
+    /// in `/`, with the tracked files in them, whether or not they changed.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub unreadable: Vec<String>,
 }
 
 impl LeftOut {
-    /// Whether the capture left out `path`.
+    /// Whether the capture left out `path`, itself or as part of a folder.
     #[must_use]
     pub fn contains(&self, path: &str) -> bool {
         let mut paths = self.filtered.iter().chain(&self.unreadable);
-        paths.any(|left_out| left_out == path)
+        paths.any(|left_out| {
+            path.strip_prefix(left_out.as_str())
+                .is_some_and(|rest| rest.is_empty() || left_out.ends_with('/'))
+        })
     }
 
     /// Says that files under a filter driver, such as LFS, were not captured, or `None` when
@@ -264,32 +267,16 @@ impl PrivateRepo {
         }
         // A path gone since the scan is removed, and one that turned from a file into a
         // directory, or back, replaces what was there.
-        //
-        // Git adds every path it is given or none, so what it cannot read stays out.
-        let mut added = Vec::new();
-        for path in paths.iter().filter(unfiltered) {
-            if deleted.contains(path) {
-                continue;
-            }
-            // An untracked nested repository is listed as a directory, `nested/`, and staged as
-            // its commit, on its own, since only git says whether it has one.
-            if let Some(nested) = path.strip_suffix(b"/") {
-                match add(&scratch, &[nested]) {
-                    Ok(()) => {}
-                    Err(Error::CommandFailed { .. }) => {
-                        unreadable.insert(nested.to_vec());
-                    }
-                    Err(err) => return Err(err),
-                }
-            } else if scratch.can_read(path) {
-                added.push(path.as_slice());
-            } else {
-                unreadable.insert(path.clone());
-            }
-        }
-        if !added.is_empty() {
-            add(&scratch, &added)?;
-        }
+        let added: Vec<&[u8]> = paths
+            .iter()
+            .filter(unfiltered)
+            .filter(|path| !deleted.contains(*path))
+            // An untracked nested repository is listed as a directory, `nested/`, and staged
+            // as its commit.
+            .map(|path| path.strip_suffix(b"/").unwrap_or(path))
+            .collect();
+        let refused = add(&scratch, &added)?;
+        unreadable.extend(refused.into_iter().map(<[u8]>::to_vec));
 
         // Every object the index names is here, so writing the tree checks that the tree has
         // all it reaches.
@@ -307,9 +294,16 @@ impl PrivateRepo {
     }
 }
 
-/// Stages what is on disk at `paths` in the index `scratch` holds, all of them or none.
+/// Stages what is on disk at `paths` in the index `scratch` holds, and returns those git refuses,
+/// such as a file the user may not read.
+///
+/// Git adds every path it is given or none, so a batch it refuses is halved until each path it
+/// refuses stands alone.
 #[tracing::instrument(name = "update_index_add", skip_all, fields(count = paths.len()))]
-fn add(scratch: &Scratch, paths: &[&[u8]]) -> Result<(), Error> {
+fn add<'a>(scratch: &Scratch, paths: &[&'a [u8]]) -> Result<Vec<&'a [u8]>, Error> {
+    if paths.is_empty() {
+        return Ok(Vec::new());
+    }
     let args = [
         "update-index",
         "--add",
@@ -318,8 +312,18 @@ fn add(scratch: &Scratch, paths: &[&[u8]]) -> Result<(), Error> {
         "-z",
         "--stdin",
     ];
-    Repo::run_command_with_paths(scratch.command(), &args, paths.iter().copied(), &[0])?;
-    Ok(())
+    let given = paths.iter().copied();
+    match Repo::run_command_with_paths(scratch.command(), &args, given, &[0]) {
+        Ok(_) => Ok(Vec::new()),
+        Err(Error::CommandFailed { .. }) if paths.len() == 1 => Ok(paths.to_vec()),
+        Err(Error::CommandFailed { .. }) => {
+            let (first, second) = paths.split_at(paths.len() / 2);
+            let mut refused = add(scratch, first)?;
+            refused.extend(add(scratch, second)?);
+            Ok(refused)
+        }
+        Err(err) => Err(err),
+    }
 }
 
 /// Lists the paths that differ in the working tree from the index `scratch` holds: modified,
@@ -375,25 +379,28 @@ fn changed_paths(scratch: &Scratch) -> Result<Changed, Error> {
     paths.sort();
     paths.dedup();
     let mut unreadable = BTreeSet::new();
-    let denied = |said: &[u8]| {
-        said.strip_suffix(b": Permission denied")
-            .map(<[u8]>::to_vec)
-    };
-    for said in modified.stderr.split(|&byte| byte == b'\n') {
-        unreadable.extend(denied(said));
-    }
-    for said in untracked.stderr.split(|&byte| byte == b'\n') {
-        let folder = said
-            .strip_prefix(b"warning: could not open directory '")
-            .and_then(denied)
-            .and_then(|folder| Some(folder.strip_suffix(b"'")?.to_vec()));
-        unreadable.extend(folder);
-    }
+    unreadable.extend(skipped(&modified.stderr, b"", b": "));
+    let folder = b"warning: could not open directory '";
+    unreadable.extend(skipped(&untracked.stderr, folder, b"': "));
     Ok(Changed {
         paths,
         deleted,
         unreadable,
     })
+}
+
+/// The paths that git skipped, as it `said` on standard error: on each line `before`, the path,
+/// `after` and the reason.
+fn skipped(said: &[u8], before: &[u8], after: &[u8]) -> Vec<Vec<u8>> {
+    said.split(|&byte| byte == b'\n')
+        .filter_map(|line| {
+            let line = line.strip_prefix(before)?;
+            let end = line
+                .windows(after.len())
+                .rposition(|found| found == after)?;
+            Some(line.get(..end)?.to_vec())
+        })
+        .collect()
 }
 
 /// The paths that differ in the working tree from the index.
@@ -402,7 +409,7 @@ struct Changed {
     paths: Vec<Vec<u8>>,
     /// Those git finds gone from the working tree, deleted or beyond a symbolic link.
     deleted: BTreeSet<Vec<u8>>,
-    /// The folders git may not look into, and the tracked files in them: it skips both, says so
+    /// The folders git cannot look into, and the tracked files in them: it skips both, says so
     /// only on standard error, and exits with 0.
     unreadable: BTreeSet<Vec<u8>>,
 }

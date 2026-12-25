@@ -468,8 +468,8 @@ pub(crate) fn generic_tokens(text: &str) -> Vec<Range<usize>> {
 /// Escapes bytes into a lossless, printable form: valid UTF-8 stays as is, except that `\\`
 /// and `"` get a backslash, and invalid or control bytes become `\xNN`.
 ///
-/// Distinct byte strings always escape differently, so two symlink targets that differ only in
-/// undecodable bytes never look alike.
+/// Distinct byte strings always escape differently, so two paths or symlink targets that differ
+/// only in undecodable bytes never look alike.
 pub(crate) fn escape_bytes(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
 

@@ -71,7 +71,7 @@ pub enum ChangeStatus {
 /// One side of a changed entry.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct RawSide {
-    /// The repository-relative path, escaped when it is not UTF-8, as in `caf\xe9.txt`.
+    /// The repository-relative path, escaped when it is not UTF-8, as in `men\xfc.txt`.
     pub path: String,
     /// The tree entry mode.
     pub mode: FileMode,

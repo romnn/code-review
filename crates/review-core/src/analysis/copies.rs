@@ -80,7 +80,7 @@ pub(super) struct BaseScope<'a> {
 fn scan_scope(
     scope: &BaseScope<'_>,
     blobs: &mut LazyBlobs,
-    mut visit: impl FnMut(Option<String>, &[u8]),
+    mut visit: impl FnMut(String, &[u8]),
 ) -> Result<(), Error> {
     for entry in blobs.repo().tree_blobs(scope.base)? {
         check_cancelled(scope.cancelled)?;
@@ -118,16 +118,16 @@ pub(super) struct BaseLine {
     pub line: u32,
 }
 
-/// One origin file's optional UTF-8 path and its exact line IDs in line order.
+/// One origin file's path and its exact line IDs in line order.
 #[derive(Clone, Copy)]
 pub(super) struct OriginFile<'a> {
-    pub path: Option<&'a str>,
+    pub path: &'a str,
     pub lines: &'a [Option<LineId>],
 }
 
 /// A file of the base tree that holds an anchor for an added line.
 struct BaseFile {
-    path: Option<String>,
+    path: String,
     /// Each line's interned text, `None` for a line no chunk adds or a non-UTF-8 line.
     /// Empty when all anchors became too common during the scan.
     lines: Vec<Option<LineId>>,
@@ -171,7 +171,7 @@ impl ScannedOrigins {
         Ok(scanned)
     }
 
-    fn add_origin(&mut self, path: Option<String>, bytes: &[u8]) {
+    fn add_origin(&mut self, path: String, bytes: &[u8]) {
         self.files.push(BaseFile {
             path,
             lines: lines(bytes)
@@ -180,13 +180,8 @@ impl ScannedOrigins {
         });
     }
 
-    /// Counts witnesses and records copy anchors, including for blobs with non-UTF-8 paths.
-    fn add(
-        &mut self,
-        path: Option<String>,
-        bytes: &[u8],
-        counts: &mut HashMap<String, WitnessCount>,
-    ) {
+    /// Counts witnesses and records copy anchors.
+    fn add(&mut self, path: String, bytes: &[u8], counts: &mut HashMap<String, WitnessCount>) {
         let file = u32::try_from(self.files.len()).ok();
         let mut has_anchor = false;
         for (line, text) in lines(bytes).enumerate() {
@@ -268,7 +263,7 @@ impl CopyOrigins {
             Self::Empty => None,
             Self::Indexed(index) => index.origin(file),
             Self::Scanned(scanned) => scanned.files.get(file as usize).map(|entry| OriginFile {
-                path: entry.path.as_deref(),
+                path: &entry.path,
                 lines: entry.lines.as_slice(),
             }),
         }
@@ -702,9 +697,7 @@ impl BaseLines {
                 let Some(origin) = self.origins.origin(start.file) else {
                     continue;
                 };
-                let Some(path) = origin.path else {
-                    continue;
-                };
+                let path = origin.path;
                 // Whether added line `added_line` and origin line `base_line` both match.
                 let same = |added_line: usize, base_line: usize| {
                     free.get(added_line).copied() == Some(true)
@@ -968,7 +961,7 @@ mod tests {
         let mut scanned = ScannedOrigins::from_units(&units, &|| false)?;
         for index in 0..MAX_ANCHOR_OCCURRENCES {
             scanned.add(
-                Some(format!("origin-{index}.txt")),
+                format!("origin-{index}.txt"),
                 added.as_bytes(),
                 &mut HashMap::new(),
             );
@@ -1012,15 +1005,15 @@ mod tests {
             files: Vec::new(),
         };
         scanned.add(
-            Some("common.txt".to_owned()),
+            "common.txt".to_owned(),
             "common();\n".repeat(MAX_ANCHOR_OCCURRENCES + 1).as_bytes(),
             &mut HashMap::new(),
         );
         let kept = scanned.files.len();
 
-        scanned.add(Some("blank.txt".to_owned()), b"\n", &mut HashMap::new());
+        scanned.add("blank.txt".to_owned(), b"\n", &mut HashMap::new());
         scanned.add(
-            Some("saturated.txt".to_owned()),
+            "saturated.txt".to_owned(),
             b"common();\n",
             &mut HashMap::new(),
         );

@@ -208,8 +208,8 @@ pub struct TreeFile {
 /// A blob of a tree, as [`Repo::tree_blobs`] lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TreeBlob {
-    /// Its path from the root of the tree, `None` when it is not valid UTF-8.
-    pub path: Option<String>,
+    /// Its path from the root of the tree, escaped when it is not UTF-8.
+    pub path: String,
     /// Its blob.
     pub oid: ObjectId,
     /// Its size in bytes.
@@ -1205,7 +1205,6 @@ impl Repo {
     }
 
     /// Lists every blob of the tree of `commit` (regular files and symlinks) with its object.
-    /// Paths that are not valid UTF-8 are left out, since nothing could name them.
     ///
     /// # Errors
     ///
@@ -1214,17 +1213,12 @@ impl Repo {
         Ok(self
             .list_tree(commit, false)?
             .into_iter()
-            .filter_map(|blob| {
-                Some(TreeFile {
-                    path: blob.path?,
-                    oid: blob.oid,
-                })
-            })
+            .map(|TreeBlob { path, oid, .. }| TreeFile { path, oid })
             .collect())
     }
 
     /// Lists every blob of the tree of `commit`, each with its size, which git reads from the
-    /// object's header without its content, and its path when that is valid UTF-8.
+    /// object's header without its content.
     ///
     /// # Errors
     ///
@@ -1258,7 +1252,7 @@ impl Repo {
                 .ok_or_else(|| unexpected(&String::from_utf8_lossy(entry)))?;
             let (meta, path) = entry.split_at(tab);
             let meta = std::str::from_utf8(meta).map_err(|err| unexpected(&err.to_string()))?;
-            let path = std::str::from_utf8(path.get(1..).unwrap_or_default()).ok();
+            let path = path_text(path.get(1..).unwrap_or_default());
             // With `-l`, the size follows the object, padded with spaces.
             let mut fields = meta.split_whitespace();
             let (Some(_mode), Some(kind), Some(oid)) =
@@ -1276,7 +1270,7 @@ impl Repo {
                 0
             };
             files.push(TreeBlob {
-                path: path.map(str::to_owned),
+                path,
                 oid: ObjectId::parse(oid).map_err(|err| unexpected(&err.to_string()))?,
                 size,
             });
@@ -1285,10 +1279,9 @@ impl Repo {
     }
 
     /// Finds the lines of the tree of `commit` that contain `needle` as a fixed string, in path
-    /// and line order, ignoring case when `ignore_case` is set. Binary files and paths that are
-    /// not valid UTF-8 are skipped. Stops after `limit` lines, and once `cancel` is set, which
-    /// kills git within a few milliseconds even while it prints nothing; a stopped search
-    /// returns what it found so far.
+    /// and line order, ignoring case when `ignore_case` is set. Binary files are skipped. Stops
+    /// after `limit` lines, and once `cancel` is set, which kills git within a few milliseconds
+    /// even while it prints nothing; a stopped search returns what it found so far.
     ///
     /// # Errors
     ///
@@ -1866,10 +1859,12 @@ fn os_string(bytes: &[u8]) -> OsString {
 }
 
 /// The text that names `path` in a review: `path` itself, or escaped when it is not UTF-8.
+///
+/// A path that itself looks escaped is escaped too, so no two paths share a name.
 fn path_text(path: &[u8]) -> String {
     match std::str::from_utf8(path) {
-        Ok(path) => path.to_owned(),
-        Err(_) => crate::text::escape_bytes(path),
+        Ok(path) if !path.contains(r"\x") => path.to_owned(),
+        _ => crate::text::escape_bytes(path),
     }
 }
 
@@ -1919,14 +1914,14 @@ fn parse_generated_attributes(stdout: &[u8]) -> HashMap<String, bool> {
 }
 
 /// One line of `git grep -n -z` output, `<commit>:<path>\0<line>\0<text>`, as a hit; `None`
-/// for a line that is not one, or whose path is not valid UTF-8.
+/// for a line that is not one.
 fn grep_line(line: &[u8], prefix: &str) -> Option<GrepLine> {
     let mut parts = line.splitn(3, |&byte| byte == 0);
     let (path, number, text) = (parts.next()?, parts.next()?, parts.next()?);
-    let path = std::str::from_utf8(path).ok()?.strip_prefix(prefix)?;
+    let path = path_text(path.strip_prefix(prefix.as_bytes())?);
     let number: usize = std::str::from_utf8(number).ok()?.parse().ok()?;
     Some(GrepLine {
-        path: path.to_owned(),
+        path,
         line: number.saturating_sub(1),
         text: String::from_utf8_lossy(text)
             .trim_end_matches('\r')

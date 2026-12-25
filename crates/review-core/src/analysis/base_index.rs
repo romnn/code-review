@@ -203,10 +203,10 @@ impl SharedBaseIndex {
     }
 }
 
-/// One eligible file of the base tree, pairing its optional UTF-8 path with its exact line IDs.
+/// One eligible file of the base tree, pairing its path with its exact line IDs.
 #[derive(Debug)]
 struct OriginEntry {
-    path: Option<String>,
+    path: String,
     lines: Arc<Vec<Option<LineId>>>,
 }
 
@@ -309,9 +309,7 @@ impl BaseIndex {
                 .grow_vec(&mut self.anchors, lines.exact.len())
                 .is_none()
             || budget.grow_vec(&mut self.origins, needed).is_none()
-            || budget
-                .take(entry.path.as_ref().map_or(0, String::len))
-                .is_none()
+            || budget.take(entry.path.len()).is_none()
         {
             return Ok(false);
         }
@@ -374,7 +372,7 @@ impl BaseIndex {
     pub(super) fn origin(&self, file: u32) -> Option<OriginFile<'_>> {
         let entry = self.origins.get(file as usize)?;
         Some(OriginFile {
-            path: entry.path.as_deref(),
+            path: &entry.path,
             lines: entry.lines.as_slice(),
         })
     }
@@ -807,7 +805,7 @@ mod tests {
         )?);
         let entry = TreeBlob {
             oid,
-            path: Some("source.txt".to_owned()),
+            path: "source.txt".to_owned(),
             size: u64::try_from(dense.len())?,
         };
         assert!(matches!(

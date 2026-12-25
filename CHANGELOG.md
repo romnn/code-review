@@ -53,7 +53,7 @@
   `git init`. Everything else is reviewed, and the review names what is missing, also as `unreadable` in
   `cr`'s JSON. It now names the files of a folder you may not enter too, which showed their staged
   version, or not at all, without a word.
-- **A file whose name is not UTF-8 can be reviewed,** under its escaped name, as in `caf\xe9.txt`. One such
+- **A file whose name is not UTF-8 can be reviewed,** under its escaped name, as in `men\xfc.txt`. One such
   file kept the whole review from opening.
 - **`cr show | head` ends quietly.** A command whose reader stopped reading ended in a crash report.
 

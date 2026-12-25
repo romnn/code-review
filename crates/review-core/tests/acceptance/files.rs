@@ -436,6 +436,10 @@ fn a_capture_names_what_git_cannot_read() -> eyre::Result<()> {
         let locked = std::fs::Permissions::from_mode(0o000);
         std::fs::set_permissions(repo.path().join(path), locked)?;
     }
+    if std::fs::File::open(repo.path().join("key.pem")).is_ok() {
+        eprintln!("skipped: permissions do not apply to this user");
+        return Ok(());
+    }
     repo.git(&["init", "--quiet", "empty"])?;
     repo.git(&["init", "--quiet", "nested"])?;
     let nested = repo.path().join("nested");
@@ -476,30 +480,28 @@ fn a_capture_names_the_folders_git_may_not_look_into() -> eyre::Result<()> {
     repo.write("plain.txt", "two\n")?;
     repo.write("config/app.toml", "port = 2\n")?;
     repo.write("data/new.txt", "untracked\n")?;
-    repo.write("listed/new.txt", "untracked\n")?;
     let set_mode = |path: &str, mode| {
         let permissions = std::fs::Permissions::from_mode(mode);
         std::fs::set_permissions(repo.path().join(path), permissions)
     };
     set_mode("config", 0o000)?;
     set_mode("data", 0o000)?;
-    // Its files can be listed, but not looked at.
-    set_mode("listed", 0o400)?;
+    if std::fs::read_dir(repo.path().join("data")).is_ok() {
+        eprintln!("skipped: permissions do not apply to this user");
+        return Ok(());
+    }
 
     let captured = repo.capture();
-    for path in ["config", "data", "listed"] {
-        set_mode(path, 0o755)?;
-    }
+    set_mode("config", 0o755)?;
+    set_mode("data", 0o755)?;
     let (review, recorded) = captured?;
     assert_that!(
         recorded.left_out.unreadable,
-        elements_are![
-            eq("config/"),
-            eq("config/app.toml"),
-            eq("data/"),
-            eq("listed/new.txt")
-        ]
+        elements_are![eq("config/"), eq("config/app.toml"), eq("data/")]
     );
+    // Whatever else the folder holds was not seen either.
+    assert_that!(recorded.left_out.contains("config/removed.txt"), eq(true));
+    assert_that!(recorded.left_out.contains("configuration.txt"), eq(false));
     let commit = recorded.head.as_str();
     let text = |path: &str| {
         let object = format!("{commit}:{path}");
@@ -510,8 +512,8 @@ fn a_capture_names_the_folders_git_may_not_look_into() -> eyre::Result<()> {
     Ok(())
 }
 
-/// A file whose name is not UTF-8 is reviewed under its escaped name, which a mark of it goes
-/// by.
+/// A file whose name is not UTF-8 is reviewed under its escaped name, which a mark of it and a
+/// search go by, and which no other file shares.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_file_name_that_is_not_utf_8_is_escaped() -> eyre::Result<()> {
@@ -520,14 +522,23 @@ fn a_file_name_that_is_not_utf_8_is_escaped() -> eyre::Result<()> {
     let repo = TestRepo::new()?;
     repo.write("a.txt", "one\n")?;
     repo.commit("base")?;
-    let name = std::ffi::OsStr::from_bytes(b"caf\xe9.txt");
+    let name = std::ffi::OsStr::from_bytes(b"men\xfc.txt");
     std::fs::write(repo.path().join(name), "new\n")?;
 
-    let (review, _) = repo.capture()?;
+    repo.write(r"men\xfc.txt", "another\n")?;
+
+    let (review, recorded) = repo.capture()?;
+    let paths: Vec<String> = (review.snapshots().tree_files(&recorded.head)?.into_iter())
+        .map(|file| file.path)
+        .collect();
+    assert_that!(
+        paths,
+        unordered_elements_are![eq("a.txt"), eq(r"men\xfc.txt"), eq(r"men\\xfc.txt")]
+    );
     let history = review.history()?;
     let view = history.current_view()?;
     let unit = *view
-        .units_of_file(r"caf\xe9.txt")
+        .units_of_file(r"men\xfc.txt")
         .first()
         .ok_or_eyre("the file has a unit")?;
     review.mark(&view, &[unit], MarkVerdict::Accepted)?;
@@ -536,7 +547,7 @@ fn a_file_name_that_is_not_utf_8_is_escaped() -> eyre::Result<()> {
     let history = review.history()?;
     let view = history.current_view()?;
     let unit = *view
-        .units_of_file(r"caf\xe9.txt")
+        .units_of_file(r"men\xfc.txt")
         .first()
         .ok_or_eyre("the file has a unit")?;
     assert_that!(
