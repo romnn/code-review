@@ -16579,7 +16579,8 @@ fn switching_views_keeps_the_selected_change() {
 }
 
 /// In the buffer, the review keys act on the change under the cursor, and on nothing on a line
-/// the same as reviewed between two changes, never on the whole unit.
+/// the same as reviewed between two changes, never on the whole unit. A change that replaces a
+/// line shows in the diff first, where the next press approves it alone.
 #[test]
 fn the_buffer_approves_only_the_change_under_the_cursor() {
     let dir = tempfile::tempdir().unwrap();
@@ -16604,7 +16605,77 @@ fn the_buffer_approves_only_the_change_under_the_cursor() {
     host.review_frame();
     host.dispatch(Action::ToggleApprove);
     host.settle();
+    assert_eq!(host.model().mode, Mode::Diff);
+    assert_eq!(run_lines(host.model()), [11, 41]);
+
+    host.review_frame();
+    host.dispatch(Action::ToggleApprove);
+    host.settle();
     assert_eq!(run_lines(host.model()), [11]);
+}
+
+/// Space in the buffer approves a hunk only where the buffer shows all of it: one that replaces
+/// or removes lines shows in the diff first, unfolded, where the next press approves it.
+#[test]
+fn the_buffer_approves_only_what_it_shows() {
+    let dir = tempfile::tempdir().unwrap();
+    let same = "same\n".repeat(20);
+    let base = formatdoc! {"
+        {same}check(old)
+        {same}check(user)
+        {same}"};
+    let head = formatdoc! {"
+        new line
+        {same}check(new)
+        {same}{same}"};
+    let (review, _repo) = worktree_review_of(dir.path(), &[("a.txt", &base)], &[("a.txt", &head)]);
+    let mut host = Host::open_with(review, settings());
+    host.update(|model| model.show_file("a.txt"));
+    host.dispatch(Action::FocusDiff);
+    host.settle();
+    assert_eq!(host.model().rows.hunks.len(), 3);
+    let press_in_buffer = |host: &mut Host, hunk: usize| {
+        host.update(|model| model.select_hunk_at_once(hunk));
+        host.present_current();
+        host.dispatch(Action::ToggleBuffer);
+        assert_eq!(host.model().mode, Mode::Buffer);
+        assert_eq!(host.model().buffer_hunk(), Some(hunk));
+        host.review_frame();
+        host.dispatch(Action::ToggleApprove);
+        host.settle();
+    };
+
+    // Added lines are all there is to see.
+    press_in_buffer(&mut host, 0);
+    assert_eq!(host.model().mode, Mode::Buffer);
+    assert_eq!(hunk_badges(host.model(), 0), [rows::Badge::Accepted]);
+    host.present_current();
+    host.dispatch(Action::ToggleBuffer);
+
+    // Replaced lines, then removed ones in a hunk the reviewer folded.
+    host.update(|model| model.select_hunk_at_once(2));
+    host.present_current();
+    host.dispatch(Action::ToggleFold);
+    host.settle();
+    for hunk in [1, 2] {
+        press_in_buffer(&mut host, hunk);
+        let model = host.model();
+        assert_eq!(model.mode, Mode::Diff, "hunk {hunk}");
+        assert_eq!(model.hunk(), Some(hunk));
+        assert!(!model.rows.is_folded(model.rows.hunks[hunk].unit));
+        assert_eq!(hunk_badges(model, hunk), [rows::Badge::Unreviewed]);
+        assert_eq!(model.status(), "Not marked yet: press again");
+
+        host.review_frame();
+        host.dispatch(Action::ToggleApprove);
+        host.settle();
+        assert_eq!(hunk_badges(host.model(), hunk), [rows::Badge::Accepted]);
+    }
+
+    // Taking an approval back approves nothing, so the buffer does it.
+    press_in_buffer(&mut host, 1);
+    assert_eq!(host.model().mode, Mode::Buffer);
+    assert_eq!(hunk_badges(host.model(), 1), [rows::Badge::Unreviewed]);
 }
 
 /// Flagging a change since review flags the whole unit, which then shows whole as one hunk.

@@ -144,6 +144,8 @@ pub(super) struct ReviewTarget {
     pub(super) accept: Accept,
     pub(super) approve: MarkVerdict,
     pub(super) flag: MarkVerdict,
+    /// Whether the buffer shows a hunk that takes lines away, which only the diff shows.
+    pub(super) only_in_diff: bool,
     pub(super) data: bool,
     pub(super) text_only: usize,
 }
@@ -435,12 +437,15 @@ impl Model {
                 Accept::Units
             }
         });
+        let only_in_diff =
+            self.mode == Mode::Buffer && hunk.is_some_and(|hunk| hunk.removes_lines(&view));
         let badges = state::badges(&view, &units, &self.pending);
         Ok(ReviewTarget {
             units,
             accept,
             approve: state::toggled(&badges, MarkVerdict::Accepted),
             flag: state::toggled(&badges, MarkVerdict::Flagged),
+            only_in_diff,
             data: self.shows_data(),
             text_only: self.rows.data.as_ref().map_or(0, |data| {
                 let open = data

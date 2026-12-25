@@ -885,6 +885,18 @@ impl Hunk {
     pub fn at(&self) -> Option<usize> {
         self.change.as_ref().map(|change| change.new.start)
     }
+
+    /// Whether it removes or replaces lines, which the new version does not show.
+    pub(crate) fn removes_lines(&self, view: &Changes<'_>) -> bool {
+        match &self.change {
+            Some(change) => !change.removed.is_empty(),
+            None => view
+                .unit(self.unit)
+                .ok()
+                .and_then(|unit| unit.chunk())
+                .is_some_and(|chunk| !chunk.removed.is_empty()),
+        }
+    }
 }
 
 /// The rows of one or more steps.

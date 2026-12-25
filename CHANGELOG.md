@@ -10,6 +10,9 @@
   which version to install when that is too old.
 - **The PDF sandbox has wasmtime's latest security fixes.** wasmtime 51.0.2, which runs it, fixes
   RUSTSEC-2026-0691, RUSTSEC-2026-0692 and RUSTSEC-2026-0693.
+- **Space in the whole file never approves lines you have not seen.** The view `=` opens shows the
+  new version only, yet Space there approved hunks that remove or replace lines. It now shows such
+  a hunk in the diff first, and the next press approves it.
 
 ## v0.4.1
 

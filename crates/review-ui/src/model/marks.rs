@@ -232,14 +232,20 @@ impl Model {
             && frame.hunk() == self.frame_hunk();
         if toward == MarkVerdict::Accepted {
             match &target.accept {
-                super::presented::Accept::Run(change) => {
-                    self.approve_change(snapshot, change.clone(), frame.mode, still_selected);
-                    return;
-                }
                 super::presented::Accept::Unfold(unit) => {
                     if frame.shown == self.shown {
                         self.unfold_changes(*unit);
                     }
+                    return;
+                }
+                super::presented::Accept::Run(_) | super::presented::Accept::Units
+                    if target.only_in_diff && target.approve == MarkVerdict::Accepted =>
+                {
+                    self.show_in_diff(still_selected);
+                    return;
+                }
+                super::presented::Accept::Run(change) => {
+                    self.approve_change(snapshot, change.clone(), frame.mode, still_selected);
                     return;
                 }
                 super::presented::Accept::Units => {}
@@ -302,8 +308,23 @@ impl Model {
         self.refuse(SHOWN_FIRST);
     }
 
-    /// Queues the approval of `change` as the shown revision has it, or in a review buffer,
-    /// shows a change that only removes lines in the diff first.
+    /// Space in the buffer on a hunk that removes or replaces lines, which the buffer does not
+    /// show: shows the hunk in the diff, unfolded, so Space never approves code that was not on
+    /// screen.
+    fn show_in_diff(&mut self, still_selected: bool) {
+        self.revealed();
+        if still_selected {
+            self.leave_buffer();
+            if let Some(hunk) = self.frame_hunk().cloned()
+                && self.rows.is_folded(hunk.unit)
+            {
+                self.toggle_fold(&hunk);
+            }
+        }
+        self.refuse(SHOWN_FIRST);
+    }
+
+    /// Queues the approval of `change` as the shown revision has it.
     ///
     /// The change shows approved at once, and the diff moves on to the next change that needs
     /// the reviewer, as after approving a hunk; the unit's other changes stay open, so it
@@ -316,14 +337,6 @@ impl Model {
         mode: Mode,
         still_selected: bool,
     ) {
-        if mode == Mode::Buffer && change.new.range().is_empty() {
-            self.revealed();
-            if still_selected {
-                self.leave_buffer();
-            }
-            self.refuse(SHOWN_FIRST);
-            return;
-        }
         if snapshot.newer().is_some() {
             self.refuse(NEWER_FIRST);
             return;

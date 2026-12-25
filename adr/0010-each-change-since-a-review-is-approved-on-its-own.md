@@ -64,8 +64,10 @@ diff that can align differently whenever either side changes.
   failed save naming the run's file and line, and the selection stays where the reviewer is. Flags, resets and file and folder marks act on whole units. A
   unit the reviewer folds is one hunk, and Space there unfolds it at its first run rather than
   approving it whole. A unit that shows whole stays one stop. The file's meter counts units.
-- **The review buffer marks a unit's runs, not the whole unit,** the lines Space acts on there;
-  Space on a run that only removes lines, which the buffer cannot show, shows it in the diff.
+- **The review buffer marks a unit's runs, not the whole unit,** the lines Space acts on there.
+  It shows the new version only, so Space approves nothing there that removes or replaces lines,
+  a run or a whole unit alike: it shows the hunk in the diff, unfolded, where the next press
+  approves it. A mark at the removed lines would not do, since it does not say what they were.
 - **Text a partial approval left is in no file,** so its lines have no line numbers or syntax
   colors of a head; lines a whole mark approved keep both. The comparison names where its
   baseline comes from, `ReviewedBaseline::Head` or `Partial`, which the app's and `cr show`'s

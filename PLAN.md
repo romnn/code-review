@@ -1710,7 +1710,7 @@ it, muted, so it never reads as code.
   in the tree, the file under the cursor must be the file whose diff shows; in the diff, the
   rows must be the selected file's and the selected hunk must be on screen (one scrolled away
   is shown first, and the next press marks it); in the buffer, only a buffer of the selected
-  file has hunks. Every way a file comes to show (the tree, `n`, following a move, a picker)
+  file has hunks, and Space first shows one that removes or replaces lines in the diff. Every way a file comes to show (the tree, `n`, following a move, a picker)
   goes through one function that also reveals it in the tree, clearing a filter that hides it
   and unfolding its folders. A diff search selects the hunk that holds its match, or the
   nearest one for unchanged code.
