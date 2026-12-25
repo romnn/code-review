@@ -290,6 +290,15 @@ fn document(model: &Model, palette: &Palette, width: u16) -> Document {
         meter: Some((0, content.progress)),
         ..Row::default()
     });
+    if !content.notes.is_empty() {
+        section(&mut document, &content.notes_title);
+    }
+    for note in content.notes {
+        document.wrapped(0, &plain(&note.origin.text), note.origin.color, false);
+        for line in note.text.text.lines() {
+            document.wrapped(2, &plain(line), note.text.color, false);
+        }
+    }
     section(&mut document, &content.revisions_title);
     revisions(&mut document, &content.revisions, width);
     document.blank();

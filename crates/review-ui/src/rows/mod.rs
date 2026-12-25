@@ -1076,6 +1076,15 @@ pub(crate) fn build_until(
             (RowKind::FileHeader, path.clone())
         };
         push_plain(&mut layout, file_index, first, kind, label);
+        let outdated: Vec<&ResolvedNote> = notes
+            .iter()
+            .filter(|note| match &note.attached {
+                NoteAttachment::File { path: lost } => {
+                    path == *lost || section.old_path.as_ref() == Some(lost)
+                }
+                NoteAttachment::Unit { .. } => false,
+            })
+            .collect();
         layout.files.push(section);
         let shows = SectionShows::of(view, &group, folds);
         layout.folded.extend(shows.folded());
@@ -1087,6 +1096,10 @@ pub(crate) fn build_until(
                 layout.unit_rows.entry(unit).or_insert(header_row);
             }
             continue;
+        }
+        for note in outdated {
+            let tag = format!("outdated note · {}", note.written_on);
+            push_review_note(&mut layout, file_index, first, tag, &note.text);
         }
         if data::lay_out(&mut layout, file_index, first, &path, folds) {
             continue;
@@ -2020,22 +2033,22 @@ fn hunk_rows(
     }
     for note in extras.notes {
         if note.attached == (NoteAttachment::Unit { unit }) {
-            // Rows have one height, so each line of a note is a row of its own; the first says
-            // where the note comes from.
-            for (index, line) in note_lines(&note.text).into_iter().enumerate() {
-                let tag =
-                    (index == 0).then(|| format!("note · revision {}", note.written_on.revision()));
-                pusher.layout.rows.push(note_row(
-                    file,
-                    unit,
-                    None,
-                    Note {
-                        tag,
-                        ..Note::plain(RowKind::Note, line.to_owned())
-                    },
-                ));
-            }
+            let tag = format!("note · revision {}", note.written_on.revision());
+            push_review_note(pusher.layout, file, unit, tag, &note.text);
         }
+    }
+}
+
+/// Pushes the rows of a reviewer's note at `unit`: rows have one height, so each line of its
+/// `text` is a row of its own, and the first carries `tag`, which says where the note comes from.
+fn push_review_note(layout: &mut Layout, file: usize, unit: UnitId, tag: String, text: &str) {
+    let mut tag = Some(tag);
+    for line in note_lines(text) {
+        let note = Note {
+            tag: tag.take(),
+            ..Note::plain(RowKind::Note, line.to_owned())
+        };
+        layout.rows.push(note_row(file, unit, None, note));
     }
 }
 

@@ -7,7 +7,9 @@ use std::time::Duration;
 
 use clap::ValueEnum;
 use color_eyre::eyre::{self, OptionExt as _, WrapErr as _};
+use review_core::export::outdated_notes;
 use review_core::github::{self, CheckoutPullRequest};
+use review_core::tree::is_under;
 use review_core::walkthrough::{partition, prompt};
 use review_core::{
     Capture, History, MarkVerdict, MoveId, ParseIdError, Recorded, Repo, Review, ReviewKey,
@@ -413,11 +415,12 @@ pub fn show(context: &Context, options: &ShowOptions) -> eyre::Result<()> {
         let selected = parts.steps.get(index).cloned().ok_or_eyre("no such step")?;
         parts.steps = vec![selected];
     }
+    let mut outdated_notes = outdated_notes(&view, review.key().tag());
     let named: Option<BTreeSet<UnitId>> = match &options.file {
         Some(path) => {
             let paths = context.repository_paths(&review, std::slice::from_ref(path))?;
-            let units = view.units_under(&paths)?;
-            Some(units.into_iter().collect())
+            outdated_notes.retain(|note| paths.iter().any(|path| is_under(&note.path, path)));
+            Some(view.units_under(&paths)?.into_iter().collect())
         }
         None => None,
     };
@@ -434,6 +437,7 @@ pub fn show(context: &Context, options: &ShowOptions) -> eyre::Result<()> {
         key: review.key(),
         view: &view,
         parts: &parts,
+        outdated_notes,
         recorded: recorded.as_ref(),
     };
     if context.json {
