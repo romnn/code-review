@@ -16711,6 +16711,14 @@ fn a_hunk_shown_first_shows_only_once_it_is_laid_out() {
     assert_eq!((model.mode, model.hunk()), (Mode::Diff, Some(1)));
     assert!(!model.rows.is_folded(model.rows.hunks[1].unit));
     assert_eq!(hunk_badges(model, 1), [rows::Badge::Unreviewed]);
+    // No glide leads to it, on whose way its added lines would show before its removed ones.
+    let (offset, target) = (model.diff_scroll.offset(), model.diff_scroll.target());
+    assert!(
+        (offset - target).abs() < f64::EPSILON,
+        "{offset} → {target}"
+    );
+    let viewport = model.grid().viewports.diff;
+    assert!(scroll::shows(&model.hunk_rows[1], offset, viewport));
 }
 
 /// Keys that come before the frame after `=` act on the frame before it: a fold leaves the

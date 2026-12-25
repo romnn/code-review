@@ -306,20 +306,16 @@ impl Model {
     }
 
     /// Space in the buffer on a hunk with lines the buffer does not show: leaves it for the
-    /// diff's text at the hunk, its code showing, where the next press approves it.
+    /// diff at the hunk, its code showing, where the next press approves it.
     fn show_in_diff(&mut self, hunk: &rows::Hunk) {
-        let Some(path) = self.diff_file().map(str::to_owned) else {
-            return;
-        };
         self.leave_buffer_at(Some(hunk));
         // The rows may show the hunk folded or as a generated file's rule, so none shows until
         // its code is laid out.
         self.clear_selected_rows();
-        let destination = super::selected::Destination::Unit {
-            unit: hunk.unit,
-            line: hunk.at(),
-        };
-        self.show_text_at(&path, hunk.unit, destination);
+        self.show_code(
+            hunk.unit,
+            super::selected::Destination::AtOnce(hunk.clone()),
+        );
         self.refuse(SHOWN_FIRST);
     }
 

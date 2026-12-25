@@ -1732,13 +1732,15 @@ mod tests {
             failure.set(failed);
             assert!(crate::terminal::draw(&mut terminal, &mut app).is_err());
             app.update(|model| model.key(Action::ToggleApprove, false));
-            assert!(app.model().pending.is_empty());
+            assert_eq!(app.model().mode, Mode::Buffer);
         }
 
+        // Space acts on the buffer once a frame showed it: the hunk replaces lines, so it goes
+        // to the diff.
         failure.set(Failure::None);
         crate::terminal::draw(&mut terminal, &mut app).unwrap();
         app.update(|model| model.key(Action::ToggleApprove, false));
-        assert_eq!(app.model().pending.len(), 1);
+        assert_eq!(app.model().mode, Mode::Diff);
     }
 
     /// A paste in the files is never typed as keys: a pasted space approves nothing and the
