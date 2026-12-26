@@ -269,14 +269,16 @@ fn each_setting(
 
 /// The first paragraph of a commit's `message` as one line, and the rest, as `git log` has them.
 fn subject_and_body(message: &str) -> (String, String) {
-    let mut lines = message.lines().map(str::trim_end);
-    let first = lines.by_ref().find(|line| !line.is_empty());
-    let subject: Vec<&str> = first
-        .into_iter()
-        .chain(lines.by_ref().take_while(|line| !line.is_empty()))
-        .collect();
-    let body: Vec<&str> = lines.collect();
-    (subject.join(" "), body.join("\n").trim().to_owned())
+    let (mut subject, mut body) = (Vec::new(), message);
+    for line in message.split_inclusive('\n') {
+        let text = line.trim_end();
+        if text.is_empty() && !subject.is_empty() {
+            break;
+        }
+        body = body.get(line.len()..).unwrap_or_default();
+        subject.extend(Some(text).filter(|text| !text.is_empty()));
+    }
+    (subject.join(" "), body.trim().to_owned())
 }
 
 /// Whether the history of the repository at `place` stops before its first commit.

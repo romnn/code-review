@@ -1,6 +1,8 @@
 //! That libgit2 answers as the installed git does, question by question.
 
 use std::cell::RefCell;
+#[cfg(unix)]
+use std::collections::BTreeSet;
 use std::fmt::Debug;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -11,7 +13,9 @@ use indoc::{formatdoc, indoc};
 use strum::IntoEnumIterator as _;
 
 use crate::error::Error;
-use crate::git::operations::{Git, Objects, Place};
+#[cfg(unix)]
+use crate::git::operations::Objects;
+use crate::git::operations::{Git, Place};
 use crate::git::{DiffRenames, PrivateRepo, Repo, cli};
 use crate::ids::ObjectId;
 use crate::testing::git;
@@ -205,6 +209,9 @@ fn places_and_settings() -> eyre::Result<()> {
         both.alike("common dir", |git, place| git.current_common_dir(place));
         both.alike("object format", |git, place| git.object_format(place));
         both.alike("shallow", |git, place| git.is_shallow(place));
+        both.alike("advertised", |git, place| {
+            git.advertised_refs(place, ".", &["refs/heads/side", "refs/none"])
+        });
         for below in ["", "src", "src/deep", "..", "missing"] {
             both.alike(below, |git, place| git.prefix(place, &path.join(below)));
         }
@@ -412,6 +419,10 @@ fn attributes_and_search() -> eyre::Result<()> {
         ];
         let names = ["linguist-generated", "diff", "made", "filter"];
         for commit in [&first, &head] {
+            both.alike("few attributes", |git, place| {
+                let found = git.attributes_bounded(place, commit, &paths, &names, 10);
+                Ok(found.is_none())
+            });
             both.alike("attributes", |git, place| {
                 let found = git.attributes(place, commit, &paths, &names)?.into_iter();
                 let mut found: Vec<_> = found
@@ -551,32 +562,47 @@ fn what_a_capture_takes() -> eyre::Result<()> {
     std::fs::create_dir(&path)?;
     awkward(&path)?;
     edited(&path)?;
-    let mut taken = Vec::new();
-    for (name, source) in sources(&path)? {
-        let private = PrivateRepo::open(&folder.path().join(name), &source)?;
-        let (asked, at) = (&private.repo().git, private.place());
-        for objects in [Objects::Private, Objects::Disposable] {
-            let captured = asked.capture(at, &source.place, objects, &[])?;
-            let left_out = (captured.filtered, captured.unreadable);
-            taken.push((
-                name,
-                format!("{:?}", (captured.tree, captured.head, left_out)),
-            ));
-        }
-        let rules = asked.judge_ignored(at, &source.place)?;
-        let folders = ["build/", "deep/", "x/any/", "x/", "src/"];
-        let mut ignored: Vec<String> = rules
-            .ignored(&mut UNTRACKED.into_iter().chain(folders))?
-            .into_iter()
-            .collect();
-        ignored.sort();
-        taken.push((name, format!("{ignored:?}")));
-    }
-    let (git, libgit2) = taken.split_at(3);
-    for ((_, git), (_, libgit2)) in git.iter().zip(libgit2) {
-        assert_eq!(git, libgit2);
-    }
+    let [git, libgit2] =
+        sources(&path)?.map(|(name, source)| taken(&folder.path().join(name), &source));
+    assert_eq!(git?, libgit2?);
     Ok(())
+}
+
+/// What a capture of `source` records, once with the objects kept and once without, each with a
+/// new archive in `folder`, and which untracked files are ignored.
+#[cfg(unix)]
+fn taken(folder: &Path, source: &Repo) -> eyre::Result<(Vec<Captured>, BTreeSet<String>)> {
+    let mut trees = Vec::new();
+    for (name, objects) in [
+        ("kept", Objects::Private),
+        ("not kept", Objects::Disposable),
+    ] {
+        let private = PrivateRepo::open(&folder.join(name), source)?;
+        let captured = source
+            .git
+            .capture(private.place(), &source.place, objects, &[])?;
+        trees.push(Captured {
+            tree: captured.tree,
+            head: captured.head,
+            filtered: captured.filtered,
+            unreadable: captured.unreadable,
+        });
+    }
+    let private = PrivateRepo::open(&folder.join("rules"), source)?;
+    let rules = source.git.judge_ignored(private.place(), &source.place)?;
+    let folders = ["build/", "deep/", "x/any/", "x/", "src/"];
+    let ignored = rules.ignored(&mut UNTRACKED.into_iter().chain(folders))?;
+    Ok((trees, ignored.into_iter().collect()))
+}
+
+/// A [`CapturedTree`](crate::git::operations::CapturedTree) to compare.
+#[cfg(unix)]
+#[derive(Debug, PartialEq, Eq)]
+struct Captured {
+    tree: ObjectId,
+    head: Option<ObjectId>,
+    filtered: BTreeSet<Vec<u8>>,
+    unreadable: BTreeSet<Vec<u8>>,
 }
 
 /// A private repository made by either holds the same objects, and packs them into a pack that is

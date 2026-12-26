@@ -123,7 +123,7 @@ impl Excludes {
                 Some(pattern) => (pattern, true),
                 None => (line, false),
             };
-            patterns.push(expression(pattern));
+            patterns.push(expression(pattern, self.ignore_case));
             effects.push(Effect {
                 takes_back,
                 only_folders,
@@ -181,7 +181,7 @@ fn without_trailing_spaces(line: &[u8]) -> &[u8] {
 ///
 /// A pattern without a slash is one for a name in any folder.
 /// `*`, `?` and `[…]` match no slash, and `**` between slashes any number of folders.
-fn expression(pattern: &[u8]) -> String {
+fn expression(pattern: &[u8], ignore_case: bool) -> String {
     let anywhere = !pattern.contains(&b'/');
     let pattern = pattern.strip_prefix(b"/").unwrap_or(pattern);
     let mut expression = if anywhere { "^(?:.*/)?" } else { "^" }.to_owned();
@@ -208,7 +208,7 @@ fn expression(pattern: &[u8]) -> String {
                 expression.push_str("[^/]");
             }
             b'[' => {
-                let Some((class, next)) = class(rest) else {
+                let Some((class, next)) = class(rest, ignore_case) else {
                     return NOTHING.to_owned();
                 };
                 expression.push_str(&class);
@@ -231,7 +231,7 @@ fn expression(pattern: &[u8]) -> String {
 
 /// The class of characters that `rest`, what follows a `[`, begins with, and what follows it, or
 /// `None` when it does not end.
-fn class(rest: &[u8]) -> Option<(String, &[u8])> {
+fn class(rest: &[u8], ignore_case: bool) -> Option<(String, &[u8])> {
     let (mut rest, negated) = match rest.split_first()? {
         (b'!' | b'^', rest) => (rest, true),
         _ => (rest, false),
@@ -293,7 +293,11 @@ fn class(rest: &[u8]) -> Option<(String, &[u8])> {
         } else {
             byte
         };
-        push_byte(&mut members, member);
+        // Git makes the letters of a path small to ignore their case, but not those in a class, so a
+        // capital one matches nothing.
+        if !(ignore_case && member.is_ascii_uppercase()) {
+            push_byte(&mut members, member);
+        }
         start = Some(member);
     }
     let class = match (members.is_empty(), negated) {

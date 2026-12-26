@@ -45,9 +45,10 @@ pub(super) fn remote<'repo>(
     let Some(place) = Destination::of(url) else {
         return Ok(None);
     };
-    // Either would be taken for an option.
-    if place.host.starts_with('-') || place.path.starts_with('-') {
-        return Err(refused("reach a remote", format!("{url} is no address")));
+    // The first two would be taken for options, and an IPv6 address needs more care than this.
+    if place.host.starts_with('-') || place.path.starts_with('-') || place.host.contains('[') {
+        let why = format!("libgit2 does not know the address {url}");
+        return Err(refused("reach a remote", why));
     }
     NEXT.set(Some(place.command(config, policy)));
     let remote = repo.remote_anonymous(&format!("{SCHEME}://"));

@@ -48,7 +48,8 @@ libgit2 does not do these itself:
 
 - Both builds can open the same review. A mark names the evidence it was made on, so a hunk that the
   two cut differently, after a rename only one of them finds, reopens.
-- `git/libgit2/alike.rs` puts every question to both and compares the answers.
+- `git/libgit2/alike.rs` asks both the same about one repository full of special cases, has both
+  capture it, and compares the answers. Fetching over a network is tested for each by itself.
 - `--all-features` tests libgit2 rather than git, so CI runs the tests with every other feature, and
   the engine's once more with this one.
 - libgit2 speaks git's protocol up to version 1, in which a server gives out single commits only if

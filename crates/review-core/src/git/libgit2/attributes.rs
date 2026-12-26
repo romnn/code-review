@@ -5,7 +5,7 @@ use std::path::Path;
 use git2::{AttrCheckFlags, AttrValue, Index, Repository};
 
 use super::objects::root_tree;
-use super::{Libgit2, failed, open};
+use super::{Libgit2, failed, object_id, open, present, refused};
 use crate::error::Error;
 use crate::git::operations::{AttributeValue, PathAttribute, Place};
 use crate::ids::ObjectId;
@@ -32,6 +32,20 @@ impl Libgit2 {
     }
 }
 
+/// The name of the files that hold attributes.
+pub(super) const ATTRIBUTES: &[u8] = b".gitattributes";
+
+/// Refuses attributes, the `text` of `file`, with a pattern in quotes, which libgit2 takes for
+/// another one: a change could count as none, or as one of a generated file.
+pub(super) fn refuse_quotes(text: &[u8], file: &str) -> Result<(), Error> {
+    let mut lines = text.split(|&byte| byte == b'\n');
+    if lines.any(|line| line.trim_ascii_start().starts_with(b"\"")) {
+        let why = format!("libgit2 does not know the pattern in quotes in {file}");
+        return Err(refused("look up attributes", why));
+    }
+    Ok(())
+}
+
 /// The repository at `place` with the files of `commit` for its index, in memory: libgit2 looks
 /// attributes up in an index, and not in a commit.
 pub(super) fn with_index_of(place: &Place, commit: &ObjectId) -> Result<Repository, Error> {
@@ -41,6 +55,13 @@ pub(super) fn with_index_of(place: &Place, commit: &ObjectId) -> Result<Reposito
     index
         .read_tree(&root_tree(&repo, commit)?)
         .map_err(failed(what))?;
+    for entry in index.iter() {
+        if entry.path == ATTRIBUTES || entry.path.ends_with(b"/.gitattributes") {
+            let id = object_id(entry.id)?;
+            let blob = present(repo.find_blob(entry.id), &id, what)?;
+            refuse_quotes(blob.content(), &String::from_utf8_lossy(&entry.path))?;
+        }
+    }
     repo.set_index(&mut index).map_err(failed(what))?;
     Ok(repo)
 }
