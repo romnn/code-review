@@ -70,7 +70,8 @@ use crate::text::{LineMap, split_lines};
 /// Version 13 links a chunk unchanged, a piece, reformatted or changed only where it is placed
 /// alike, and untrusted where code moved into another construct with its context.
 /// Version 14 maps lines by a diff split at the lines each side has once.
-pub const CORRESPONDENCE_FORMAT: u32 = 14;
+/// Version 15 looks for other candidates for a rename even when git calls the files 100% similar.
+pub const CORRESPONDENCE_FORMAT: u32 = 15;
 
 /// Renames are ambiguous when more candidates than this would need comparing.
 const MAX_RENAME_CANDIDATES: usize = 64;
@@ -643,9 +644,10 @@ fn path_map(
             (ChangeStatus::Deleted, Some(old), _) => {
                 map.deleted.insert(old.path.clone());
             }
-            (ChangeStatus::Renamed { similarity }, Some(old), Some(new)) => {
+            (ChangeStatus::Renamed { .. }, Some(old), Some(new)) => {
                 map.renames.insert(old.path.clone(), new.path.clone());
-                let ambiguous = if *similarity == 100 {
+                // A similarity of 100% does not make them one, since it ignores the order of lines.
+                let ambiguous = if old.oid == new.oid {
                     sources
                         .iter()
                         .any(|other| other.path != old.path && other.oid == old.oid)
@@ -694,7 +696,10 @@ fn inexact_rename_is_ambiguous(
         return Ok(true);
     };
     let chosen = similarity(&old_text, &new_text);
-    for other in destinations.iter().filter(|other| other.path != new.path) {
+    // A submodule has no lines to compare, and git pairs only what is of one kind.
+    let alike = |other: &crate::git::RawSide| other.mode.entry_type() == old.mode.entry_type();
+    let destinations = destinations.iter().filter(|other| alike(other));
+    for other in destinations.filter(|other| other.path != new.path) {
         let Some(other_text) = texts.get(blobs, &other.oid)? else {
             continue;
         };
@@ -702,7 +707,8 @@ fn inexact_rename_is_ambiguous(
             return Ok(true);
         }
     }
-    for other in sources.iter().filter(|other| other.path != old.path) {
+    let sources = sources.iter().filter(|other| alike(other));
+    for other in sources.filter(|other| other.path != old.path) {
         let Some(other_text) = texts.get(blobs, &other.oid)? else {
             continue;
         };
@@ -2081,6 +2087,85 @@ mod tests {
             dir,
             &["rev-parse", "HEAD"],
         )?)?)
+    }
+
+    /// The same lines in three orders, which git calls 100% similar.
+    const ORDERS: [&str; 3] = [
+        indoc! {"
+            let first = 1;
+            let second = 2;
+            let third = 3;
+            let fourth = 4;
+        "},
+        indoc! {"
+            let third = 3;
+            let fourth = 4;
+            let first = 1;
+            let second = 2;
+        "},
+        indoc! {"
+            let fourth = 4;
+            let third = 3;
+            let second = 2;
+            let first = 1;
+        "},
+    ];
+
+    /// A rename is ambiguous when two files that are gone have the same lines as the new one, each
+    /// in another order: git calls each 100% similar, though none is the same.
+    #[test]
+    fn a_rename_that_only_the_order_of_lines_tells_is_ambiguous() -> eyre::Result<()> {
+        let [one, two, new] = ORDERS;
+        let dir = testing::committed(&[("one.rs", one), ("two.rs", two)])?;
+        let from = ObjectId::parse(&testing::git(dir.path(), &["rev-parse", "HEAD"])?)?;
+        std::fs::remove_file(dir.path().join("one.rs"))?;
+        std::fs::remove_file(dir.path().join("two.rs"))?;
+        std::fs::write(dir.path().join("new.rs"), new)?;
+        let to = commit_all(dir.path(), "renamed")?;
+        let changes = [
+            "diff-tree",
+            "-r",
+            "-M",
+            "--name-status",
+            from.as_str(),
+            to.as_str(),
+        ];
+        let changes = testing::git(dir.path(), &changes)?;
+        assert!(changes.contains("R100"), "{changes}");
+
+        let repo = Repo::discover(dir.path())?;
+        let mut git = GitSession::new(&repo);
+        let map = path_map(&mut git, &from, &to, &mut Texts::default(), Renames::Fixed)?;
+        assert_eq!(map.renames.len(), 1, "one of the two is the new file");
+        assert!(map.renames.keys().all(|path| map.ambiguous.contains(path)));
+        Ok(())
+    }
+
+    /// A submodule that comes with a renamed file is no candidate for it: its commit is in no
+    /// archive, and has no lines.
+    #[test]
+    fn a_submodule_is_no_candidate_for_a_rename() -> eyre::Result<()> {
+        let [one, other, _] = ORDERS;
+        let dir = testing::committed(&[("one.rs", one)])?;
+        let from = ObjectId::parse(&testing::git(dir.path(), &["rev-parse", "HEAD"])?)?;
+        std::fs::remove_file(dir.path().join("one.rs"))?;
+        std::fs::write(dir.path().join("new.rs"), other)?;
+        testing::git(dir.path(), &["add", "-A"])?;
+        let submodule = "160000,1111111111111111111111111111111111111111,module";
+        let staged = ["update-index", "--add", "--cacheinfo", submodule];
+        testing::git(dir.path(), &staged)?;
+        testing::git(dir.path(), &["commit", "--quiet", "-m", "renamed"])?;
+        let to = ObjectId::parse(&testing::git(dir.path(), &["rev-parse", "HEAD"])?)?;
+
+        let repo = Repo::discover(dir.path())?;
+        let mut git = GitSession::new(&repo);
+        let map = path_map(&mut git, &from, &to, &mut Texts::default(), Renames::Fixed)?;
+        assert_eq!(
+            map.renames.get("one.rs").map(String::as_str),
+            Some("new.rs")
+        );
+        assert!(map.ambiguous.is_empty());
+        Ok(())
     }
 
     /// The same-entry unique-evidence fast path links untouched files without spawning a blob

@@ -21,7 +21,7 @@ pub struct Head {
 }
 
 /// What decides which pull request a branch has: the branch, where it pulls from and pushes
-/// to, and the commit its upstream is at, which a push moves.
+/// to, and the commits it is at there, which a push moves.
 ///
 /// A pull request belongs to the remote branch a local one tracks, which may have another
 /// name, such as `topic` for a local `review-topic`, or be a pull request's own ref, as
@@ -38,14 +38,16 @@ pub struct BranchIdentity {
     /// The remote it pushes to, when one is set apart from where it pulls from:
     /// `branch.<name>.pushRemote`, or else `remote.pushDefault`.
     pub push_remote: Option<String>,
-    /// The commit its upstream is at, or else the default remote's branch of the same name, if
-    /// either exists.
+    /// The commit its upstream is at, if it has one.
     pub upstream: Option<ObjectId>,
+    /// The commits the branches of the same name are at on the remotes that have one, one of which
+    /// a push moves, whichever remote it goes to.
+    pub on_remotes: Vec<ObjectId>,
 }
 
 impl BranchIdentity {
     /// Whether `other` pulls from and pushes to the same as this branch, so it has the same
-    /// pull request: equal but for the upstream's commit, which every push and fetch moves,
+    /// pull request: equal but for the commits it is at there, which every push and fetch moves,
     /// and for the local name while the branch pulls a ref of its own, so a branch renamed
     /// locally keeps its pull request, and two that pull the same ref share it.
     #[must_use]
@@ -148,20 +150,18 @@ impl Repo {
             let mut named = settings.iter().filter(|(name, _)| name == key);
             named.next_back().map(|(_, value)| value.clone())
         };
-        let upstream = match self.git.upstream(&self.place, branch)? {
-            Some(upstream) => Some(upstream),
-            None => match self.default_remote()? {
-                Some(remote) => self.ref_target(&format!("refs/remotes/{remote}/{branch}"))?,
-                None => None,
-            },
-        };
+        let mut on_remotes = Vec::new();
+        for remote in self.remotes()? {
+            on_remotes.extend(self.ref_target(&format!("refs/remotes/{}/{branch}", remote.name))?);
+        }
         Ok(BranchIdentity {
             branch: branch.to_owned(),
             remote: value(&format!("branch.{branch}.remote")),
             merge: value(&format!("branch.{branch}.merge")),
             push_remote: value(&format!("branch.{branch}.pushremote"))
                 .or_else(|| value("remote.pushdefault")),
-            upstream,
+            upstream: self.git.upstream(&self.place, branch)?,
+            on_remotes,
         })
     }
 
@@ -218,6 +218,7 @@ mod tests {
             merge: merge.map(str::to_owned),
             push_remote: None,
             upstream: None,
+            on_remotes: Vec::new(),
         }
     }
 
