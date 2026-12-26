@@ -33,17 +33,21 @@ pub(super) fn ask(
             .flat_map(|(key, value)| [key, "=", value, "\n"])
             .collect();
         let answer = run(helper, policy, &question).unwrap_or_default();
+        let mut quit = false;
         for (key, value) in answer.lines().filter_map(|line| line.split_once('=')) {
             match key {
                 "username" => login.user = Some(value.to_owned()),
                 "password" => login.password = Some(value.to_owned()),
-                // The helper wants no other to be asked.
-                "quit" if matches!(value, "1" | "true") => return Err(nobody()),
+                "quit" => quit = Config::parse_bool(value).unwrap_or(false),
                 _ => {}
             }
         }
         if let (Some(user), Some(password)) = (&login.user, &login.password) {
             return Cred::userpass_plaintext(user, password);
+        }
+        // The helper wants no other to be asked.
+        if quit {
+            return Err(nobody());
         }
     }
     Err(nobody())
@@ -75,19 +79,19 @@ impl<'url> Place<'url> {
             protocol,
             user,
             host,
-            path,
+            path: path.trim_matches('/'),
         })
     }
 
     /// Whether what is set for `other` holds here: its user and its folder only if it has one.
     fn is_in(&self, other: &Self) -> bool {
-        let folder = other.path.trim_end_matches('/');
-        let below = self.path.strip_prefix(folder);
+        let below = self.path.strip_prefix(other.path);
         self.protocol == other.protocol
             && self.host == other.host
             && (other.user.is_none() || other.user == self.user)
-            && below
-                .is_some_and(|rest| folder.is_empty() || rest.is_empty() || rest.starts_with('/'))
+            && below.is_some_and(|rest| {
+                other.path.is_empty() || rest.is_empty() || rest.starts_with('/')
+            })
     }
 }
 
@@ -107,7 +111,13 @@ impl Settings {
         let mut entries = config.entries(Some(r"^credential\."))?;
         while let Some(entry) = entries.next() {
             let entry = entry?;
-            let (Ok(key), Ok(value)) = (entry.name(), entry.value()) else {
+            // A key alone stands for true.
+            let value = if entry.has_value() {
+                entry.value()
+            } else {
+                Ok("true")
+            };
+            let (Ok(key), Ok(value)) = (entry.name(), value) else {
                 continue;
             };
             let key = key.strip_prefix("credential.").unwrap_or(key);
@@ -157,7 +167,7 @@ fn run(helper: &str, policy: &CommandPolicy, question: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use color_eyre::eyre;
-    use indoc::{formatdoc, indoc};
+    use indoc::indoc;
 
     use super::*;
 
@@ -175,7 +185,7 @@ mod tests {
                 [credential "https://example.com"]
                     helper =
                     helper = one
-                    useHttpPath = true
+                    useHttpPath
                 [credential "https://example.com/team"]
                     helper = two
                 [credential "https://you@example.org"]
@@ -222,6 +232,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_helper_goes_on_from_the_answers_before_it() -> eyre::Result<()> {
+        use indoc::formatdoc;
+
         let folder = tempfile::tempdir()?;
         let asked = folder.path().join("asked");
         let file = folder.path().join("config");
@@ -229,14 +241,14 @@ mod tests {
             [credential]
                 useHttpPath = true
                 helper = "!f() {{ echo username=$WHO; }}; f"
-                helper = "!f() {{ cat > '{asked}'; echo password=word; }}; f"
+                helper = "!f() {{ cat > '{asked}'; echo password=word; echo quit=1; }}; f"
         "#, asked = asked.display()};
         std::fs::write(&file, config)?;
         let policy = CommandPolicy {
             env: vec![("WHO".into(), "me".into())],
             no_prompts: true,
         };
-        let url = "https://example.com:8443/team/a.git";
+        let url = "https://example.com:8443/team/a.git/";
         ask(&Config::open(&file)?, &policy, url, None)?;
         let question = indoc! {"
             protocol=https

@@ -221,19 +221,18 @@ impl Drop for Stream {
 
 #[cfg(test)]
 mod tests {
-    use std::io::Read as _;
-    use std::process::Command;
-
-    use super::{Destination, Stream};
+    use super::Destination;
 
     /// A program that has nothing more to say but waits for its input to end gets that.
     #[cfg(unix)]
     #[test]
     fn a_program_that_waits_for_its_input_to_end_ends() -> std::io::Result<()> {
-        let mut command = Command::new("sh");
+        use std::io::Read as _;
+
+        let mut command = std::process::Command::new("sh");
         command.args(["-c", "echo said; exec >&-; cat > /dev/null"]);
         let mut said = String::new();
-        Stream::open(command)?.read_to_string(&mut said)?;
+        super::Stream::open(command)?.read_to_string(&mut said)?;
         assert_eq!(said, "said\n");
         Ok(())
     }

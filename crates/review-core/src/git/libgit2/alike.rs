@@ -14,7 +14,7 @@ use strum::IntoEnumIterator as _;
 
 use crate::error::Error;
 #[cfg(unix)]
-use crate::git::operations::Objects;
+use crate::git::operations::{CapturedTree, Objects};
 use crate::git::operations::{Git, Place};
 use crate::git::{DiffRenames, PrivateRepo, Repo, cli};
 use crate::ids::ObjectId;
@@ -571,38 +571,21 @@ fn what_a_capture_takes() -> eyre::Result<()> {
 /// What a capture of `source` records, once with the objects kept and once without, each with a
 /// new archive in `folder`, and which untracked files are ignored.
 #[cfg(unix)]
-fn taken(folder: &Path, source: &Repo) -> eyre::Result<(Vec<Captured>, BTreeSet<String>)> {
+fn taken(folder: &Path, source: &Repo) -> eyre::Result<(Vec<CapturedTree>, BTreeSet<String>)> {
     let mut trees = Vec::new();
     for (name, objects) in [
         ("kept", Objects::Private),
         ("not kept", Objects::Disposable),
     ] {
         let private = PrivateRepo::open(&folder.join(name), source)?;
-        let captured = source
-            .git
-            .capture(private.place(), &source.place, objects, &[])?;
-        trees.push(Captured {
-            tree: captured.tree,
-            head: captured.head,
-            filtered: captured.filtered,
-            unreadable: captured.unreadable,
-        });
+        let place = private.place();
+        trees.push(source.git.capture(place, &source.place, objects, &[])?);
     }
     let private = PrivateRepo::open(&folder.join("rules"), source)?;
     let rules = source.git.judge_ignored(private.place(), &source.place)?;
     let folders = ["build/", "deep/", "x/any/", "x/", "src/"];
     let ignored = rules.ignored(&mut UNTRACKED.into_iter().chain(folders))?;
     Ok((trees, ignored.into_iter().collect()))
-}
-
-/// A [`CapturedTree`](crate::git::operations::CapturedTree) to compare.
-#[cfg(unix)]
-#[derive(Debug, PartialEq, Eq)]
-struct Captured {
-    tree: ObjectId,
-    head: Option<ObjectId>,
-    filtered: BTreeSet<Vec<u8>>,
-    unreadable: BTreeSet<Vec<u8>>,
 }
 
 /// A private repository made by either holds the same objects, and packs them into a pack that is

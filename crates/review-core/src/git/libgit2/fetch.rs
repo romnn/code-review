@@ -11,7 +11,9 @@ use git2::{
 };
 
 use super::import::write_pack;
-use super::{Libgit2, failed, found, login, object_id, oid, open, open_history, settings, ssh};
+use super::{
+    Libgit2, failed, found, login, object_id, oid, open, open_history, refused, settings, ssh,
+};
 use crate::error::Error;
 use crate::git::RefEntry;
 use crate::git::operations::Place;
@@ -146,6 +148,9 @@ fn rewritten<'repo>(
     if let Ok(mut urls) = config.multivar(&format!("remote.{remote}.url"), None) {
         while let Some(url) = urls.next() {
             let url = url.map_err(failed(what))?;
+            if !url.has_value() {
+                return Err(refused(what, format!("remote.{remote}.url has no value")));
+            }
             let url = url.value().map_err(failed(what))?;
             if url.is_empty() {
                 configured = None;

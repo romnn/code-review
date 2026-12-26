@@ -324,6 +324,7 @@ pub(super) enum Objects {
 }
 
 /// The tree a capture of a working tree records, and the `HEAD` it was taken on.
+#[derive(Debug, PartialEq, Eq)]
 pub(super) struct CapturedTree {
     pub tree: ObjectId,
     /// `None` when `HEAD` is unborn.

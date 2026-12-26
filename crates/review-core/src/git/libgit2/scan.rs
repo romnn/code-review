@@ -11,7 +11,9 @@ use git2::{Index, IndexEntry, IndexEntryExtendedFlag, IndexEntryFlag, IndexTime,
 
 use super::excludes::{Excludes, Rules, ignores};
 use super::failed;
-use super::files::{EXECUTABLE, Files, GITLINK, SYMLINK, Unreadable, commit_of, is_executable};
+#[cfg(unix)]
+use super::files::{EXECUTABLE, is_executable};
+use super::files::{Files, GITLINK, SYMLINK, Unreadable, commit_of};
 use crate::error::Error;
 
 /// What an index tracks, by path.
