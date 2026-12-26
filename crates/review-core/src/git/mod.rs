@@ -17,7 +17,6 @@ mod ignore;
 mod policy;
 mod private;
 mod refs;
-mod scratch;
 mod session;
 mod snapshot;
 mod state;
@@ -231,9 +230,8 @@ impl Repo {
             .as_deref()
             .expect("archive repo has clone context");
         cli.clone = Some(Arc::new(CloneContext {
-            config: context.config.clone(),
-            dir: context.dir.clone(),
             children: Some(counter),
+            ..context.clone()
         }));
         repo
     }

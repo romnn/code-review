@@ -139,8 +139,12 @@ impl Cli {
             .collect()
     }
 
+    /// Returns the hash algorithm of the repository's objects, `sha1` or `sha256`.
     pub(in crate::git) fn object_format(&self) -> Result<String, Error> {
-        self.run_text(["rev-parse", "--show-object-format"])
+        match &self.clone {
+            Some(clone) => Ok(clone.format.clone()),
+            None => self.run_text(["rev-parse", "--show-object-format"]),
+        }
     }
 
     pub(in crate::git) fn tree_of(&self, commit: &ObjectId) -> Result<ObjectId, Error> {

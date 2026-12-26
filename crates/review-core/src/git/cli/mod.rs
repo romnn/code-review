@@ -2,12 +2,18 @@
 
 mod attributes;
 pub(super) mod blobs;
+pub(super) mod capture;
 pub(super) mod check;
+mod fetch;
 mod grep;
 pub(super) mod ignore;
+pub(super) mod import;
 mod log;
+mod pack;
 mod read;
+mod refs;
 mod run;
+pub(super) mod scratch;
 mod version;
 
 use std::ffi::{OsStr, OsString};
@@ -15,11 +21,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
-pub(super) use attributes::check_at;
-pub(super) use read::object_lines;
+pub(super) use pack::ObjectCounts;
+pub(super) use refs::Identity;
 #[cfg(test)]
 pub(crate) use run::{ChildCounter, ChildPermit};
-pub(super) use version::Version;
+use version::Version;
 
 use super::policy::CommandPolicy;
 use crate::error::Error;
@@ -141,10 +147,12 @@ pub(super) struct Cli {
 /// configuration as git reads it there, in place of every configuration file but the private
 /// repository's own, and the directory they run in, the clone's checkout or the git directory
 /// of a bare clone, so that a relative path in that configuration means what it means there.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct CloneContext {
     pub config: Vec<ConfigEntry>,
     pub dir: PathBuf,
+    /// The hash algorithm of the clone's objects, and so of its own: `sha1` or `sha256`.
+    pub format: String,
     /// Optional per-replay child-process counter attached by tests.
     #[cfg(test)]
     pub children: Option<Arc<ChildCounter>>,
@@ -190,8 +198,9 @@ impl Cli {
         Ok(probe)
     }
 
-    /// The same git, run for the private repository at `path`, which serves this repository.
-    pub(in crate::git) fn private(&self, path: &Path) -> Result<Self, Error> {
+    /// The same git, run for the private repository at `path`, which serves this repository and
+    /// has its object format, `format`.
+    pub(in crate::git) fn private(&self, path: &Path, format: String) -> Result<Self, Error> {
         Ok(Self {
             version: self.version,
             paths: RepoPaths {
@@ -200,8 +209,20 @@ impl Cli {
                 common_dir: path.to_path_buf(),
             },
             policy: self.policy.clone(),
-            clone: Some(self.clone_context()?),
+            clone: Some(Arc::new(self.clone_context(format)?)),
         })
+    }
+
+    /// Creates the private repository this runs for, bare.
+    pub(in crate::git) fn init(&self) -> Result<(), Error> {
+        // No template, which could name hooks or alternates of its own.
+        let format = format!("--object-format={}", self.object_format()?);
+        let mut init = self.unbound();
+        self.durable(&mut init);
+        init.args(["init", "--quiet", "--bare", "--template=", &format])
+            .arg(&self.paths.git_dir);
+        Self::run_command(init, [] as [&str; 0])?;
+        Ok(())
     }
 
     /// Has `command`, a git command that writes to a private repository and whose subcommand is
@@ -322,7 +343,7 @@ impl Cli {
     /// # Errors
     ///
     /// Returns an error when git cannot read the configuration.
-    pub(in crate::git) fn clone_context(&self) -> Result<Arc<CloneContext>, Error> {
+    pub(in crate::git) fn clone_context(&self, format: String) -> Result<CloneContext, Error> {
         let output = self.run(["config", "--list", "--includes", "-z"])?;
         // `key NL value NUL`, or `key NUL` for a key without a value.
         let entries = output
@@ -352,12 +373,13 @@ impl Cli {
                 })
             });
         let work_tree = self.paths.work_tree.as_ref();
-        Ok(Arc::new(CloneContext {
+        Ok(CloneContext {
             config: entries.collect(),
             dir: work_tree.unwrap_or(&self.paths.git_dir).clone(),
+            format,
             #[cfg(test)]
             children: None,
-        }))
+        })
     }
 }
 

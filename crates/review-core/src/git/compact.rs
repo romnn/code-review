@@ -11,7 +11,7 @@ use std::ffi::OsStr;
 use std::path::Path;
 
 use super::PrivateRepo;
-use super::cli::{Cli, object_lines};
+use super::cli::ObjectCounts;
 use crate::error::Error;
 use crate::ids::ObjectId;
 use crate::store;
@@ -48,15 +48,7 @@ impl PrivateRepo {
         if !self.path().join(COMPACTED).exists() {
             return Ok(true);
         }
-        let output = Cli::run_command(self.repo().cli.command(), ["count-objects", "-v"])?;
-        let count = |name: &str| {
-            String::from_utf8_lossy(&output.stdout)
-                .lines()
-                .find_map(|line| line.strip_prefix(name)?.trim().parse::<u64>().ok())
-                .unwrap_or_default()
-        };
-        let loose = count("count:");
-        let packs = count("packs:");
+        let ObjectCounts { loose, packs } = self.repo().cli.object_counts()?;
         Ok(if pressed {
             loose > 0 || packs > 1
         } else {
@@ -84,47 +76,11 @@ impl PrivateRepo {
         let kept = if roots.is_empty() {
             None
         } else {
-            // With the path each object is at, by which git pairs the versions of a file to
-            // delta one against the other.
-            let listed = Cli::run_command_with_input(
-                self.repo().cli.command(),
-                &["rev-list", "--objects", "--no-walk=unsorted", "--stdin"],
-                object_lines(roots).as_bytes(),
-                &[0],
-            )?;
             let staged = self.scratch().join(crate::random::hex(12));
             let staged_packs = staged.join("pack");
-            store::create_dir(&staged_packs)?;
-            let mut pack = self.repo().cli.command();
-            self.repo().cli.durable(&mut pack);
-            // Nothing of the clone's configuration, and one pack whatever its size.
-            pack.env("GIT_CONFIG_COUNT", "0");
-            let written = Cli::run_command_with_input(
-                pack,
-                &[
-                    "-c",
-                    "pack.packSizeLimit=0",
-                    "pack-objects",
-                    "--quiet",
-                    "--delta-base-offset",
-                    &staged_packs.join("pack").to_string_lossy(),
-                ],
-                &listed.stdout,
-                &[0],
-            )?;
-            let name = written_pack(&written.stdout, &staged_packs)?;
+            let name = self.repo().cli.stage_pack(roots, &staged_packs)?;
             step(Step::Staged)?;
-            // The new pack alone holds every root whole.
-            let mut alone = self.repo().cli.command();
-            alone
-                .env("GIT_OBJECT_DIRECTORY", &staged)
-                .env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES");
-            Cli::run_command_with_input(
-                alone,
-                &["rev-list", "--objects", "--no-walk=unsorted", "--stdin"],
-                object_lines(roots).as_bytes(),
-                &[0],
-            )?;
+            self.repo().cli.verify_alone(&staged, roots)?;
             // What was checked replaces whatever has its name, the index last, since git takes
             // a pack for one once its index is there.
             for extension in ["pack", "rev", "idx"] {
@@ -170,32 +126,6 @@ impl PrivateRepo {
             }
         }
         store::write_atomic(&self.path().join(COMPACTED), b"")
-    }
-}
-
-/// The name, `pack-<hash>`, of the one pack `pack-objects` wrote into `staged`, by what it
-/// printed, `written`: exactly one hash, whose pack and index are both there.
-fn written_pack(written: &[u8], staged: &Path) -> Result<String, Error> {
-    let printed = String::from_utf8_lossy(written);
-    let mut hashes = printed.split_whitespace();
-    let name = match (hashes.next(), hashes.next()) {
-        (Some(hash), None) if hash.bytes().all(|byte| byte.is_ascii_hexdigit()) => {
-            format!("pack-{hash}")
-        }
-        _ => String::new(),
-    };
-    let whole = !name.is_empty()
-        && ["pack", "idx"]
-            .iter()
-            .all(|extension| staged.join(format!("{name}.{extension}")).is_file());
-    if whole {
-        Ok(name)
-    } else {
-        Err(Error::CommandFailed {
-            program: "git",
-            args: "pack-objects".to_owned(),
-            stderr: format!("wrote other than one whole pack: {}", printed.trim()),
-        })
     }
 }
 
@@ -295,27 +225,7 @@ fn sync_dir(path: &Path) -> Result<(), Error> {
 
 #[cfg(test)]
 mod tests {
-    use color_eyre::eyre;
-
     use super::*;
-
-    /// Only output that names exactly one pack, whose pack and index are both there, counts:
-    /// two hashes, as a split writes, or a pack without its index, is refused.
-    #[test]
-    fn only_one_whole_pack_counts() -> eyre::Result<()> {
-        let staged = tempfile::tempdir()?;
-        for name in ["pack-aa", "pack-bb"] {
-            for extension in ["pack", "idx"] {
-                std::fs::write(staged.path().join(format!("{name}.{extension}")), b"")?;
-            }
-        }
-        assert_eq!(written_pack(b"aa\n", staged.path())?, "pack-aa");
-        assert!(written_pack(b"aa\nbb\n", staged.path()).is_err());
-        assert!(written_pack(b"", staged.path()).is_err());
-        std::fs::remove_file(staged.path().join("pack-bb.idx"))?;
-        assert!(written_pack(b"bb\n", staged.path()).is_err());
-        Ok(())
-    }
 
     /// A drive's path, a device's and a share's become extended-length, and one already
     /// extended stays.

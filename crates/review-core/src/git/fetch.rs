@@ -8,6 +8,7 @@
 
 use std::path::Path;
 
+#[cfg(doc)]
 use super::cli::Cli;
 use super::{PrivateRepo, RefEntry, Repo};
 use crate::error::Error;
@@ -43,74 +44,29 @@ impl FetchRepo {
         self.private.repo()
     }
 
-    /// Makes what `source` has known here, so that a fetch asks the remote only for the rest.
-    ///
-    /// Git dates an object of `source` anew when it writes one equal to it here, so a fetch
-    /// keeps what it receives as a pack, and nothing else may be written here.
-    pub(crate) fn borrow(&self, source: &Repo) -> Result<(), Error> {
-        let alternates = self.private.objects().join("info/alternates");
-        let line = format!("{}\n", source.common_dir().join("objects").display());
-        std::fs::write(&alternates, line).map_err(|err| Error::io("write", &alternates, err))
-    }
-
     /// Fetches exactly `refspecs` from `remote`, a remote of the reviewed repository or a URL:
     /// no tags, no `FETCH_HEAD`, no submodules, every object whatever a partial clone filters,
     /// and an empty `--refmap`, so only the refspecs' own destinations move.
     ///
-    /// With `deepen`, a shallow history gets that many more commits.
+    /// With `borrow`, what that repository has is known here, so the remote is asked only for
+    /// the rest; with `deepen`, a shallow history gets that many more commits.
     /// It reaches the remote over the transports the user allows, and as
     /// [`Repo::forbid_prompts`] has it.
     pub(crate) fn fetch(
         &self,
         remote: &str,
         refspecs: &[String],
+        borrow: Option<&Repo>,
         deepen: Option<u32>,
     ) -> Result<(), Error> {
-        let mut args: Vec<String> = [
-            "-c",
-            "fetch.unpackLimit=1",
-            "-c",
-            "transfer.unpackLimit=1",
-            "fetch",
-            "--quiet",
-            "--no-tags",
-            "--no-write-fetch-head",
-            "--no-recurse-submodules",
-            "--no-write-commit-graph",
-            "--no-filter",
-            "--refmap=",
-        ]
-        .into_iter()
-        .map(str::to_owned)
-        .chain(deepen.map(|commits| format!("--deepen={commits}")))
-        .collect();
-        args.push(remote.to_owned());
-        args.extend(refspecs.iter().cloned());
-        let mut command = self.repo().cli.git();
-        self.repo().policy().prepare_remote(&mut command);
-        Cli::run_command(command, args)?;
-        Ok(())
+        let borrow = borrow.map(|repo| &*repo.cli);
+        self.repo().cli.fetch(remote, refspecs, borrow, deepen)
     }
 
     /// Copies the history of `tips` the shallow `source` holds, with where it stops, so that
     /// the history can be deepened here.
     pub(crate) fn seed(&self, source: &Repo, tips: &[ObjectId]) -> Result<(), Error> {
-        super::private::copy_pack(
-            source,
-            self.repo(),
-            &["--revs"],
-            super::cli::object_lines(tips),
-        )?;
-        let shallow = source.common_dir().join("shallow");
-        let target = self.private.path().join("shallow");
-        std::fs::copy(&shallow, &target).map_err(|err| Error::io("copy", &shallow, err))?;
-        // Refs make the tips known to the remote as commits this repository has.
-        let refs: Vec<(String, ObjectId)> = tips
-            .iter()
-            .enumerate()
-            .map(|(index, tip)| (format!("refs/code-review/tip-{index}"), tip.clone()))
-            .collect();
-        self.private.update_refs(&refs)
+        self.repo().cli.seed(&source.cli, tips)
     }
 
     /// Returns every merge base of `target` and `head`, best first, deepening the history from
@@ -162,13 +118,13 @@ impl FetchRepo {
                 .filter(|line| !line.is_empty())
                 .map(str::to_owned),
         );
-        if self.fetch(remote, &wants, Some(200)).is_ok() {
+        if self.fetch(remote, &wants, None, Some(200)).is_ok() {
             return true;
         }
         let mut deepened = false;
         for want in &wants {
             deepened |= self
-                .fetch(remote, std::slice::from_ref(want), Some(200))
+                .fetch(remote, std::slice::from_ref(want), None, Some(200))
                 .is_ok();
         }
         deepened

@@ -3,10 +3,9 @@
 use std::collections::HashSet;
 
 use super::Cli;
+use super::scratch::{Objects, Scratch};
 use crate::error::Error;
 use crate::git::ignore::JudgeIgnored;
-use crate::git::scratch::{Objects, Scratch};
-use crate::git::{PrivateRepo, Repo};
 
 /// The rules of a checkout, with a copy of its index as it was when this was made.
 #[derive(Debug)]
@@ -15,7 +14,7 @@ pub(in crate::git) struct IgnoreCheck {
 }
 
 impl IgnoreCheck {
-    pub(in crate::git) fn new(archive: &PrivateRepo, source: &Repo) -> Result<Self, Error> {
+    pub(in crate::git) fn new(archive: &Cli, source: &Cli) -> Result<Self, Error> {
         let scratch = Scratch::new(archive, source, Objects::Disposable)?;
         Ok(Self { scratch })
     }

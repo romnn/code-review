@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use super::cli::ignore::IgnoreCheck;
 use super::{PrivateRepo, Repo};
 use crate::error::Error;
+use crate::store::InUse;
 
 /// What git ignores in a reviewed checkout, judged as a working-tree capture judges it, on a
 /// copy of its index in the review's archive, so asking writes nothing to the checkout.
@@ -21,7 +22,13 @@ pub struct IgnoreRules {
 /// database of its own, which goes with it, so asking adds nothing to the archive.
 #[derive(Debug)]
 pub struct Ignores {
+    // Fields drop in order, so what the rules keep in the archive goes before the review may.
     rules: Box<dyn JudgeIgnored>,
+    #[expect(
+        dead_code,
+        reason = "it holds the review whose archive the rules are kept in open"
+    )]
+    lease: Option<InUse>,
 }
 
 /// What git ignores of a working tree, by the rules and the index as they were at one moment.
@@ -50,7 +57,11 @@ impl IgnoreRules {
     /// Returns an error for a repository without a working tree, and when git fails.
     pub fn read(&self) -> Result<Ignores, Error> {
         Ok(Ignores {
-            rules: Box::new(IgnoreCheck::new(&self.archive, &self.source)?),
+            rules: Box::new(IgnoreCheck::new(
+                &self.archive.repo().cli,
+                &self.source.cli,
+            )?),
+            lease: self.archive.repo().lease.clone(),
         })
     }
 }
