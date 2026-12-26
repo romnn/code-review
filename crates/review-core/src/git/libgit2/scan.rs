@@ -5,9 +5,11 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
-use std::time::UNIX_EPOCH;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use git2::{Index, IndexEntry, IndexEntryExtendedFlag, IndexEntryFlag, Repository};
+use git2::{
+    Config, Index, IndexEntry, IndexEntryExtendedFlag, IndexEntryFlag, IndexTime, Repository,
+};
 
 use super::attributes::Attributes;
 use super::excludes::{Excludes, Rules, ignores};
@@ -80,6 +82,7 @@ pub(super) fn changed(
     let mut scan = Scan {
         files,
         attributes,
+        signs: Signs::of(&config),
         tracked: Tracked::of(index),
         excludes: Excludes::of(place, clone, index, &files.at(b""))?,
         folders: HashMap::new(),
@@ -88,7 +91,7 @@ pub(super) fn changed(
     let written = index
         .path()
         .and_then(|path| path.metadata().ok())
-        .and_then(|index| Stamp::of(&index));
+        .and_then(|index| seconds(index.modified()));
     for entry in index.iter() {
         scan.compare(&entry, written, sparse)?;
     }
@@ -100,6 +103,7 @@ pub(super) fn changed(
 struct Scan<'a, 'source> {
     files: &'a Files<'a>,
     attributes: &'a mut Attributes<'source>,
+    signs: Signs,
     tracked: Tracked,
     excludes: Excludes,
     /// Whether each folder a tracked file is in is one, all the way up, and not a link to one.
@@ -112,7 +116,7 @@ impl Scan<'_, '_> {
     fn compare(
         &mut self,
         entry: &IndexEntry,
-        written: Option<Stamp>,
+        written: Option<u64>,
         sparse: bool,
     ) -> Result<(), Error> {
         let path = &entry.path;
@@ -155,16 +159,11 @@ impl Scan<'_, '_> {
                 }
             }
         } else if self.files.mode(path, &metadata) == entry.mode
-            && looks_as_staged(entry, &metadata)
+            && self.signs.match_those_of(entry, &metadata)
         {
-            // A file written as late as the index may have changed since within one tick of the
-            // clock, which only its contents tell.
-            if is_untouched(entry, &metadata) && Stamp::of(&metadata) < written {
-                return Ok(());
-            }
-            // One that holds what is staged stays as it is, even if the rules for its line endings
-            // are others by now.
-            if metadata.is_file() && self.files.holds_what_is_staged(entry) {
+            // One as new as the index may have changed since within the same second, which only its
+            // contents tell.
+            if seconds(metadata.modified()) < written {
                 return Ok(());
             }
             let endings = self.attributes.endings(path)?;
@@ -269,41 +268,77 @@ fn is_repository(path: &Path) -> bool {
     git.is_file() || git.join("HEAD").symlink_metadata().is_ok()
 }
 
-/// The time a file was changed, in seconds and nanoseconds since 1970.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct Stamp(u64, u32);
+/// `time` in seconds since 1970.
+fn seconds(time: std::io::Result<SystemTime>) -> Option<u64> {
+    Some(time.ok()?.duration_since(UNIX_EPOCH).ok()?.as_secs())
+}
 
-impl Stamp {
-    fn of(metadata: &std::fs::Metadata) -> Option<Self> {
-        let since = metadata.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
-        Some(Self(since.as_secs(), since.subsec_nanos()))
+/// Which signs on disk tell git that a file is no longer the one that was staged.
+///
+/// The rule is git's own to the letter, dates by the second included: a file that git takes for
+/// changed gets its line endings by the rules of today, and any other keeps those it has.
+struct Signs {
+    /// Whether any change of the file counts, such as one of its permissions.
+    any_change: bool,
+    /// Whether its owner and its place on the disk count.
+    place: bool,
+}
+
+impl Signs {
+    fn of(config: &Config) -> Self {
+        let set = config.get_string("core.checkstat");
+        let place = !set.is_ok_and(|set| set.eq_ignore_ascii_case("minimal"));
+        Self {
+            any_change: place && config.get_bool("core.trustctime").unwrap_or(true),
+            place,
+        }
+    }
+
+    /// Whether the signs of a file are those that `entry` was staged with.
+    fn match_those_of(&self, entry: &IndexEntry, metadata: &std::fs::Metadata) -> bool {
+        let staged = |time: IndexTime| u64::from(time.seconds().cast_unsigned());
+        let inode = Inode::of(metadata);
+        seconds(metadata.modified()).map(low) == Some(staged(entry.mtime))
+            && u64::from(entry.file_size) == low(metadata.len())
+            && (!self.any_change || staged(entry.ctime) == inode.changed)
+            && (!self.place || (entry.uid, entry.gid) == (inode.user, inode.group))
+            && (!self.place || u64::from(entry.ino) == inode.number)
     }
 }
 
-/// The low 32 bits of `number`, which is what the index holds of each.
+/// The low 32 bits of `number`, which the index holds.
 fn low(number: u64) -> u64 {
     number & u64::from(u32::MAX)
 }
 
-/// Whether a file has the size and, to the second, the date that `entry` was staged with.
-fn looks_as_staged(entry: &IndexEntry, metadata: &std::fs::Metadata) -> bool {
-    let modified = Stamp::of(metadata).map(|Stamp(seconds, _)| low(seconds));
-    modified == Some(u64::from(entry.mtime.seconds().cast_unsigned()))
-        && u64::from(entry.file_size) == low(metadata.len())
+/// What else than its contents git takes from the file system about a file.
+struct Inode {
+    /// When it was last changed in any way, in seconds since 1970.
+    changed: u64,
+    user: u32,
+    group: u32,
+    number: u64,
 }
 
-/// Whether a file also has the exact dates and the place on disk that `entry` was staged with, so
-/// nothing can have changed it.
-fn is_untouched(entry: &IndexEntry, metadata: &std::fs::Metadata) -> bool {
-    let modified = Stamp::of(metadata).map(|Stamp(_, rest)| rest);
-    let in_place = cfg_select! {
-        unix => {{
-            use std::os::unix::fs::MetadataExt as _;
-            u64::from(entry.ctime.seconds().cast_unsigned()) == low(metadata.ctime().cast_unsigned())
-                && i64::from(entry.ctime.nanoseconds()) == metadata.ctime_nsec()
-                && u64::from(entry.ino) == low(metadata.ino())
-        }}
-        _ => true,
-    };
-    modified == Some(entry.mtime.nanoseconds()) && in_place
+impl Inode {
+    fn of(metadata: &std::fs::Metadata) -> Self {
+        cfg_select! {
+            unix => {{
+                use std::os::unix::fs::MetadataExt as _;
+                Self {
+                    changed: low(metadata.ctime().cast_unsigned()),
+                    user: metadata.uid(),
+                    group: metadata.gid(),
+                    number: low(metadata.ino()),
+                }
+            }}
+            // Git for Windows takes the date of its creation, and nothing else.
+            _ => Self {
+                changed: seconds(metadata.created()).map(low).unwrap_or_default(),
+                user: 0,
+                group: 0,
+                number: 0,
+            },
+        }
+    }
 }

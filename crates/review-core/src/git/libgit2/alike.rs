@@ -817,61 +817,54 @@ fn how_line_endings_change() -> eyre::Result<()> {
     Ok(())
 }
 
-/// What is on disk decides, not a file's dates: one that holds what is staged stays as staged, even
-/// under new rules for its line endings, and an edit shows even with the old date set again.
+/// Which files count as changed follows git's rule for their dates, owners and places on the disk,
+/// whatever is set for it: here, one staged with a CRLF that today's rules would convert, whose
+/// permissions change, and one with new contents and its old date.
 #[cfg(unix)]
 #[test]
-fn a_date_neither_hides_an_edit_nor_makes_one() -> eyre::Result<()> {
+fn which_signs_count() -> eyre::Result<()> {
     use std::os::unix::fs::PermissionsExt as _;
 
     let folder = tempfile::tempdir()?;
     let path = folder.path().join("checkout");
     std::fs::create_dir(&path)?;
     git(&path, &["init", "-q"])?;
-    std::fs::write(path.join("staged"), "one\r\n")?;
-    std::fs::write(path.join("edited"), "abc\n")?;
+    // Older than the index, so git does not look into them.
+    let date = std::time::SystemTime::now() - std::time::Duration::from_secs(100);
+    let write = |name: &str, text: &str| -> eyre::Result<()> {
+        std::fs::write(path.join(name), text)?;
+        let file = std::fs::File::options().write(true).open(path.join(name))?;
+        Ok(file.set_modified(date)?)
+    };
+    write("staged", "one\n")?;
+    write("edited", "abc\n")?;
     git(&path, &["add", "-A"])?;
-    git(&path, &["commit", "-q", "-m", "CRLF"])?;
-    std::fs::write(path.join(".gitattributes"), "staged text\n")?;
-    git(&path, &["add", "--renormalize", "-A"])?;
-    git(&path, &["add", ".gitattributes"])?;
-    git(&path, &["commit", "-q", "-m", "LF"])?;
-    git(
-        &path,
-        &[
-            "restore",
-            "--source=HEAD~1",
-            "--staged",
-            "--worktree",
-            "staged",
-        ],
-    )?;
+    git(&path, &["commit", "-q", "-m", "one"])?;
+    write("staged", "one\r\n")?;
+    git(&path, &["add", "staged"])?;
+    std::fs::create_dir_all(path.join(".git/info"))?;
+    std::fs::write(path.join(".git/info/attributes"), "staged text\n")?;
+    // A second later, a change has another date.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
     let private = std::fs::Permissions::from_mode(0o600);
     std::fs::set_permissions(path.join("staged"), private)?;
-    let edited = path.join("edited");
-    let modified = edited.metadata()?.modified()?;
-    std::fs::write(&edited, "xyz\n")?;
-    std::fs::File::options()
-        .write(true)
-        .open(&edited)?
-        .set_modified(modified)?;
-
-    let [_, (_, source)] = sources(&path)?;
-    let private = PrivateRepo::open(&folder.path().join("archive"), &source)?;
-    let captured = source
-        .git
-        .capture(private.place(), &source.place, Objects::Private, &[])?;
-    for (name, contents) in [("staged", "one\r\n"), ("edited", "xyz\n")] {
-        let file = format!("{}:{name}", captured.tree);
-        let blob = git(private.path(), &["rev-parse", &file])?;
-        let size = git(private.path(), &["cat-file", "-s", &blob])?;
-        assert_eq!(size, contents.len().to_string(), "{name}");
-        assert_ne!(
-            blob,
-            git(&path, &["rev-parse", &format!("HEAD:{name}")])?,
-            "{name}"
-        );
+    write("edited", "xyz\n")?;
+    let mut trees = BTreeSet::new();
+    for (key, value) in [
+        ("core.trustctime", "true"),
+        ("core.trustctime", "false"),
+        ("core.checkStat", "Minimal"),
+    ] {
+        git(&path, &["config", key, value])?;
+        let archives = folder.path().join([key, value].concat());
+        let [git, libgit2] =
+            sources(&path)?.map(|(name, source)| taken(&archives.join(name), &source));
+        let (git, _) = git?;
+        let (libgit2, _) = libgit2?;
+        assert_eq!(git, libgit2, "{key}={value}");
+        trees.extend(git.into_iter().map(|captured| captured.tree));
     }
+    assert_eq!(trees.len(), 2, "the setting makes a difference");
     Ok(())
 }
 

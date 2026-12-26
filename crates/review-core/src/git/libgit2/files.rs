@@ -131,13 +131,6 @@ impl<'a> Files<'a> {
         }))
     }
 
-    /// Whether the file of `entry` holds on disk, byte for byte, what it is staged with.
-    pub(super) fn holds_what_is_staged(&self, entry: &IndexEntry) -> bool {
-        let blob = self.memory.find_blob(entry.id);
-        let bytes = std::fs::read(self.at(&entry.path));
-        blob.is_ok_and(|blob| bytes.is_ok_and(|bytes| blob.content() == bytes))
-    }
-
     /// Whether `path` is staged as text with a CRLF.
     fn is_staged_with_crlf(&self, path: &[u8]) -> bool {
         let entry = self.index.get_path(&os_path(path), 0);
