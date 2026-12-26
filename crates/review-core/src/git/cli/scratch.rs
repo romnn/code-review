@@ -8,23 +8,27 @@
 //! So a command that reads the index runs in a git directory of cr's own: a detached `HEAD`, a
 //! copy of the index and of the shared index it names, copies of the sparse-checkout patterns,
 //! `info/exclude` and `info/attributes`, a private repository's object database as its only
-//! one, and the clone's configuration as the clone reads it (see [`Cli::clone_context`]).
+//! one, and the clone's configuration as the clone reads it (see [`CloneContext`]).
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
 
 use indoc::formatdoc;
 
-use super::cli::{Cli, Version};
-use super::{PrivateRepo, Repo};
+#[cfg(doc)]
+use super::CloneContext;
+use super::import::import;
+use super::{Cli, Version};
 use crate::error::Error;
 use crate::ids::ObjectId;
 
+/// The directory of a private repository that holds the stand-ins.
+pub(in crate::git) const SCRATCH: &str = "scratch";
+
 /// Where the commands of a [`Scratch`] keep the objects they import and write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Objects {
+pub(in crate::git) enum Objects {
     /// In the private repository, for a capture whose snapshot it keeps.
     Private,
     /// In an object database of the directory's own, removed with it, that reads the private
@@ -34,9 +38,9 @@ pub(crate) enum Objects {
 
 /// A private git directory standing in for a worktree's own, removed when dropped.
 #[derive(Debug)]
-pub(crate) struct Scratch {
+pub(in crate::git) struct Scratch {
     /// Runs the directory's commands: bound to no repository, with the clone's configuration.
-    repo: Repo,
+    cli: Cli,
     work_tree: PathBuf,
     /// The private repository's object database, the directory's only one.
     objects: PathBuf,
@@ -60,12 +64,12 @@ impl Scratch {
     /// Returns [`Error::MissingObject`] when `source` lacks an object its index or `HEAD`
     /// names, and an error for a bare repository or when git fails.
     #[tracing::instrument(name = "scratch_new", skip_all, fields(?objects))]
-    pub(crate) fn new(
-        private: &PrivateRepo,
-        source: &Repo,
+    pub(in crate::git) fn new(
+        archive: &Cli,
+        source: &Cli,
         objects: Objects,
     ) -> Result<Self, Error> {
-        Self::new_with_roots(private, source, objects, &[])
+        Self::new_with_roots(archive, source, objects, &[])
     }
 
     /// Does what [`Self::new`] does, also importing `extra_roots` in the same combined archive
@@ -76,25 +80,29 @@ impl Scratch {
         skip_all,
         fields(?objects, extra = extra_roots.len())
     )]
-    pub(crate) fn new_with_roots(
-        private: &PrivateRepo,
-        source: &Repo,
+    pub(in crate::git) fn new_with_roots(
+        archive: &Cli,
+        source: &Cli,
         objects: Objects,
         extra_roots: &[ObjectId],
     ) -> Result<Self, Error> {
-        let work_tree = source.work_tree().ok_or_else(|| {
+        let work_tree = source.paths.work_tree.as_ref().ok_or_else(|| {
             Error::InvalidTarget("a bare repository has no working tree".to_owned())
         })?;
-        let head = source.resolve_commit("HEAD").ok();
-        let dir = private.scratch().join(crate::random::hex(12));
+        let head = source.commit_at("HEAD").ok().flatten();
+        let dir = archive
+            .paths
+            .git_dir
+            .join(SCRATCH)
+            .join(crate::random::hex(12));
+        let config = source.shared_config()?;
+        let format = archive.object_format()?;
+        let shared = archive.paths.git_dir.join("objects");
         let mut scratch = Self {
-            repo: Repo {
-                cli: Arc::new(source.cli.private(&dir)?),
-                lease: private.repo().lease.clone(),
-            },
-            work_tree: work_tree.to_path_buf(),
+            cli: source.private(&dir, config, format.clone()),
+            work_tree: work_tree.clone(),
             objects: match objects {
-                Objects::Private => private.objects(),
+                Objects::Private => shared.clone(),
                 Objects::Disposable => dir.join("objects"),
             },
             head,
@@ -105,7 +113,7 @@ impl Scratch {
         if objects == Objects::Disposable {
             crate::store::create_dir(&scratch.objects.join("pack"))?;
             crate::store::create_dir(&scratch.objects.join("info"))?;
-            let alternate = format!("{}\n", private.objects().display());
+            let alternate = format!("{}\n", shared.display());
             write(
                 &scratch.objects.join("info/alternates"),
                 alternate.as_bytes(),
@@ -116,7 +124,7 @@ impl Scratch {
             repositoryformatversion = 1
             [extensions]
             objectformat = {format}
-        ", format = private.format()};
+        "};
         write(&dir.join("config"), config.as_bytes())?;
         // An unborn `HEAD` names a branch that does not exist.
         let head = scratch
@@ -125,9 +133,9 @@ impl Scratch {
             .map_or_else(|| "ref: refs/heads/unborn".to_owned(), ToString::to_string);
         write(&dir.join("HEAD"), format!("{head}\n").as_bytes())?;
         for (from, name) in [
-            (source.git_dir(), "info/sparse-checkout"),
-            (source.common_dir(), "info/exclude"),
-            (source.common_dir(), "info/attributes"),
+            (&source.paths.git_dir, "info/sparse-checkout"),
+            (&source.paths.common_dir, "info/exclude"),
+            (&source.paths.common_dir, "info/attributes"),
         ] {
             let from = from.join(name);
             match std::fs::copy(&from, dir.join(name)) {
@@ -136,8 +144,8 @@ impl Scratch {
                 Err(err) => return Err(Error::io("copy", from, err)),
             }
         }
-        if copy_dated(&source.git_dir().join("index"), &scratch.index())? {
-            scratch.copy_shared_index(source.git_dir())?;
+        if copy_dated(&source.paths.git_dir.join("index"), &scratch.index())? {
+            scratch.copy_shared_index(&source.paths.git_dir)?;
             let staged = scratch.index_objects()?;
             let mut roots = Vec::with_capacity(
                 usize::from(scratch.head.is_some()) + extra_roots.len() + staged.len(),
@@ -148,10 +156,10 @@ impl Scratch {
             roots.extend(extra_roots.iter().cloned());
             roots.extend(staged);
             let into = match objects {
-                Objects::Private => private.repo(),
-                Objects::Disposable => &scratch.repo,
+                Objects::Private => archive,
+                Objects::Disposable => &scratch.cli,
             };
-            super::private::import(into, source, &roots)?;
+            import(into, source, &roots)?;
         } else {
             let mut roots =
                 Vec::with_capacity(usize::from(scratch.head.is_some()) + extra_roots.len());
@@ -160,20 +168,20 @@ impl Scratch {
             }
             roots.extend(extra_roots.iter().cloned());
             let into = match objects {
-                Objects::Private => private.repo(),
-                Objects::Disposable => &scratch.repo,
+                Objects::Private => archive,
+                Objects::Disposable => &scratch.cli,
             };
-            super::private::import(into, source, &roots)?;
+            import(into, source, &roots)?;
             match &scratch.head {
                 Some(head) => Cli::run_command(scratch.command(), ["read-tree", head.as_str()])?,
                 None => Cli::run_command(scratch.command(), ["read-tree", "--empty"])?,
             };
             let staged = scratch.index_objects()?;
             let into = match objects {
-                Objects::Private => private.repo(),
-                Objects::Disposable => &scratch.repo,
+                Objects::Private => archive,
+                Objects::Disposable => &scratch.cli,
             };
-            super::private::import(into, source, &staged)?;
+            import(into, source, &staged)?;
         }
         Ok(scratch)
     }
@@ -183,11 +191,11 @@ impl Scratch {
     ///
     /// What it writes there is durable (see [`Cli::durable`]), whatever it is: expanding a
     /// sparse index writes trees, which a later capture finds and takes as they are.
-    pub(crate) fn command(&self) -> Command {
-        let mut command = self.repo.cli.unbound();
-        self.repo.cli.durable(&mut command);
+    pub(in crate::git) fn command(&self) -> Command {
+        let mut command = self.cli.unbound();
+        self.cli.durable(&mut command);
         command
-            .env("GIT_DIR", self.repo.git_dir())
+            .env("GIT_DIR", &self.cli.paths.git_dir)
             .env("GIT_WORK_TREE", &self.work_tree)
             .env("GIT_INDEX_FILE", self.index())
             .env("GIT_OBJECT_DIRECTORY", &self.objects);
@@ -195,29 +203,29 @@ impl Scratch {
     }
 
     /// Returns the version of the git that runs the commands.
-    pub(super) fn version(&self) -> Version {
-        self.repo.cli.version
+    pub(in crate::git) fn version(&self) -> Version {
+        self.cli.version
     }
 
     /// Returns the worktree's `HEAD`, or `None` when it is unborn.
-    pub(crate) fn head(&self) -> Option<&ObjectId> {
+    pub(in crate::git) fn head(&self) -> Option<&ObjectId> {
         self.head.as_ref()
     }
 
     /// Whether the index has an unmerged path, whose versions a capture cannot choose between.
-    pub(crate) fn unmerged(&self) -> bool {
+    pub(in crate::git) fn unmerged(&self) -> bool {
         self.unmerged
     }
 
     /// Whether the working tree does not let the user look at `path`, which is not just gone.
-    pub(crate) fn hides(&self, path: &[u8]) -> bool {
-        let path = self.work_tree.join(super::cli::os_string(path));
+    pub(in crate::git) fn hides(&self, path: &[u8]) -> bool {
+        let path = self.work_tree.join(super::os_string(path));
         let looked = path.symlink_metadata();
         looked.is_err_and(|err| err.kind() != std::io::ErrorKind::NotFound)
     }
 
     fn index(&self) -> PathBuf {
-        self.repo.git_dir().join("index")
+        self.cli.paths.git_dir.join("index")
     }
 
     /// Returns the objects the index names, the trees of a sparse index's directories among
@@ -299,7 +307,7 @@ impl Scratch {
                 continue;
             };
             if index.windows(id.len()).any(|window| window == id) {
-                copy_dated(&entry.path(), &self.repo.git_dir().join(&name))?;
+                copy_dated(&entry.path(), &self.cli.paths.git_dir.join(&name))?;
             }
         }
         Ok(())
@@ -310,7 +318,7 @@ impl Drop for Scratch {
     fn drop(&mut self) {
         // Every command that ran here has exited, so nothing holds its files open; a directory
         // left behind only takes space.
-        if let Err(err) = std::fs::remove_dir_all(self.repo.git_dir()) {
+        if let Err(err) = std::fs::remove_dir_all(&self.cli.paths.git_dir) {
             // ast-grep-ignore: no-explicit-drop
             drop(err);
         }

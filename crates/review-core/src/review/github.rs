@@ -478,9 +478,6 @@ impl PullRequestRefs {
         borrow: bool,
     ) -> Result<FetchedPullRequest, Error> {
         let fetched = FetchRepo::new(root, repo)?;
-        if borrow {
-            fetched.borrow(repo)?;
-        }
         let target = match &self.base {
             PullRequestBase::Branch(branch) => branch.as_str(),
             PullRequestBase::Commit(commit) => commit.as_str(),
@@ -491,6 +488,7 @@ impl PullRequestRefs {
                 format!("+{}:refs/code-review/head", self.head),
                 format!("+{target}:refs/code-review/target"),
             ],
+            borrow.then_some(repo),
             None,
         )?;
         Ok(FetchedPullRequest {

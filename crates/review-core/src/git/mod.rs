@@ -17,7 +17,6 @@ mod ignore;
 mod policy;
 mod private;
 mod refs;
-mod scratch;
 mod session;
 mod snapshot;
 mod state;
@@ -231,9 +230,8 @@ impl Repo {
             .as_deref()
             .expect("archive repo has clone context");
         cli.clone = Some(Arc::new(CloneContext {
-            config: context.config.clone(),
-            dir: context.dir.clone(),
             children: Some(counter),
+            ..context.clone()
         }));
         repo
     }
@@ -288,7 +286,6 @@ impl Repo {
     }
 
     /// Returns those of `oids` the repository does not have, in their order.
-    #[tracing::instrument(name = "git_missing", skip_all, fields(oids = oids.len()))]
     pub(crate) fn missing(&self, oids: &[ObjectId]) -> Result<Vec<ObjectId>, Error> {
         self.cli.missing(oids)
     }

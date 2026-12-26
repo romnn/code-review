@@ -82,6 +82,7 @@ impl Cli {
         Ok(self.run_text(["rev-parse", "--is-shallow-repository"])? == "true")
     }
 
+    #[tracing::instrument(name = "git_missing", skip_all, fields(oids = oids.len()))]
     pub(in crate::git) fn missing(&self, oids: &[ObjectId]) -> Result<Vec<ObjectId>, Error> {
         if oids.is_empty() {
             return Ok(Vec::new());
@@ -139,8 +140,12 @@ impl Cli {
             .collect()
     }
 
+    /// Returns the hash algorithm of the repository's objects, `sha1` or `sha256`.
     pub(in crate::git) fn object_format(&self) -> Result<String, Error> {
-        self.run_text(["rev-parse", "--show-object-format"])
+        match &self.clone {
+            Some(clone) => Ok(clone.format.clone()),
+            None => self.run_text(["rev-parse", "--show-object-format"]),
+        }
     }
 
     pub(in crate::git) fn tree_of(&self, commit: &ObjectId) -> Result<ObjectId, Error> {
