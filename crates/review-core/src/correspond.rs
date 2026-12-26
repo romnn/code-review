@@ -70,7 +70,8 @@ use crate::text::{LineMap, split_lines};
 /// Version 13 links a chunk unchanged, a piece, reformatted or changed only where it is placed
 /// alike, and untrusted where code moved into another construct with its context.
 /// Version 14 maps lines by a diff split at the lines each side has once.
-pub const CORRESPONDENCE_FORMAT: u32 = 14;
+/// Version 15 takes a rename for ambiguous too where only the order of lines tells the files apart.
+pub const CORRESPONDENCE_FORMAT: u32 = 15;
 
 /// Renames are ambiguous when more candidates than this would need comparing.
 const MAX_RENAME_CANDIDATES: usize = 64;
@@ -643,9 +644,10 @@ fn path_map(
             (ChangeStatus::Deleted, Some(old), _) => {
                 map.deleted.insert(old.path.clone());
             }
-            (ChangeStatus::Renamed { similarity }, Some(old), Some(new)) => {
+            (ChangeStatus::Renamed { .. }, Some(old), Some(new)) => {
                 map.renames.insert(old.path.clone(), new.path.clone());
-                let ambiguous = if *similarity == 100 {
+                // A similarity of 100% does not make them one, since it ignores the order of lines.
+                let ambiguous = if old.oid == new.oid {
                     sources
                         .iter()
                         .any(|other| other.path != old.path && other.oid == old.oid)
@@ -2081,6 +2083,34 @@ mod tests {
             dir,
             &["rev-parse", "HEAD"],
         )?)?)
+    }
+
+    /// A rename is ambiguous when two files that are gone have the same lines as the new one, each
+    /// in another order: git calls each 100% similar, though none is the same.
+    #[test]
+    fn a_rename_that_only_the_order_of_lines_tells_is_ambiguous() -> eyre::Result<()> {
+        let lines: Vec<String> = (0..12)
+            .map(|line| format!("let value_{line} = {line};\n"))
+            .collect();
+        let in_order = |shift: usize| -> String {
+            let (first, rest) = lines.split_at(shift);
+            [rest, first].concat().concat()
+        };
+        let dir = testing::committed(&[("one.rs", &in_order(3)), ("two.rs", &in_order(6))])?;
+        let from = ObjectId::parse(&testing::git(dir.path(), &["rev-parse", "HEAD"])?)?;
+        std::fs::remove_file(dir.path().join("one.rs"))?;
+        std::fs::remove_file(dir.path().join("two.rs"))?;
+        std::fs::write(dir.path().join("new.rs"), in_order(9))?;
+        let to = commit_all(dir.path(), "renamed")?;
+
+        let repo = Repo::discover(dir.path())?;
+        let mut git = GitSession::new(&repo);
+        let mut texts = Texts::default();
+        let map = path_map(&mut git, &from, &to, &mut texts, Renames::Fixed)?;
+        let renamed: Vec<&String> = map.renames.keys().collect();
+        assert_eq!(renamed.len(), 1, "one of the two is the new file");
+        assert!(renamed.iter().all(|path| map.ambiguous.contains(*path)));
+        Ok(())
     }
 
     /// The same-entry unique-evidence fast path links untouched files without spawning a blob

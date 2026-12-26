@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **A mark no longer follows a rename that is only a guess.** When two files went away that have the
+  same lines in another order, and a new one has them too, `cr` took the one git named for certain.
+  Such a rename now reopens what you reviewed.
 - **Opening a pull request downloads only what your clone lacks.** `cr` downloaded the repository's
   whole history whenever it did not have the pull request's latest commit, again after every push, and
   failed with `object … is missing` in a partial clone. A shallow clone still takes it all.
