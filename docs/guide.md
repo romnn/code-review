@@ -117,8 +117,7 @@ read as git does:
 Attributes for all users are read from `/etc/gitattributes` only, wherever your git has them. A shallow
 clone without the merge base downloads the whole history, not 200 commits at a time.
 
-A remote with an ssh address is still reached with your `ssh`, and a pull request with `gh`. This
-build is tested on Linux.
+A remote with an ssh address is still reached with your `ssh`, and a pull request with `gh`.
 
 The desktop app, `review-gui`, is not released yet. Build it from source with
 `cargo install --locked --git https://github.com/romnn/code-review review-gui`; on Linux it needs

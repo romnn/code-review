@@ -73,7 +73,6 @@ jobs:
               if: runner.os == 'Linux'
               run: task test:old-git -- --no-fail-fast
             - name: Tests with libgit2 in place of git
-              if: runner.os == 'Linux'
               run: cargo nextest run -P default -p review-core --features libgit2 --no-fail-fast
             - name: Doc-tests
               run: task test:doc

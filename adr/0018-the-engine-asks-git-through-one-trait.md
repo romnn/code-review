@@ -59,4 +59,5 @@ libgit2 does not do these itself:
   the engine's once more with this one.
 - libgit2 speaks git's protocol up to version 1, in which a server gives out single commits only if
   it is set to. GitHub and GitLab are.
-- CI tests the libgit2 build on Linux only.
+- CI tests the libgit2 build on Linux, macOS and Windows. The lint cannot build it for macOS, whose
+  headers a Linux host lacks.
