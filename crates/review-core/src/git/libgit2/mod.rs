@@ -183,7 +183,14 @@ fn object_id(oid: Oid) -> Result<ObjectId, Error> {
     Ok(ObjectId::parse(&oid.to_string())?)
 }
 
-/// `path` as git prints it, without the slash libgit2 ends a directory with.
+/// `path` as git prints it: without the slash libgit2 ends a directory with, and with slashes on
+/// Windows too.
+///
+/// The spelling counts, since the key of a review has the path in it.
 fn trimmed(path: &Path) -> PathBuf {
-    path.components().collect()
+    let path: PathBuf = path.components().collect();
+    cfg_select! {
+        windows => path.to_string_lossy().replace('\\', "/").into(),
+        _ => path,
+    }
 }
