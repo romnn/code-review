@@ -2,7 +2,6 @@
 
 use std::collections::HashSet;
 
-use super::cli::ignore::IgnoreCheck;
 use super::{PrivateRepo, Repo};
 use crate::error::Error;
 use crate::store::InUse;
@@ -57,10 +56,10 @@ impl IgnoreRules {
     /// Returns an error for a repository without a working tree, and when git fails.
     pub fn read(&self) -> Result<Ignores, Error> {
         Ok(Ignores {
-            rules: Box::new(IgnoreCheck::new(
-                &self.archive.repo().cli,
-                &self.source.cli,
-            )?),
+            rules: self
+                .source
+                .git
+                .judge_ignored(self.archive.place(), &self.source.place)?,
             lease: self.archive.repo().lease.clone(),
         })
     }

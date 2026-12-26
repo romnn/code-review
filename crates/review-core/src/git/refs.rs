@@ -12,7 +12,7 @@ impl PrivateRepo {
     ///
     /// Returns an error when git refuses the transaction, as for an object that is not here.
     pub(crate) fn update_refs(&self, updates: &[(String, ObjectId)]) -> Result<(), Error> {
-        self.repo().cli.update_refs(updates)
+        self.repo().git.update_refs(self.place(), updates)
     }
 
     /// Deletes every ref of `names` that exists, in one transaction.
@@ -21,6 +21,6 @@ impl PrivateRepo {
     ///
     /// Returns an error when git refuses the transaction.
     pub(crate) fn delete_refs(&self, names: &[String]) -> Result<(), Error> {
-        self.repo().cli.delete_refs(names)
+        self.repo().git.delete_refs(self.place(), names)
     }
 }

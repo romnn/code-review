@@ -1,19 +1,20 @@
 //! The git command line, which answers the engine's questions about a repository.
 
 mod attributes;
-pub(super) mod blobs;
-pub(super) mod capture;
-pub(super) mod check;
+mod blobs;
+mod capture;
+mod check;
 mod fetch;
 mod grep;
-pub(super) mod ignore;
-pub(super) mod import;
+mod ignore;
+mod import;
 mod log;
+mod operations;
 mod pack;
 mod read;
 mod refs;
 mod run;
-pub(super) mod scratch;
+mod scratch;
 mod version;
 
 use std::ffi::{OsStr, OsString};
@@ -21,12 +22,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
-pub(super) use pack::ObjectCounts;
-pub(super) use refs::Identity;
 #[cfg(test)]
 pub(crate) use run::{ChildCounter, ChildPermit};
 use version::Version;
 
+use super::operations::{ConfigEntry, Git, Place, RepoPaths};
 use super::policy::CommandPolicy;
 use crate::error::Error;
 #[cfg(doc)]
@@ -122,116 +122,75 @@ const UNSHARED_CONFIG: [&str; 10] = [
     "includeif.",
 ];
 
-/// Where a repository is.
-#[derive(Debug, Clone)]
-pub(super) struct RepoPaths {
-    pub work_tree: Option<PathBuf>,
-    pub git_dir: PathBuf,
-    /// The directory holding objects and refs, shared by all worktrees of one clone.
-    pub common_dir: PathBuf,
+/// The installed git, as the engine's [`Git`].
+#[derive(Debug)]
+struct InstalledGit {
+    /// Its version when the repository was opened.
+    version: Version,
 }
 
-/// The installed git, run for one repository.
-#[derive(Debug, Clone)]
-pub(super) struct Cli {
-    /// Git's version when the repository was opened.
-    pub version: Version,
-    pub paths: RepoPaths,
-    pub policy: CommandPolicy,
-    /// For a private repository, what its commands take of the clone it serves.
-    pub clone: Option<Arc<CloneContext>>,
-}
-
-/// What a private repository's commands take of the reviewed clone they serve: its
-/// configuration as git reads it there, in place of every configuration file but the private
-/// repository's own, and the directory they run in, the clone's checkout or the git directory
-/// of a bare clone, so that a relative path in that configuration means what it means there.
-#[derive(Debug, Clone)]
-pub(crate) struct CloneContext {
-    pub config: Vec<ConfigEntry>,
-    pub dir: PathBuf,
-    /// The hash algorithm of the clone's objects, and so of its own: `sha1` or `sha256`.
-    pub format: String,
-    /// Optional per-replay child-process counter attached by tests.
-    #[cfg(test)]
-    pub children: Option<Arc<ChildCounter>>,
-}
-
-/// A key of a repository's configuration with its value, as git prints them.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ConfigEntry {
-    pub key: Vec<u8>,
-    pub value: Vec<u8>,
-}
-
-impl Cli {
-    /// The installed git, run for the repository containing `path`.
-    pub(in crate::git) fn discover(path: &Path) -> Result<Self, Error> {
-        let mut probe = Self {
-            version: Version::OLDEST,
-            paths: RepoPaths {
-                work_tree: Some(path.to_path_buf()),
-                git_dir: PathBuf::new(),
-                common_dir: PathBuf::new(),
-            },
-            policy: CommandPolicy::default(),
-            clone: None,
-        };
-        probe.version = Version::installed(probe.unbound())?;
-        let git_dir = probe.run_text(["rev-parse", "--absolute-git-dir"])?;
-        let common_dir =
-            probe.run_text(["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
-        let bare = probe.run_text(["rev-parse", "--is-bare-repository"])? == "true";
-        let work_tree = if bare {
-            None
-        } else {
-            Some(PathBuf::from(
-                probe.run_text(["rev-parse", "--show-toplevel"])?,
-            ))
-        };
-        probe.paths = RepoPaths {
-            work_tree,
-            git_dir: PathBuf::from(git_dir),
-            common_dir: PathBuf::from(common_dir),
-        };
-        Ok(probe)
-    }
-
-    /// The same git, run for the private repository at `path`, which serves this repository and
-    /// takes its configuration, `config`, and its object format, `format`.
-    pub(in crate::git) fn private(
-        &self,
-        path: &Path,
-        config: Vec<ConfigEntry>,
-        format: String,
-    ) -> Self {
-        let work_tree = self.paths.work_tree.as_ref();
-        Self {
+impl InstalledGit {
+    fn at<'a>(&self, place: &'a Place) -> Cli<'a> {
+        Cli {
             version: self.version,
-            paths: RepoPaths {
-                work_tree: None,
-                git_dir: path.to_path_buf(),
-                common_dir: path.to_path_buf(),
-            },
-            policy: self.policy.clone(),
-            clone: Some(Arc::new(CloneContext {
-                config,
-                dir: work_tree.unwrap_or(&self.paths.git_dir).clone(),
-                format,
-                #[cfg(test)]
-                children: None,
-            })),
+            place,
         }
     }
+}
 
+/// The installed git, and the place of the repository containing `path`.
+pub(super) fn discover(path: &Path) -> Result<(Arc<dyn Git>, Place), Error> {
+    let mut place = Place {
+        paths: RepoPaths {
+            work_tree: Some(path.to_path_buf()),
+            git_dir: PathBuf::new(),
+            common_dir: PathBuf::new(),
+        },
+        policy: CommandPolicy::default(),
+        clone: None,
+    };
+    let unversioned = Cli {
+        version: Version::OLDEST,
+        place: &place,
+    };
+    let git = InstalledGit {
+        version: Version::installed(unversioned.unbound())?,
+    };
+    let probe = git.at(&place);
+    let git_dir = probe.run_text(["rev-parse", "--absolute-git-dir"])?;
+    let common_dir = probe.run_text(["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
+    let bare = probe.run_text(["rev-parse", "--is-bare-repository"])? == "true";
+    let work_tree = if bare {
+        None
+    } else {
+        Some(PathBuf::from(
+            probe.run_text(["rev-parse", "--show-toplevel"])?,
+        ))
+    };
+    place.paths = RepoPaths {
+        work_tree,
+        git_dir: PathBuf::from(git_dir),
+        common_dir: PathBuf::from(common_dir),
+    };
+    Ok((Arc::new(git), place))
+}
+
+/// The installed git, run for one place.
+#[derive(Debug, Clone, Copy)]
+struct Cli<'a> {
+    version: Version,
+    place: &'a Place,
+}
+
+impl Cli<'_> {
     /// Creates the private repository this runs for, bare.
-    pub(in crate::git) fn init(&self) -> Result<(), Error> {
+    fn init(&self) -> Result<(), Error> {
         // No template, which could name hooks or alternates of its own.
         let format = format!("--object-format={}", self.object_format()?);
         let mut init = self.unbound();
         self.durable(&mut init);
         init.args(["init", "--quiet", "--bare", "--template=", &format])
-            .arg(&self.paths.git_dir);
+            .arg(&self.place.paths.git_dir);
         Self::run_command(init, [] as [&str; 0])?;
         Ok(())
     }
@@ -241,7 +200,7 @@ impl Cli {
     /// written, so a revision the log records never names an object or a pin that a crash lost.
     ///
     /// A git without `core.fsync` cannot do so for refs, so with one a crash can lose the pin.
-    pub(in crate::git) fn durable(&self, command: &mut Command) {
+    fn durable(&self, command: &mut Command) {
         let settings: &[&str] = if self.version.syncs_in_batches() {
             // A capture can write thousands of objects.
             &[
@@ -262,7 +221,7 @@ impl Cli {
     }
 
     /// Returns a `git` command bound to this repository, as [`Self::unbound`] makes it.
-    pub(in crate::git) fn command(&self) -> Command {
+    fn command(&self) -> Command {
         let mut command = self.unbound();
         self.bind(&mut command);
         command
@@ -270,17 +229,17 @@ impl Cli {
 
     /// Returns a `git` command bound to this repository, as [`Self::unbound`] makes it, but
     /// that may use the transports the user allows: one that fetches.
-    pub(in crate::git) fn git(&self) -> Command {
+    fn git(&self) -> Command {
         let mut command = self.base();
         self.bind(&mut command);
         command
     }
 
     /// Has `command` run in this repository.
-    pub(in crate::git) fn bind(&self, command: &mut Command) {
-        match &self.paths.work_tree {
+    fn bind(&self, command: &mut Command) {
+        match &self.place.paths.work_tree {
             Some(work_tree) => command.arg("-C").arg(work_tree),
-            None => command.arg("--git-dir").arg(&self.paths.git_dir),
+            None => command.arg("--git-dir").arg(&self.place.paths.git_dir),
         };
     }
 
@@ -289,7 +248,7 @@ impl Cli {
     ///
     /// It reaches no remote whatever git's version and configuration, not even for an object a
     /// partial clone lacks, which some versions and paths fetch despite `GIT_NO_LAZY_FETCH`.
-    pub(in crate::git) fn unbound(&self) -> Command {
+    fn unbound(&self) -> Command {
         let mut command = self.base();
         command.env("GIT_ALLOW_PROTOCOL", "");
         command
@@ -304,10 +263,10 @@ impl Cli {
     /// which the clone's configuration already holds as it read them, and nothing it would
     /// evaluate again where the private repository is, such as a conditional include on the git
     /// directory.
-    pub(in crate::git) fn base(&self) -> Command {
-        let private = self.clone.is_some();
+    fn base(&self) -> Command {
+        let private = self.place.clone.is_some();
         let mut command = Command::new("git");
-        if let Some(clone) = &self.clone {
+        if let Some(clone) = &self.place.clone {
             command.arg("-C").arg(&clone.dir);
         }
         for (name, _) in std::env::vars_os() {
@@ -317,21 +276,22 @@ impl Cli {
         }
         command.args(COMMAND_CONFIG);
         command.envs(
-            self.policy
+            self.place
+                .policy
                 .env
                 .iter()
                 .filter(|(name, _)| kept_env(name, private))
                 .map(|(name, value)| (name, value)),
         );
         command.envs(COMMAND_ENV);
-        if self.clone.is_none() {
+        if self.place.clone.is_none() {
             // Git reads the index even to compare trees or look up attributes in one, and dates
             // a split index's shared file anew as it does. The reviewed repository's commands
             // need no index, so they read none: the path names no file, and none writes one.
             let no_index = format!("cr-no-index-{}", crate::random::hex(12));
             command.env("GIT_INDEX_FILE", std::env::temp_dir().join(no_index));
         }
-        if let Some(clone) = &self.clone {
+        if let Some(clone) = &self.place.clone {
             command
                 .args(PRIVATE_CONFIG)
                 .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -353,7 +313,7 @@ impl Cli {
     /// # Errors
     ///
     /// Returns an error when git cannot read the configuration.
-    pub(in crate::git) fn shared_config(&self) -> Result<Vec<ConfigEntry>, Error> {
+    fn shared_config(&self) -> Result<Vec<ConfigEntry>, Error> {
         let output = self.run(["config", "--list", "--includes", "-z"])?;
         // `key NL value NUL`, or `key NUL` for a key without a value.
         let entries = output
@@ -410,12 +370,21 @@ fn kept_env(name: &OsStr, private: bool) -> bool {
 
 /// `bytes` as an `OsString`: exactly on Unix, where any bytes are, and as UTF-8 elsewhere,
 /// where git's own output is.
-pub(super) fn os_string(bytes: &[u8]) -> OsString {
+fn os_string(bytes: &[u8]) -> OsString {
     cfg_select! {
         unix => {
             use std::os::unix::ffi::OsStrExt as _;
             OsStr::from_bytes(bytes).to_owned()
         }
         _ => String::from_utf8_lossy(bytes).into_owned().into(),
+    }
+}
+
+/// The installed git, run for the place of `repo`.
+#[cfg(test)]
+fn of(repo: &super::Repo) -> Cli<'_> {
+    Cli {
+        version: Version::installed(Command::new("git")).expect("git is installed"),
+        place: &repo.place,
     }
 }

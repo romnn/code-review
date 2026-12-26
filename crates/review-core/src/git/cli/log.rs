@@ -8,11 +8,12 @@ use crate::review::Commit;
 /// by `\x1e`.
 const LOG_FORMAT: &str = "--format=%H%x1f%an%x1f%aI%x1f%s%x1f%b%x1e";
 
-impl Cli {
-    pub(in crate::git) fn commits(
+impl Cli<'_> {
+    pub(super) fn commits(
         &self,
         base: Option<&str>,
         head: &str,
+        limit: usize,
     ) -> Result<Vec<Commit>, Error> {
         let range = match base {
             Some(base) => format!("{base}..{head}"),
@@ -20,7 +21,7 @@ impl Cli {
         };
         let output = self.run([
             "log",
-            "--max-count=500",
+            &format!("--max-count={limit}"),
             // The user's configuration may turn it on, and it prints above each commit.
             "--no-show-signature",
             LOG_FORMAT,

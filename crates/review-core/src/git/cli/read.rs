@@ -1,15 +1,15 @@
 //! What git says of a repository: its refs, history, trees and configuration.
 //!
-//! A question [`Repo`] asks under the same name is documented there.
+//! What each answers is documented at [`Git`], or at [`Repo`] where that asks it by the same name.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use super::Cli;
 use crate::error::Error;
-#[cfg(doc)]
-use crate::git::Repo;
 use crate::git::{DiffRenames, RawChange, RefEntry, TreeBlob, diff_tree, path_text};
+#[cfg(doc)]
+use crate::git::{Repo, operations::Git};
 use crate::ids::ObjectId;
 
 /// How many files rename detection compares at most, fixed rather than `diff.renameLimit`.
@@ -25,15 +25,19 @@ impl DiffRenames {
     }
 }
 
-impl Cli {
-    pub(in crate::git) fn current_common_dir(&self) -> Result<PathBuf, Error> {
+impl Cli<'_> {
+    pub(super) fn current_common_dir(&self) -> Result<PathBuf, Error> {
         self.run_text(["rev-parse", "--path-format=absolute", "--git-common-dir"])
             .map(PathBuf::from)
     }
 
-    pub(in crate::git) fn prefix(&self, directory: &Path) -> Result<Option<String>, Error> {
-        let mut probe = self.clone();
-        probe.paths.work_tree = Some(directory.to_path_buf());
+    pub(super) fn prefix(&self, directory: &Path) -> Result<Option<String>, Error> {
+        let mut place = self.place.clone();
+        place.paths.work_tree = Some(directory.to_path_buf());
+        let probe = Cli {
+            place: &place,
+            ..*self
+        };
         let args = [
             "rev-parse",
             "--path-format=absolute",
@@ -43,7 +47,7 @@ impl Cli {
         match probe.run_text(args) {
             Ok(text) => {
                 let (common_dir, prefix) = text.split_once('\n').unwrap_or((&text, ""));
-                let ours = Path::new(common_dir) == self.paths.common_dir;
+                let ours = Path::new(common_dir) == self.place.paths.common_dir;
                 Ok(ours.then(|| prefix.to_owned()))
             }
             // No repository is there.
@@ -52,11 +56,11 @@ impl Cli {
         }
     }
 
-    pub(in crate::git) fn commit_at(&self, rev: &str) -> Result<Option<ObjectId>, Error> {
+    pub(super) fn commit_at(&self, rev: &str) -> Result<Option<ObjectId>, Error> {
         self.object_at(&format!("{rev}^{{commit}}"))
     }
 
-    pub(in crate::git) fn object_at(&self, rev: &str) -> Result<Option<ObjectId>, Error> {
+    pub(super) fn object_at(&self, rev: &str) -> Result<Option<ObjectId>, Error> {
         match self.run(["rev-parse", "--verify", "--quiet", "--end-of-options", rev]) {
             Ok(output) => Ok(parse_oid_lines(&output.stdout)?.into_iter().next()),
             Err(Error::CommandFailed { .. }) => Ok(None),
@@ -64,8 +68,7 @@ impl Cli {
         }
     }
 
-    /// Returns every merge base of `target` and `head`, best first, or none.
-    pub(in crate::git) fn merge_bases(
+    pub(super) fn merge_bases(
         &self,
         target: &ObjectId,
         head: &ObjectId,
@@ -78,12 +81,12 @@ impl Cli {
         }
     }
 
-    pub(in crate::git) fn is_shallow(&self) -> Result<bool, Error> {
+    pub(super) fn is_shallow(&self) -> Result<bool, Error> {
         Ok(self.run_text(["rev-parse", "--is-shallow-repository"])? == "true")
     }
 
     #[tracing::instrument(name = "git_missing", skip_all, fields(oids = oids.len()))]
-    pub(in crate::git) fn missing(&self, oids: &[ObjectId]) -> Result<Vec<ObjectId>, Error> {
+    pub(super) fn missing(&self, oids: &[ObjectId]) -> Result<Vec<ObjectId>, Error> {
         if oids.is_empty() {
             return Ok(Vec::new());
         }
@@ -108,7 +111,7 @@ impl Cli {
     /// Returns [`Error::MissingObject`] when the repository lacks one of them, and an error when
     /// git fails.
     #[tracing::instrument(name = "git_closure", skip_all, fields(roots = roots.len()))]
-    pub(in crate::git) fn closure(&self, roots: &[ObjectId]) -> Result<Vec<ObjectId>, Error> {
+    pub(super) fn closure(&self, roots: &[ObjectId]) -> Result<Vec<ObjectId>, Error> {
         if roots.is_empty() {
             return Ok(Vec::new());
         }
@@ -141,14 +144,14 @@ impl Cli {
     }
 
     /// Returns the hash algorithm of the repository's objects, `sha1` or `sha256`.
-    pub(in crate::git) fn object_format(&self) -> Result<String, Error> {
-        match &self.clone {
+    pub(super) fn object_format(&self) -> Result<String, Error> {
+        match &self.place.clone {
             Some(clone) => Ok(clone.format.clone()),
             None => self.run_text(["rev-parse", "--show-object-format"]),
         }
     }
 
-    pub(in crate::git) fn tree_of(&self, commit: &ObjectId) -> Result<ObjectId, Error> {
+    pub(super) fn tree_of(&self, commit: &ObjectId) -> Result<ObjectId, Error> {
         let text = self.run_text([
             "rev-parse",
             "--verify",
@@ -158,17 +161,14 @@ impl Cli {
         Ok(ObjectId::parse(&text)?)
     }
 
-    pub(in crate::git) fn parents(&self, commit: &ObjectId) -> Result<Vec<ObjectId>, Error> {
+    pub(super) fn parents(&self, commit: &ObjectId) -> Result<Vec<ObjectId>, Error> {
         // `rev-parse` prints an option it does not take, `--end-of-options` among them, as it
         // is, and an object ID never reads as an option.
         let output = self.run(["rev-parse", &format!("{commit}^@")])?;
         parse_oid_lines(&output.stdout)
     }
 
-    pub(in crate::git) fn resolve_trees(
-        &self,
-        snapshots: &[&ObjectId],
-    ) -> HashMap<ObjectId, ObjectId> {
+    pub(super) fn resolve_trees(&self, snapshots: &[&ObjectId]) -> HashMap<ObjectId, ObjectId> {
         if snapshots.is_empty() {
             return HashMap::new();
         }
@@ -208,7 +208,7 @@ impl Cli {
         trees
     }
 
-    pub(in crate::git) fn refs_under(&self, prefix: &str) -> Result<Vec<RefEntry>, Error> {
+    pub(super) fn refs_under(&self, prefix: &str) -> Result<Vec<RefEntry>, Error> {
         let output = self.run(["for-each-ref", "--format=%(refname) %(objectname)", prefix])?;
         let text = String::from_utf8_lossy(&output.stdout);
         text.lines()
@@ -228,7 +228,7 @@ impl Cli {
             .collect()
     }
 
-    pub(in crate::git) fn blob_size(&self, oid: &ObjectId) -> Result<u64, Error> {
+    pub(super) fn blob_size(&self, oid: &ObjectId) -> Result<u64, Error> {
         let text = self.run_text(["cat-file", "-s", oid.as_str()])?;
         text.parse().map_err(|_| Error::UnexpectedOutput {
             program: "git",
@@ -237,11 +237,11 @@ impl Cli {
         })
     }
 
-    pub(in crate::git) fn fetch_url(&self, name: &str) -> Result<String, Error> {
+    pub(super) fn fetch_url(&self, name: &str) -> Result<String, Error> {
         self.run_text(["ls-remote", "--get-url", "--", name])
     }
 
-    pub(in crate::git) fn config_value(&self, key: &str) -> Result<Option<String>, Error> {
+    pub(super) fn config_value(&self, key: &str) -> Result<Option<String>, Error> {
         match self.run_text(["config", "--get", key]) {
             Ok(value) => Ok(Some(value)),
             // `git config --get` fails for a key that is not set.
@@ -250,16 +250,7 @@ impl Cli {
         }
     }
 
-    pub(in crate::git) fn current_branch(&self) -> Result<Option<String>, Error> {
-        let name = self.run_text(["branch", "--show-current"])?;
-        Ok((!name.is_empty()).then_some(name))
-    }
-
-    pub(in crate::git) fn is_ancestor(
-        &self,
-        ancestor: &ObjectId,
-        descendant: &str,
-    ) -> Result<bool, Error> {
+    pub(super) fn is_ancestor(&self, ancestor: &ObjectId, descendant: &str) -> Result<bool, Error> {
         match self.run(["merge-base", "--is-ancestor", ancestor.as_str(), descendant]) {
             Ok(_) => Ok(true),
             Err(Error::CommandFailed { .. }) => Ok(false),
@@ -267,7 +258,7 @@ impl Cli {
         }
     }
 
-    pub(in crate::git) fn tree_file(
+    pub(super) fn tree_file(
         &self,
         commit: &ObjectId,
         path: &str,
@@ -301,11 +292,7 @@ impl Cli {
         }
     }
 
-    pub(in crate::git) fn list_tree(
-        &self,
-        commit: &ObjectId,
-        sized: bool,
-    ) -> Result<Vec<TreeBlob>, Error> {
+    pub(super) fn list_tree(&self, commit: &ObjectId, sized: bool) -> Result<Vec<TreeBlob>, Error> {
         let mut args = vec!["ls-tree", "-r", "-z", "--full-tree"];
         if sized {
             args.push("-l");
@@ -356,8 +343,7 @@ impl Cli {
         Ok(files)
     }
 
-    /// Lists the changed entries between two commits, finding renames as `renames` says.
-    pub(in crate::git) fn diff_tree(
+    pub(super) fn diff_tree(
         &self,
         base: &ObjectId,
         head: &ObjectId,
@@ -370,9 +356,7 @@ impl Cli {
         diff_tree::parse(&output.stdout)
     }
 
-    /// Compares many pairs of trees with one `git diff-tree --stdin`; see
-    /// [`Repo::try_diff_tree_batch`].
-    pub(in crate::git) fn diff_tree_batch(
+    pub(super) fn diff_tree_batch(
         &self,
         tree_pairs: &[(&ObjectId, &ObjectId)],
         renames: DiffRenames,
@@ -402,12 +386,7 @@ impl Cli {
         diff_tree::parse_tree_batch(&stdout, tree_pairs).ok()
     }
 
-    /// Returns the keys that match the regular expression `pattern`, the section and the
-    /// variable in lowercase, each with its value, in the order git reads them.
-    pub(in crate::git) fn config_matching(
-        &self,
-        pattern: &str,
-    ) -> Result<Vec<(String, String)>, Error> {
+    pub(super) fn config_matching(&self, pattern: &str) -> Result<Vec<(String, String)>, Error> {
         // `git config --get-regexp` exits with 1 when nothing matches.
         let output = Self::run_command_with_paths(
             self.command(),
@@ -424,28 +403,29 @@ impl Cli {
             .collect())
     }
 
-    /// Returns the ref the symbolic ref `name` points to, or `None` when it is not set or no
-    /// symbolic ref.
-    pub(in crate::git) fn symbolic_ref(&self, name: &str) -> Result<Option<String>, Error> {
-        match self.run_text(["symbolic-ref", "--quiet", name]) {
-            Ok(target) => Ok(Some(target)),
-            Err(Error::CommandFailed { .. }) => Ok(None),
-            Err(err) => Err(err),
-        }
+    pub(super) fn symbolic_ref(&self, name: &str) -> Result<Option<String>, Error> {
+        // Exit status 1: it is not set, or no symbolic ref.
+        let output = self.run_with_input(&["symbolic-ref", "--quiet", name], &[], &[0, 1])?;
+        let target = String::from_utf8(output.stdout).map_err(|err| Error::UnexpectedOutput {
+            program: "git",
+            command: "symbolic-ref".to_owned(),
+            detail: err.to_string(),
+        })?;
+        let target = target.trim_end();
+        Ok((!target.is_empty()).then(|| target.to_owned()))
     }
 
-    /// Returns the commit of the branch `branch` follows, or `None` when it follows none.
-    pub(in crate::git) fn upstream(&self, branch: &str) -> Result<Option<ObjectId>, Error> {
+    pub(super) fn upstream(&self, branch: &str) -> Result<Option<ObjectId>, Error> {
         self.object_at(&format!("refs/heads/{branch}@{{upstream}}"))
     }
 
-    pub(in crate::git) fn advertised_refs(
+    pub(super) fn advertised_refs(
         &self,
         remote: &str,
         refs: &[&str],
     ) -> Result<Vec<RefEntry>, Error> {
         let mut command = self.git();
-        self.policy.prepare_remote(&mut command);
+        self.place.policy.prepare_remote(&mut command);
         let output = Self::run_command(
             command,
             ["ls-remote", "--refs", "--", remote]
@@ -467,7 +447,7 @@ impl Cli {
 }
 
 /// `oids` one per line, as git reads objects on its standard input.
-pub(in crate::git) fn object_lines(oids: &[ObjectId]) -> String {
+pub(super) fn object_lines(oids: &[ObjectId]) -> String {
     let mut lines = String::with_capacity(oids.len() * 65);
     for oid in oids {
         lines.push_str(oid.as_str());

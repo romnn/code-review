@@ -27,12 +27,12 @@ enum ReadError {
 }
 
 /// A `git cat-file --batch` process answering one request at a time.
-pub(in crate::git) struct BatchReader {
+pub(super) struct BatchReader {
     process: Process,
 }
 
 impl BatchReader {
-    pub(in crate::git) fn spawn(cli: &Cli) -> Result<Self, Error> {
+    pub(super) fn spawn(cli: Cli<'_>) -> Result<Self, Error> {
         let mut child = cli
             .command()
             .args(["cat-file", "--batch"])
@@ -231,6 +231,7 @@ mod tests {
 
     use super::*;
     use crate::git::Repo;
+    use crate::git::cli::of;
     use crate::testing;
 
     /// Dropping or terminating a [`BatchReader`] while `git cat-file --batch` is blocked writing a
@@ -245,7 +246,7 @@ mod tests {
 
         // Write a request whose 256 KiB response exceeds the stdout pipe buffer and drop unread.
         {
-            let mut reader = BatchReader::spawn(&repo.cli)?;
+            let mut reader = BatchReader::spawn(of(&repo))?;
             if let Process::Alive { stdin, .. } = &mut reader.process {
                 writeln!(stdin, "{large_oid}")?;
                 stdin.flush()?;
@@ -253,7 +254,7 @@ mod tests {
         }
 
         // Repeat with explicit `terminate()`, confirming the process marks itself closed and reaps.
-        let mut reader = BatchReader::spawn(&repo.cli)?;
+        let mut reader = BatchReader::spawn(of(&repo))?;
         if let Process::Alive { stdin, .. } = &mut reader.process {
             writeln!(stdin, "{large_oid}")?;
             stdin.flush()?;

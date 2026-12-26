@@ -1,4 +1,5 @@
-//! The git layer: every repository access goes through the `git` CLI.
+//! The git layer: every repository access goes through the trait `Git`, which the installed git
+//! answers.
 //!
 //! It produces verified, immutable inputs (object IDs and blob contents); everything after it is
 //! pure analysis over object IDs.
@@ -14,6 +15,7 @@ mod compact;
 mod diff_tree;
 pub(crate) mod fetch;
 mod ignore;
+mod operations;
 mod policy;
 mod private;
 mod refs;
@@ -30,14 +32,14 @@ pub use blobs::{Blob, BlobReader, MAX_TEXT_BLOB_BYTES};
 pub(crate) use blobs::{LazyBatchCheck, LazyBlobReader};
 #[cfg(test)]
 pub(crate) use cli::ChildCounter;
-use cli::Cli;
-#[cfg(test)]
-use cli::CloneContext;
 pub(crate) use cli::{COMMAND_CONFIG, COMMAND_ENV};
 #[cfg(test)]
 pub(crate) use compact::Step;
 pub use diff_tree::{ChangeStatus, EntryType, FileMode, RawChange, RawSide};
 pub use ignore::{IgnoreRules, Ignores};
+#[cfg(test)]
+use operations::CloneContext;
+use operations::{AttributeValue, Git, PathAttribute, Place};
 pub(crate) use policy::CommandPolicy;
 pub(crate) use private::{PrivateRepo, refuse_inside};
 pub(crate) use session::{GitSession, TreeMap};
@@ -49,6 +51,12 @@ use crate::error::Error;
 use crate::ids::ObjectId;
 use crate::review::Commit;
 use crate::store::InUse;
+
+/// How many commits [`Repo::commits`] lists at most.
+const COMMITS: usize = 500;
+
+/// The attributes that say whether a file is generated.
+const GENERATED_ATTRIBUTES: [&str; 2] = ["linguist-generated", "diff"];
 
 /// A file of a commit's tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,8 +111,9 @@ pub(crate) const MAX_BOUNDED_STDOUT_BYTES: usize = 8 << 20;
 /// review's archive ([`crate::Review::snapshots`]).
 #[derive(Debug, Clone)]
 pub struct Repo {
-    /// What answers questions about it: the installed git.
-    cli: Arc<Cli>,
+    /// What answers questions about it.
+    git: Arc<dyn Git>,
+    place: Arc<Place>,
     /// For a review's archive, the review held open, which every reader of it holds too, so
     /// the review is not dropped while it reads.
     lease: Option<InUse>,
@@ -137,8 +146,10 @@ impl Repo {
     /// is not inside a git repository or `git` cannot run.
     #[tracing::instrument(skip_all)]
     pub fn discover(path: &Path) -> Result<Self, Error> {
+        let (git, place) = cli::discover(path)?;
         Ok(Self {
-            cli: Arc::new(Cli::discover(path)?),
+            git,
+            place: Arc::new(place),
             lease: None,
         })
     }
@@ -147,7 +158,7 @@ impl Repo {
     /// worktree of this clone shares.
     #[must_use]
     pub fn common_dir(&self) -> &Path {
-        &self.cli.paths.common_dir
+        &self.place.paths.common_dir
     }
 
     /// Returns the absolute common git directory the working tree has now, or a bare
@@ -158,13 +169,13 @@ impl Repo {
     ///
     /// Returns an error when the working tree is no longer in a repository.
     pub(crate) fn current_common_dir(&self) -> Result<PathBuf, Error> {
-        self.cli.current_common_dir()
+        self.git.current_common_dir(&self.place)
     }
 
     /// Returns the top-level working tree directory, if the repository has one.
     #[must_use]
     pub fn work_tree(&self) -> Option<&Path> {
-        self.cli.paths.work_tree.as_deref()
+        self.place.paths.work_tree.as_deref()
     }
 
     /// Returns the path from the root of a working tree of this clone to its directory
@@ -175,13 +186,13 @@ impl Repo {
     ///
     /// Returns an error when git cannot run, or when the path is not UTF-8.
     pub fn prefix(&self, directory: &Path) -> Result<Option<String>, Error> {
-        self.cli.prefix(directory)
+        self.git.prefix(&self.place, directory)
     }
 
     /// Returns the absolute git directory.
     #[must_use]
     pub fn git_dir(&self) -> &Path {
-        &self.cli.paths.git_dir
+        &self.place.paths.git_dir
     }
 
     /// Sets `vars` in the environment of every `git` and `gh` command run for the repository
@@ -196,7 +207,7 @@ impl Repo {
         K: Into<OsString>,
         V: Into<OsString>,
     {
-        Arc::make_mut(&mut self.cli).policy.env = vars
+        Arc::make_mut(&mut self.place).policy.env = vars
             .into_iter()
             .map(|(key, value)| (key.into(), value.into()))
             .collect();
@@ -211,25 +222,25 @@ impl Repo {
     /// A command that would have to ask, such as a fetch that needs a passphrase, fails instead.
     /// No other command can prompt, since none reaches a remote.
     pub fn forbid_prompts(&mut self) {
-        Arc::make_mut(&mut self.cli).policy.no_prompts = true;
+        Arc::make_mut(&mut self.place).policy.no_prompts = true;
     }
 
     /// Returns what the commands run for the repository get of the variables and the prompting
     /// set for it.
     pub(crate) fn policy(&self) -> &CommandPolicy {
-        &self.cli.policy
+        &self.place.policy
     }
 
     /// Attaches a per-replay child-process counter for tests.
     #[cfg(test)]
     pub(crate) fn with_child_counter(&self, counter: Arc<ChildCounter>) -> Self {
         let mut repo = self.clone();
-        let cli = Arc::make_mut(&mut repo.cli);
-        let context = cli
+        let place = Arc::make_mut(&mut repo.place);
+        let context = place
             .clone
             .as_deref()
             .expect("archive repo has clone context");
-        cli.clone = Some(Arc::new(CloneContext {
+        place.clone = Some(Arc::new(CloneContext {
             children: Some(counter),
             ..context.clone()
         }));
@@ -248,7 +259,7 @@ impl Repo {
 
     /// Returns the commit `rev` leads to, or `None` when it leads to none.
     pub(crate) fn commit_at(&self, rev: &str) -> Result<Option<ObjectId>, Error> {
-        self.cli.commit_at(rev)
+        self.git.commit_at(&self.place, rev)
     }
 
     /// Returns every merge base of `target` and `head`, best first.
@@ -259,7 +270,7 @@ impl Repo {
     /// not hold the history they share.
     #[tracing::instrument(name = "git_merge_bases", skip_all)]
     pub fn merge_bases(&self, target: &ObjectId, head: &ObjectId) -> Result<Vec<ObjectId>, Error> {
-        let bases = self.cli.merge_bases(target, head)?;
+        let bases = self.git.merge_bases(&self.place, target, head)?;
         if bases.is_empty() {
             return Err(Error::NoMergeBase {
                 target: target.clone(),
@@ -276,7 +287,7 @@ impl Repo {
     ///
     /// Returns an error when git cannot run.
     pub fn is_shallow(&self) -> Result<bool, Error> {
-        self.cli.is_shallow()
+        self.git.is_shallow(&self.place)
     }
 
     /// Whether the repository has the history of its commits as they were made, neither cut
@@ -287,7 +298,7 @@ impl Repo {
 
     /// Returns those of `oids` the repository does not have, in their order.
     pub(crate) fn missing(&self, oids: &[ObjectId]) -> Result<Vec<ObjectId>, Error> {
-        self.cli.missing(oids)
+        self.git.missing(&self.place, oids)
     }
 
     /// Returns the tree of `commit`.
@@ -296,7 +307,7 @@ impl Repo {
     ///
     /// Returns an error when `commit` is not a commit in the repository.
     pub fn tree_of(&self, commit: &ObjectId) -> Result<ObjectId, Error> {
-        self.cli.tree_of(commit)
+        self.git.tree_of(&self.place, commit)
     }
 
     /// Returns the parents of `commit`, the first one first, or none for a root commit.
@@ -305,7 +316,7 @@ impl Repo {
     ///
     /// Returns an error when `commit` is not a commit in the repository.
     pub(crate) fn parents(&self, commit: &ObjectId) -> Result<Vec<ObjectId>, Error> {
-        self.cli.parents(commit)
+        self.git.parents(&self.place, commit)
     }
 
     /// Lists the changed entries between two commits, with rename detection.
@@ -314,7 +325,8 @@ impl Repo {
     ///
     /// Returns an error when git fails or prints output the engine cannot parse.
     pub fn diff_tree(&self, base: &ObjectId, head: &ObjectId) -> Result<Vec<RawChange>, Error> {
-        self.cli.diff_tree(base, head, DiffRenames::Configured)
+        self.git
+            .diff_tree(&self.place, base, head, DiffRenames::Configured)
     }
 
     /// Lists the changed entries between two commits, as [`Self::diff_tree`] does, with rename
@@ -329,7 +341,8 @@ impl Repo {
         base: &ObjectId,
         head: &ObjectId,
     ) -> Result<Vec<RawChange>, Error> {
-        self.cli.diff_tree(base, head, DiffRenames::Fixed)
+        self.git
+            .diff_tree(&self.place, base, head, DiffRenames::Fixed)
     }
 
     /// Lists the changed entries between two commits without finding renames, which only
@@ -343,33 +356,31 @@ impl Repo {
         base: &ObjectId,
         head: &ObjectId,
     ) -> Result<Vec<RawChange>, Error> {
-        self.cli.diff_tree(base, head, DiffRenames::None)
+        self.git
+            .diff_tree(&self.place, base, head, DiffRenames::None)
     }
 
-    /// Resolves each snapshot in `snapshots` to its root tree (`<oid>^{tree}`) via one
-    /// `git cat-file --batch-check` process.
+    /// Resolves each snapshot in `snapshots`, a commit, a bare tree or an annotated tag, to its
+    /// root tree, all at once.
     ///
-    /// Commits, bare trees, and annotated tags all resolve to `tree <oid>`.
-    /// Missing objects are omitted; any stderr diagnostic (such as a blob that cannot peel to a
-    /// tree) or unexpected line count returns an empty map so callers fall back to individual
-    /// queries.
+    /// Missing objects are omitted; anything else that has no tree, such as a blob, returns an
+    /// empty map so callers fall back to individual queries.
     pub(crate) fn resolve_trees(&self, snapshots: &[&ObjectId]) -> HashMap<ObjectId, ObjectId> {
-        self.cli.resolve_trees(snapshots)
+        self.git.resolve_trees(&self.place, snapshots)
     }
 
-    /// Runs `git diff-tree --stdin` on resolved `(base_tree, head_tree)` pairs using Git's
-    /// documented tree-pair protocol under `renames`.
+    /// Lists the changed entries of each of the resolved `(base_tree, head_tree)` pairs, finding
+    /// renames as `renames` says, all at once.
     ///
-    /// Any command failure, non-empty stderr diagnostic, stdout exceeding
-    /// [`MAX_BOUNDED_STDOUT_BYTES`], or unexpected header or record returns `None` so the
-    /// caller takes the ordinary [`Self::diff_tree`] path.
+    /// Any failure, and a result of more than [`MAX_BOUNDED_STDOUT_BYTES`], returns `None` so
+    /// the caller takes the ordinary [`Self::diff_tree`] path.
     pub(crate) fn try_diff_tree_batch(
         &self,
         tree_pairs: &[(&ObjectId, &ObjectId)],
         renames: DiffRenames,
     ) -> Option<Vec<Vec<RawChange>>> {
-        self.cli
-            .diff_tree_batch(tree_pairs, renames, MAX_BOUNDED_STDOUT_BYTES)
+        self.git
+            .diff_tree_batch(&self.place, tree_pairs, renames, MAX_BOUNDED_STDOUT_BYTES)
     }
 
     /// Lists the commits in `base..head`, or every commit of `head` without a base, newest
@@ -379,7 +390,7 @@ impl Repo {
     ///
     /// Returns an error when git fails.
     pub fn commits(&self, base: Option<&str>, head: &str) -> Result<Vec<Commit>, Error> {
-        self.cli.commits(base, head)
+        self.git.commits(&self.place, base, head, COMMITS)
     }
 
     /// Returns the object `name` points to, or `None` when the ref does not exist.
@@ -388,7 +399,7 @@ impl Repo {
     ///
     /// Returns an error when git prints output the engine cannot parse.
     pub fn ref_target(&self, name: &str) -> Result<Option<ObjectId>, Error> {
-        self.cli.object_at(name)
+        self.git.object_at(&self.place, name)
     }
 
     /// Returns whether `ancestor` is `descendant` or one of its ancestors; an object that does
@@ -398,7 +409,7 @@ impl Repo {
     ///
     /// Returns an error when git cannot be run.
     pub fn is_ancestor(&self, ancestor: &ObjectId, descendant: &str) -> Result<bool, Error> {
-        self.cli.is_ancestor(ancestor, descendant)
+        self.git.is_ancestor(&self.place, ancestor, descendant)
     }
 
     /// Lists every ref under `prefix` with its target.
@@ -407,14 +418,14 @@ impl Repo {
     ///
     /// Returns an error when git fails or prints output the engine cannot parse.
     pub fn refs_under(&self, prefix: &str) -> Result<Vec<RefEntry>, Error> {
-        self.cli.refs_under(prefix)
+        self.git.refs_under(&self.place, prefix)
     }
 
-    /// Starts a long-lived `git cat-file --batch` reader.
+    /// Opens a reader for many blobs, one after another.
     ///
     /// # Errors
     ///
-    /// Returns an error when the process cannot be started.
+    /// Returns an error when git cannot run.
     pub fn blob_reader(&self) -> Result<BlobReader, Error> {
         BlobReader::open(self)
     }
@@ -426,7 +437,7 @@ impl Repo {
     ///
     /// Returns an error when the object does not exist or git prints no size.
     pub fn blob_size(&self, oid: &ObjectId) -> Result<u64, Error> {
-        self.cli.blob_size(oid)
+        self.git.blob_size(&self.place, oid)
     }
 
     /// Returns the blob at `path` in the tree of `commit`, taking `path` literally, or `None`
@@ -436,7 +447,7 @@ impl Repo {
     ///
     /// Returns an error when git fails or prints output the engine cannot parse.
     pub fn tree_file(&self, commit: &ObjectId, path: &str) -> Result<Option<ObjectId>, Error> {
-        self.cli.tree_file(commit, path)
+        self.git.tree_file(&self.place, commit, path)
     }
 
     /// Lists every blob of the tree of `commit` (regular files and symlinks) with its object.
@@ -446,8 +457,8 @@ impl Repo {
     /// Returns an error when git fails or prints output the engine cannot parse.
     pub fn tree_files(&self, commit: &ObjectId) -> Result<Vec<TreeFile>, Error> {
         Ok(self
-            .cli
-            .list_tree(commit, false)?
+            .git
+            .list_tree(&self.place, commit, false)?
             .into_iter()
             .map(|TreeBlob { path, oid, .. }| TreeFile { path, oid })
             .collect())
@@ -460,7 +471,7 @@ impl Repo {
     ///
     /// Returns an error when git fails or prints output the engine cannot parse.
     pub fn tree_blobs(&self, commit: &ObjectId) -> Result<Vec<TreeBlob>, Error> {
-        self.cli.list_tree(commit, true)
+        self.git.list_tree(&self.place, commit, true)
     }
 
     /// Finds the lines of the tree of `commit` that contain `needle` as a fixed string, in path
@@ -479,7 +490,8 @@ impl Repo {
         limit: usize,
         cancel: &std::sync::atomic::AtomicBool,
     ) -> Result<Vec<GrepLine>, Error> {
-        self.cli.grep(commit, needle, ignore_case, limit, cancel)
+        self.git
+            .grep(&self.place, commit, needle, ignore_case, limit, cancel)
     }
 
     /// Reads `linguist-generated` and `diff` attributes of `paths` from the `.gitattributes`
@@ -493,20 +505,24 @@ impl Repo {
         rev: &ObjectId,
         paths: &[&str],
     ) -> Result<HashMap<String, bool>, Error> {
-        self.cli.generated_attributes(rev, paths)
+        let attributes = self
+            .git
+            .attributes(&self.place, rev, paths, &GENERATED_ATTRIBUTES)?;
+        Ok(generated(attributes))
     }
 
-    /// Reads `linguist-generated` and `diff` attributes of `paths` at `rev` with stdout capped at
-    /// `max_stdout_bytes`, returning `None` on overflow, stderr diagnostics, or failure so callers
-    /// defer to [`Self::generated_attributes`].
+    /// Reads `linguist-generated` and `diff` attributes of `paths` at `rev`, returning `None` on
+    /// failure and for a result of more than `max_bytes`, so callers defer to
+    /// [`Self::generated_attributes`].
     pub(crate) fn try_generated_attributes_bounded(
         &self,
         rev: &ObjectId,
         paths: &[&str],
-        max_stdout_bytes: usize,
+        max_bytes: usize,
     ) -> Option<HashMap<String, bool>> {
-        self.cli
-            .generated_attributes_bounded(rev, paths, max_stdout_bytes)
+        self.git
+            .attributes_bounded(&self.place, rev, paths, &GENERATED_ATTRIBUTES, max_bytes)
+            .map(generated)
     }
 
     /// Returns the repository's default remote, which a shallow clone deepens from and whose
@@ -532,7 +548,10 @@ impl Repo {
     /// Returns an error when git fails.
     pub fn remotes(&self) -> Result<Vec<Remote>, Error> {
         let mut urls: BTreeMap<String, String> = BTreeMap::new();
-        for (key, url) in self.cli.config_matching(r"^remote\..+\.url$")? {
+        for (key, url) in self
+            .git
+            .config_matching(&self.place, r"^remote\..+\.url$")?
+        {
             // The remote's name, which may hold dots, is between `remote.` and `.url`.
             let Some(name) = key
                 .strip_prefix("remote.")
@@ -560,7 +579,7 @@ impl Repo {
     ///
     /// Returns an error when git fails.
     pub(crate) fn fetch_url(&self, name: &str) -> Result<String, Error> {
-        self.cli.fetch_url(name)
+        self.git.fetch_url(&self.place, name)
     }
 
     /// Returns the value of the git configuration `key` for the repository, such as
@@ -570,7 +589,7 @@ impl Repo {
     ///
     /// Returns an error when git cannot run.
     pub fn config_value(&self, key: &str) -> Result<Option<String>, Error> {
-        self.cli.config_value(key)
+        self.git.config_value(&self.place, key)
     }
 
     /// Returns the current branch name, or `None` on a detached HEAD.
@@ -579,7 +598,8 @@ impl Repo {
     ///
     /// Returns an error when git fails.
     pub fn current_branch(&self) -> Result<Option<String>, Error> {
-        self.cli.current_branch()
+        let head = self.git.symbolic_ref(&self.place, "HEAD")?;
+        Ok(head.and_then(|name| name.strip_prefix("refs/heads/").map(str::to_owned)))
     }
 
     /// Returns the short name of the repository's default branch, such as `origin/main`, or
@@ -653,14 +673,33 @@ impl Repo {
     ///
     /// Returns an error when git cannot run or prints output the engine cannot parse.
     pub fn remote_head(&self, remote: &str) -> Result<Option<String>, Error> {
-        let Some(target) = self
-            .cli
-            .symbolic_ref(&format!("refs/remotes/{remote}/HEAD"))?
-        else {
-            return Ok(None);
+        let name = format!("refs/remotes/{remote}/HEAD");
+        let target = match self.git.symbolic_ref(&self.place, &name) {
+            Ok(Some(target)) => target,
+            Ok(None) | Err(Error::CommandFailed { .. }) => return Ok(None),
+            Err(err) => return Err(err),
         };
         Ok(self.commit_at(&target)?.map(|_| target))
     }
+}
+
+/// Whether each path of `attributes` is generated: `linguist-generated` set or true, or `diff`
+/// unset.
+fn generated(attributes: Vec<PathAttribute>) -> HashMap<String, bool> {
+    let mut generated: HashMap<String, bool> = HashMap::new();
+    for PathAttribute { path, name, value } in attributes {
+        let says_so = match name.as_str() {
+            "linguist-generated" => match value {
+                AttributeValue::Set => true,
+                AttributeValue::Text(text) => text == "true",
+                AttributeValue::Unset | AttributeValue::Unspecified => false,
+            },
+            "diff" => value == AttributeValue::Unset,
+            _ => false,
+        };
+        *generated.entry(path).or_default() |= says_so;
+    }
+    generated
 }
 
 /// The text that names `path` in a review: `path` itself, or escaped when it is not UTF-8.
@@ -673,58 +712,28 @@ fn path_text(path: &[u8]) -> String {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
-    use std::process::Stdio;
-
     use color_eyre::eyre;
     use strum::IntoEnumIterator as _;
 
     use super::*;
     use crate::testing;
 
-    /// A command that reaches a remote, for a repository whose commands may not prompt, has git
-    /// ask no askpass helper for credentials, not even one `core.askPass` names, which git asks
-    /// with its own prompt off, and fail instead.
+    /// A detached `HEAD` is on no branch, while a checkout that is gone is an error and not a
+    /// detached `HEAD`.
     #[test]
-    fn forbidden_prompts_ask_no_helper() -> eyre::Result<()> {
-        use std::io::Write as _;
-        use std::os::unix::fs::PermissionsExt as _;
-
+    fn a_checkout_that_is_gone_has_no_current_branch_to_tell() -> eyre::Result<()> {
         let repo = testing::committed(&[("a.rs", "fn a() {}\n")])?;
-        let asked = repo.path().join("asked");
-        let helper = repo.path().join("askpass");
-        let script = indoc::formatdoc! {"
-            #!/bin/sh
-            touch '{asked}'
-            echo secret
-        ", asked = asked.display()};
-        std::fs::write(&helper, script)?;
-        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755))?;
-        let helper = helper.display().to_string();
-        testing::git(repo.path(), &["config", "core.askPass", &helper])?;
-        let mut git = Repo::discover(repo.path())?;
-        git.set_command_env([
-            ("GIT_CONFIG_GLOBAL", "/dev/null"),
-            ("GIT_CONFIG_NOSYSTEM", "1"),
-        ]);
-        git.forbid_prompts();
-
-        let mut fill = git.cli.command();
-        git.policy().prepare_remote(&mut fill);
-        let mut fill = fill
-            .args(["credential", "fill"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?;
-        fill.stdin
-            .take()
-            .ok_or_else(|| eyre::eyre!("no stdin"))?
-            .write_all(b"protocol=https\nhost=example.invalid\n\n")?;
-        let output = fill.wait_with_output()?;
-        assert!(!output.status.success(), "{output:?}");
-        assert!(!asked.exists(), "the helper was asked");
+        let checkout = repo.path().join("checkout");
+        let path = checkout.display().to_string();
+        testing::git(repo.path(), &["worktree", "add", "-q", "-b", "side", &path])?;
+        let git = Repo::discover(&checkout)?;
+        assert_eq!(git.current_branch()?.as_deref(), Some("side"));
+        testing::git(&checkout, &["checkout", "-q", "--detach"])?;
+        assert_eq!(git.current_branch()?, None);
+        std::fs::remove_dir_all(&checkout)?;
+        assert!(git.current_branch().is_err());
         Ok(())
     }
 
@@ -817,37 +826,14 @@ mod tests {
 
         // Stdout exceeding the configured cap terminates git cleanly and returns `None`.
         assert!(
-            git.cli
-                .diff_tree_batch(&tree_pairs, DiffRenames::Configured, 32)
+            git.git
+                .diff_tree_batch(&git.place, &tree_pairs, DiffRenames::Configured, 32)
                 .is_none()
         );
         // Any stderr diagnostic (such as an invalid tree OID) returns `None` for fallback.
         assert!(
             git.try_diff_tree_batch(&[(t1, t2), (&missing, t3)], DiffRenames::Configured)
                 .is_none()
-        );
-        Ok(())
-    }
-
-    /// When a child exits non-zero before reading all of a large stdin payload, the writer's
-    /// `BrokenPipe` must not hide `Error::CommandFailed` and the child's stderr.
-    #[test]
-    fn run_command_with_input_reports_command_failed_before_broken_pipe() -> eyre::Result<()> {
-        let dir = testing::committed(&[("a.rs", "fn a() {}\n")])?;
-        let git = Repo::discover(dir.path())?;
-        let large_input = vec![b'x'; 256 * 1024];
-        let result = Cli::run_command_with_input(
-            git.cli.command(),
-            &["diff-tree", "--definitely-not-a-git-flag"],
-            &large_input,
-            &[0],
-        );
-        let Err(err) = result else {
-            eyre::bail!("expected invalid diff-tree flag to fail");
-        };
-        assert!(
-            matches!(err, Error::CommandFailed { ref stderr, .. } if !stderr.is_empty()),
-            "expected CommandFailed with stderr, got {err:?}"
         );
         Ok(())
     }
