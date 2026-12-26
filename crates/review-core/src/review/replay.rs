@@ -1957,7 +1957,6 @@ mod tests {
     /// A later revision whose speculative `git check-attr` output exceeds the stdout cap is
     /// deferred (releasing its reservation, restoring its diff, and reaping the killed Git child),
     /// then prepared normally at the front with results identical to serial replay.
-    #[cfg_attr(feature = "libgit2", ignore = "libgit2 starts no processes to count")]
     #[test]
     fn speculative_check_attr_overflow_defers_to_front_with_identical_result() -> eyre::Result<()> {
         let fixture = large_attr_fixture()?;

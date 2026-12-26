@@ -17,14 +17,7 @@ impl Libgit2 {
         paths: &[&str],
         names: &[&str],
     ) -> Result<Vec<PathAttribute>, Error> {
-        let what = "look up attributes";
-        let repo = open(place)?;
-        // libgit2 looks attributes up in an index only, so it gets one of the commit, in memory.
-        let mut index = Index::new().map_err(failed(what))?;
-        index
-            .read_tree(&root_tree(&repo, commit)?)
-            .map_err(failed(what))?;
-        repo.set_index(&mut index).map_err(failed(what))?;
+        let repo = with_index_of(place, commit)?;
         let mut attributes = Vec::with_capacity(paths.len() * names.len());
         for &path in paths {
             for &name in names {
@@ -37,6 +30,19 @@ impl Libgit2 {
         }
         Ok(attributes)
     }
+}
+
+/// The repository at `place` with the files of `commit` for its index, in memory: libgit2 looks
+/// attributes up in an index, and not in a commit.
+pub(super) fn with_index_of(place: &Place, commit: &ObjectId) -> Result<Repository, Error> {
+    let what = "look up attributes";
+    let repo = open(place)?;
+    let mut index = Index::new().map_err(failed(what))?;
+    index
+        .read_tree(&root_tree(&repo, commit)?)
+        .map_err(failed(what))?;
+    repo.set_index(&mut index).map_err(failed(what))?;
+    Ok(repo)
 }
 
 /// The value of the attribute `name` of `path`, looked up where `flags` say.

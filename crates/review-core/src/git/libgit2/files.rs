@@ -1,0 +1,168 @@
+//! The files of a checkout, as they go into a tree.
+
+use std::path::{Path, PathBuf};
+
+use git2::{ErrorCode, Index, IndexEntry, IndexTime, Oid, Repository};
+
+use super::failed;
+use crate::error::Error;
+
+pub(super) const FILE: u32 = 0o100_644;
+pub(super) const EXECUTABLE: u32 = 0o100_755;
+pub(super) const SYMLINK: u32 = 0o120_000;
+pub(super) const GITLINK: u32 = 0o160_000;
+
+/// A path that cannot be read as it is on disk.
+pub(super) struct Unreadable;
+
+/// The files below `work_tree`, whose `index` says what they were staged as.
+pub(super) struct Files<'a> {
+    /// The repository that takes their contents.
+    memory: &'a Repository,
+    index: &'a Index,
+    work_tree: &'a Path,
+    /// Whether a file on disk says that it is executable.
+    file_mode: bool,
+    /// Whether symbolic links are links on disk, and not files with their targets.
+    symlinks: bool,
+}
+
+impl<'a> Files<'a> {
+    pub(super) fn new(
+        memory: &'a Repository,
+        index: &'a Index,
+        work_tree: &'a Path,
+    ) -> Result<Self, Error> {
+        let what = "read the configuration";
+        let mut config = memory.config().map_err(failed(what))?;
+        let config = config.snapshot().map_err(failed(what))?;
+        Ok(Self {
+            memory,
+            index,
+            work_tree,
+            file_mode: cfg!(unix) && config.get_bool("core.filemode").unwrap_or(true),
+            symlinks: config.get_bool("core.symlinks").unwrap_or(true),
+        })
+    }
+
+    /// Where `path` is on disk.
+    pub(super) fn at(&self, path: &[u8]) -> PathBuf {
+        self.work_tree.join(os_path(path))
+    }
+
+    /// Whether every path above `path` is a folder, and none a link to one.
+    pub(super) fn in_folders(&self, path: &[u8]) -> bool {
+        let path = os_path(path);
+        let above = path.ancestors().skip(1);
+        above
+            .filter(|folder| !folder.as_os_str().is_empty())
+            .all(|folder| {
+                let folder = self.work_tree.join(folder).symlink_metadata();
+                folder.is_ok_and(|folder| folder.is_dir())
+            })
+    }
+
+    /// Writes what is on disk at `path` into the objects of the repository, and returns its entry
+    /// of the index, or `None` when nothing is there.
+    pub(super) fn stage(&self, path: &[u8]) -> Result<Option<IndexEntry>, Unreadable> {
+        // A link that took the place of a folder may lead out of the checkout.
+        if !self.in_folders(path) {
+            return Err(Unreadable);
+        }
+        let at = self.at(path);
+        let metadata = match at.symlink_metadata() {
+            Ok(metadata) => metadata,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err(Unreadable),
+        };
+        let kind = metadata.file_type();
+        let (mode, id) = if kind.is_symlink() {
+            let target = std::fs::read_link(&at).map_err(|_| Unreadable)?;
+            (
+                SYMLINK,
+                self.memory.blob(target.as_os_str().as_encoded_bytes()),
+            )
+        } else if kind.is_dir() {
+            // A repository of its own is recorded by its commit; without one, there is nothing to
+            // record.
+            (GITLINK, Ok(commit_of(&at)?.ok_or(Unreadable)?))
+        } else if kind.is_file() {
+            let mode = self.mode(path, &metadata);
+            let id = if mode == SYMLINK {
+                let target = std::fs::read(&at).map_err(|_| Unreadable)?;
+                self.memory.blob(&target)
+            } else {
+                self.memory.blob_path(&at)
+            };
+            (mode, id)
+        } else {
+            return Err(Unreadable);
+        };
+        Ok(Some(IndexEntry {
+            ctime: IndexTime::new(0, 0),
+            mtime: IndexTime::new(0, 0),
+            dev: 0,
+            ino: 0,
+            mode,
+            uid: 0,
+            gid: 0,
+            file_size: 0,
+            id: id.map_err(|_| Unreadable)?,
+            flags: 0,
+            flags_extended: 0,
+            path: path.to_vec(),
+        }))
+    }
+
+    /// The mode of the file at `path`, or the one it is staged with where the file system cannot
+    /// tell.
+    fn mode(&self, path: &[u8], metadata: &std::fs::Metadata) -> u32 {
+        let staged = self.index.get_path(&os_path(path), 0);
+        let staged = staged.map(|entry| entry.mode);
+        if staged == Some(SYMLINK) && !self.symlinks {
+            return SYMLINK;
+        }
+        let executable = if self.file_mode {
+            is_executable(metadata)
+        } else {
+            staged == Some(EXECUTABLE)
+        };
+        if executable { EXECUTABLE } else { FILE }
+    }
+}
+
+/// Whether its owner may run the file, which only Unix knows of one.
+pub(super) fn is_executable(metadata: &std::fs::Metadata) -> bool {
+    cfg_select! {
+        unix => {
+            use std::os::unix::fs::PermissionsExt as _;
+            metadata.permissions().mode() & 0o100 != 0
+        }
+        _ => {
+            let _: &std::fs::Metadata = metadata;
+            false
+        }
+    }
+}
+
+/// The commit checked out in the repository at `path`, or `None` where there is no repository or
+/// it has no commit yet.
+pub(super) fn commit_of(path: &Path) -> Result<Option<Oid>, Unreadable> {
+    let head = Repository::open(path).and_then(|repo| Ok(repo.head()?.target()));
+    match head {
+        Ok(commit) => Ok(commit),
+        Err(err) if matches!(err.code(), ErrorCode::NotFound | ErrorCode::UnbornBranch) => Ok(None),
+        Err(_) => Err(Unreadable),
+    }
+}
+
+/// `path` as the operating system has it: exactly on Unix, and as UTF-8 elsewhere.
+pub(super) fn os_path(path: &[u8]) -> PathBuf {
+    cfg_select! {
+        unix => {
+            use std::os::unix::ffi::OsStrExt as _;
+            std::ffi::OsStr::from_bytes(path).into()
+        }
+        _ => String::from_utf8_lossy(path).into_owned().into(),
+    }
+}

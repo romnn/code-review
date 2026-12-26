@@ -467,15 +467,20 @@ fn a_capture_names_what_git_cannot_read() -> eyre::Result<()> {
 }
 
 /// A capture takes what git shows of the untracked files: a folder's `.gitignore` takes back what
-/// the root's ignores, a file that became a folder shows what is in it, and a file marked to
-/// be left alone is as staged, whatever is on disk.
+/// the root's ignores, a file that became a folder shows what is in it, a file marked to be left
+/// alone is as staged, whatever is on disk, and one left out for its filter that `git add -N`
+/// announced is not there at all.
 #[test]
 fn a_capture_takes_the_untracked_files_git_shows() -> eyre::Result<()> {
     let repo = TestRepo::new()?;
-    repo.write(".gitignore", "*.log\nout/\n")?;
+    repo.write(".gitignore", "*.log\n")?;
+    repo.write("out/.gitignore", "*\n")?;
     repo.write("was_a_file", "file\n")?;
     repo.write("left_alone", "staged\n")?;
+    repo.write(".gitattributes", "*.big filter=lfs\n")?;
     repo.commit("base")?;
+    repo.write("announced.big", "big\n")?;
+    repo.git(&["add", "--intent-to-add", "announced.big"])?;
     repo.git(&["update-index", "--skip-worktree", "left_alone"])?;
     std::fs::remove_file(repo.path().join("left_alone"))?;
     std::fs::remove_file(repo.path().join("was_a_file"))?;
@@ -493,6 +498,7 @@ fn a_capture_takes_the_untracked_files_git_shows() -> eyre::Result<()> {
     assert_that!(
         captured.lines().collect::<Vec<_>>(),
         elements_are![
+            eq(&".gitattributes"),
             eq(&".gitignore"),
             eq(&"kept/.gitignore"),
             eq(&"kept/shown.log"),

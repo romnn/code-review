@@ -4,14 +4,14 @@
 //! folder the user may not look into, which a review must name.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::UNIX_EPOCH;
 
-use git2::{Index, IndexEntry, IndexEntryExtendedFlag, IndexEntryFlag, Repository};
+use git2::{Index, IndexEntry, IndexEntryExtendedFlag, IndexEntryFlag, IndexTime, Repository};
 
-use super::capture::{GITLINK, commit_of, stage};
-use super::excludes::{Excludes, ignores};
+use super::excludes::{Excludes, Rules, ignores};
 use super::failed;
+use super::files::{EXECUTABLE, Files, GITLINK, SYMLINK, Unreadable, commit_of, is_executable};
 use crate::error::Error;
 
 /// What an index tracks, by path.
@@ -62,21 +62,19 @@ pub(super) struct Changed {
     pub unreadable: BTreeSet<Vec<u8>>,
 }
 
-/// Lists the paths that differ in `work_tree` from `index`, the index of `clone`: modified,
+/// Lists the paths that differ in the working tree from `index`, the index of `clone`: modified,
 /// deleted and untracked paths that are not ignored.
 ///
 /// A submodule counts only when its commit moved, which is all a capture records of it.
-/// To compare a file's contents it writes them into the objects of `memory`.
 pub(super) fn changed(
     clone: &Repository,
-    memory: &Repository,
+    files: &Files<'_>,
     index: &Index,
-    work_tree: &Path,
 ) -> Result<Changed, Error> {
     let mut scan = Scan {
-        work_tree,
+        files,
         tracked: Tracked::of(index),
-        excludes: Excludes::of(clone, work_tree)?,
+        excludes: Excludes::of(clone, &files.at(b""))?,
         folders: HashMap::new(),
         changed: Changed::default(),
     };
@@ -87,7 +85,7 @@ pub(super) fn changed(
         .and_then(|path| path.metadata().ok())
         .and_then(|index| Stamp::of(&index));
     for entry in index.iter() {
-        scan.compare(memory, index, &entry, written, sparse);
+        scan.compare(&entry, written, sparse);
     }
     let mut stack = scan.excludes.at_root()?;
     scan.untracked(&mut Vec::new(), &mut stack)?;
@@ -95,35 +93,29 @@ pub(super) fn changed(
 }
 
 struct Scan<'a> {
-    work_tree: &'a Path,
+    files: &'a Files<'a>,
     tracked: Tracked,
     excludes: Excludes,
-    /// Whether each path above a tracked file is a folder, and not a link to one.
+    /// Whether each folder a tracked file is in is one, all the way up, and not a link to one.
     folders: HashMap<Vec<u8>, bool>,
     changed: Changed,
 }
 
 impl Scan<'_> {
     /// Compares a tracked file with its `entry` in the index, `written` then.
-    fn compare(
-        &mut self,
-        memory: &Repository,
-        index: &Index,
-        entry: &IndexEntry,
-        written: Option<Stamp>,
-        sparse: bool,
-    ) {
+    fn compare(&mut self, entry: &IndexEntry, written: Option<Stamp>, sparse: bool) {
         let path = &entry.path;
-        let at = self.work_tree.join(os_path(path));
+        let at = self.files.at(path);
+        let on_disk = at.symlink_metadata();
         let assumed = entry.flags & IndexEntryFlag::VALID.bits() != 0;
         // A sparse checkout leaves such files out, and git takes one that is there all the same
         // for any other.
         let skipped = entry.flags_extended & IndexEntryExtendedFlag::SKIP_WORKTREE.bits() != 0
-            && !(sparse && at.symlink_metadata().is_ok());
+            && !(sparse && on_disk.is_ok());
         if assumed || skipped {
             return;
         }
-        let metadata = match at.symlink_metadata() {
+        let metadata = match on_disk {
             Ok(metadata) if self.in_folders(path) => metadata,
             Err(err)
                 if !matches!(
@@ -143,13 +135,17 @@ impl Scan<'_> {
         };
         if metadata.is_dir() {
             match commit_of(&at) {
-                Some(commit) if commit == entry.id => return,
+                Ok(Some(commit)) if commit == entry.id => return,
                 // A submodule that is not checked out is as the index has it.
-                None if entry.mode == GITLINK => return,
-                None => {
+                Ok(None) if entry.mode == GITLINK => return,
+                Ok(None) => {
                     self.changed.deleted.insert(path.clone());
                 }
-                Some(_) => {}
+                Ok(Some(_)) => {}
+                Err(Unreadable) => {
+                    self.changed.unreadable.insert(path.clone());
+                    return;
+                }
             }
         } else if is_as_staged(entry, &metadata) {
             // A file written as late as the index may have changed since within one tick of the
@@ -158,7 +154,7 @@ impl Scan<'_> {
             if !late {
                 return;
             }
-            if let Ok(Some(now)) = stage(memory, index, self.work_tree, path)
+            if let Ok(Some(now)) = self.files.stage(path)
                 && (now.mode, now.id) == (entry.mode, entry.id)
             {
                 return;
@@ -169,63 +165,66 @@ impl Scan<'_> {
 
     /// Whether every path above `path` is a folder.
     fn in_folders(&mut self, path: &[u8]) -> bool {
-        let Some(slash) = path.iter().rposition(|&byte| byte == b'/') else {
-            return true;
-        };
-        let folder = path.get(..slash).unwrap_or_default();
+        let slash = path.iter().rposition(|&byte| byte == b'/');
+        let folder = path.get(..slash.unwrap_or(0)).unwrap_or_default();
         if let Some(&known) = self.folders.get(folder) {
             return known;
         }
-        let at = self.work_tree.join(os_path(folder));
-        let is_folder =
-            self.in_folders(folder) && at.symlink_metadata().is_ok_and(|at| at.is_dir());
-        self.folders.insert(folder.to_vec(), is_folder);
-        is_folder
+        let known = self.files.in_folders(path);
+        self.folders.insert(folder.to_vec(), known);
+        known
     }
 
     /// Adds what is untracked and not ignored below `folder`, for which the rules of `stack`
     /// hold.
     ///
     /// Another repository's files are its own, and only its commit is recorded.
-    fn untracked(
-        &mut self,
-        folder: &mut Vec<u8>,
-        stack: &mut Vec<ignore::gitignore::Gitignore>,
-    ) -> Result<(), Error> {
-        let entries = match std::fs::read_dir(self.work_tree.join(os_path(folder))) {
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the working tree itself cannot be read.
+    fn untracked(&mut self, folder: &mut Vec<u8>, stack: &mut Vec<Rules>) -> Result<(), Error> {
+        let above = folder.len();
+        let at = self.files.at(folder);
+        let entries = match std::fs::read_dir(&at) {
             Ok(entries) => entries,
             // Gone meanwhile, which the next capture sees.
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(err) if folder.is_empty() => return Err(Error::io("read", at, err)),
             Err(_) => {
                 self.changed.unreadable.insert(folder.clone());
                 return Ok(());
             }
         };
-        let above = folder.len();
-        for entry in entries.flatten() {
-            let Ok(kind) = entry.file_type() else {
-                continue;
+        for entry in entries {
+            folder.truncate(above);
+            let entry = entry.and_then(|entry| Ok((entry.file_type()?, entry.file_name())));
+            let (kind, name) = match entry {
+                Ok(entry) => entry,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(err) if folder.is_empty() => return Err(Error::io("read", at, err)),
+                Err(_) => {
+                    self.changed.unreadable.insert(folder.clone());
+                    continue;
+                }
             };
-            let name = entry.file_name();
             if name == ".git" || !(kind.is_dir() || kind.is_file() || kind.is_symlink()) {
                 continue;
             }
-            folder.truncate(above);
             folder.extend_from_slice(name.as_encoded_bytes());
-            let at = entry.path();
             // A folder that took the place of a tracked file holds untracked files.
             let tracked = self.tracked.modes.get(folder.as_slice());
             if tracked.is_some_and(|&mode| !kind.is_dir() || mode == GITLINK)
-                || ignores(stack, &at, kind.is_dir())
+                || ignores(stack, folder, kind.is_dir())
             {
                 continue;
             }
-            if !kind.is_dir() || is_repository(&at) {
+            if !kind.is_dir() || is_repository(&at.join(name)) {
                 self.changed.paths.insert(folder.clone());
                 continue;
             }
             folder.push(b'/');
-            let rules = self.excludes.enter(&at, stack)?;
+            let rules = self.excludes.enter(folder, stack)?;
             self.untracked(folder, stack)?;
             if rules {
                 stack.pop();
@@ -253,49 +252,31 @@ impl Stamp {
     }
 }
 
-/// Whether a file has the size, dates and place on disk that `entry` was staged with, so its
+/// Whether a file has the kind, size, dates and place on disk that `entry` was staged with, so its
 /// contents need no look.
-///
-/// The index holds the low 32 bits of each.
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "the index holds the low 32 bits"
-)]
 fn is_as_staged(entry: &IndexEntry, metadata: &std::fs::Metadata) -> bool {
-    let modified = Stamp::of(metadata).is_some_and(|Stamp(seconds, nanoseconds)| {
-        entry.mtime.seconds().cast_unsigned() == seconds as u32
-            && entry.mtime.nanoseconds() == nanoseconds
-    });
-    modified && entry.file_size == metadata.len() as u32 && is_in_place(entry, metadata)
-}
-
-#[cfg(unix)]
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "the index holds the low 32 bits"
-)]
-fn is_in_place(entry: &IndexEntry, metadata: &std::fs::Metadata) -> bool {
-    use std::os::unix::fs::MetadataExt as _;
-
-    let executable = |mode: u32| mode & 0o100 != 0;
-    entry.ctime.seconds().cast_unsigned() == metadata.ctime().cast_unsigned() as u32
-        && entry.ino == metadata.ino() as u32
-        && metadata.is_symlink() == (entry.mode == super::capture::SYMLINK)
-        && (metadata.is_symlink() || executable(entry.mode) == executable(metadata.mode()))
-}
-
-#[cfg(not(unix))]
-fn is_in_place(_entry: &IndexEntry, _metadata: &std::fs::Metadata) -> bool {
-    true
-}
-
-/// `path` as the operating system has it: exactly on Unix, and as UTF-8 elsewhere.
-pub(super) fn os_path(path: &[u8]) -> PathBuf {
-    cfg_select! {
-        unix => {
-            use std::os::unix::ffi::OsStrExt as _;
-            std::ffi::OsStr::from_bytes(path).into()
-        }
-        _ => String::from_utf8_lossy(path).into_owned().into(),
-    }
+    // The index holds the low 32 bits of each number.
+    let low = |number: u64| number & u64::from(u32::MAX);
+    let staged = |time: IndexTime| {
+        (
+            u64::from(time.seconds().cast_unsigned()),
+            time.nanoseconds(),
+        )
+    };
+    let modified = Stamp::of(metadata).map(|Stamp(seconds, rest)| (low(seconds), rest));
+    let in_place = cfg_select! {
+        unix => {{
+            use std::os::unix::fs::MetadataExt as _;
+            let changed = low(metadata.ctime().cast_unsigned());
+            staged(entry.ctime) == (changed, u32::try_from(metadata.ctime_nsec()).unwrap_or(0))
+                && u64::from(entry.ino) == low(metadata.ino())
+                && (metadata.is_symlink()
+                    || (entry.mode == EXECUTABLE) == is_executable(metadata))
+        }}
+        _ => true,
+    };
+    modified == Some(staged(entry.mtime))
+        && u64::from(entry.file_size) == low(metadata.len())
+        && metadata.is_symlink() == (entry.mode == SYMLINK)
+        && in_place
 }

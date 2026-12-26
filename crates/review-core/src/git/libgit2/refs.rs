@@ -2,7 +2,7 @@
 
 use git2::{ObjectType, RepositoryInitOptions, Signature, Time};
 
-use super::{Libgit2, failed, object_id, oid, open, present, refused};
+use super::{Libgit2, failed, found, object_id, oid, open, present, refused};
 use crate::error::Error;
 use crate::git::operations::{Identity, Place};
 use crate::ids::ObjectId;
@@ -54,10 +54,12 @@ impl Libgit2 {
     pub(super) fn delete_refs_at(place: &Place, names: &[String]) -> Result<(), Error> {
         let what = "delete refs";
         let repo = open(place)?;
-        let there: Vec<&String> = names
-            .iter()
-            .filter(|name| repo.find_reference(name).is_ok())
-            .collect();
+        let mut there = Vec::new();
+        for name in names {
+            if found(repo.find_reference(name), what)?.is_some() {
+                there.push(name);
+            }
+        }
         if there.is_empty() {
             return Ok(());
         }

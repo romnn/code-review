@@ -4,13 +4,15 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
+use super::history::is_shallow;
 use super::objects::{OpenRepository, root_tree};
 use super::{Libgit2, object_id, open};
 use crate::error::Error;
 use crate::git::blobs::{ReadBlobs, SizeBlobs};
 use crate::git::ignore::JudgeIgnored;
 use crate::git::operations::{
-    CapturedTree, ConfigEntry, Git, Identity, ObjectCounts, Objects, PathAttribute, Place,
+    AttributeValue, CapturedTree, ConfigEntry, Git, Identity, ObjectCounts, Objects, PathAttribute,
+    Place,
 };
 use crate::git::private::PrivatePlace;
 use crate::git::{DiffRenames, GrepLine, RawChange, RefEntry, TreeBlob};
@@ -81,7 +83,7 @@ impl Git for Libgit2 {
     }
 
     fn is_shallow(&self, place: &Place) -> Result<bool, Error> {
-        Ok(open(place)?.is_shallow())
+        is_shallow(place)
     }
 
     fn merge_bases(
@@ -199,7 +201,16 @@ impl Git for Libgit2 {
         max_bytes: usize,
     ) -> Option<Vec<PathAttribute>> {
         let found = Self::attributes_at(place, commit, paths, names).ok()?;
-        let bytes: usize = found.iter().map(|found| found.path.len()).sum();
+        let bytes: usize = found
+            .iter()
+            .map(|found| {
+                let value = match &found.value {
+                    AttributeValue::Text(text) => text.len(),
+                    _ => 0,
+                };
+                found.path.len() + found.name.len() + value
+            })
+            .sum();
         (bytes <= max_bytes).then_some(found)
     }
 

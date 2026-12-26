@@ -104,10 +104,13 @@ the same as with git, and refuses with the reason what libgit2 cannot read as gi
 
 - a split or sparse index, but not a plain sparse checkout
 - SHA-256 repositories
-- changed files with a `working-tree-encoding` attribute
-- settings under `includeIf "hasconfig:…"`, and the variables `GIT_CONFIG_GLOBAL`,
-  `GIT_CONFIG_SYSTEM` and `GIT_CONFIG_NOSYSTEM`
+- changed files with a `working-tree-encoding` or an `ident` attribute
+- settings under `includeIf "hasconfig:…"`, and those the environment holds, in `GIT_CONFIG_GLOBAL`,
+  `GIT_CONFIG_COUNT` and the like
 - a shallow clone whose server gives out no single commits, which GitHub and GitLab do
+
+In `.gitattributes`, it does not know patterns in quotes, so a file that only such a pattern leaves
+out shows in full.
 
 A remote with an ssh address is still reached with your `ssh`, and a pull request with `gh`. This
 build is tested on Linux.

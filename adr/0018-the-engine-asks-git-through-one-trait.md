@@ -38,15 +38,17 @@ libgit2 does not do these itself:
 
 - **Comparing the working tree with the index** (`scan.rs`). libgit2 passes over folders the user may
   not look into and files that cannot be read.
-- **Ignoring files** (`excludes.rs`, with the `ignore` crate). libgit2 drops a rule that takes back
-  one of another file, such as `!x.log` in a folder's `.gitignore`, and so hides files git shows.
-- **ssh** (`ssh.rs`). It runs the user's `ssh` as git does, since libgit2's own reads no
-  `~/.ssh/config`.
+- **Ignoring files** (`excludes.rs`). libgit2 drops a rule that takes back one of another file, such
+  as `!x.log` in a folder's `.gitignore`, and so hides files git shows.
+- **Reaching a remote over ssh, and asking for a login** (`ssh.rs`, `login.rs`). The user's `ssh` and
+  credential helpers run as git runs them, with the variables and without the prompts the engine
+  sets for every command. libgit2's own ssh reads no `~/.ssh/config`.
 
 ## Consequences
 
 - Both builds can open the same review. A mark names the evidence it was made on, so a hunk that the
   two cut differently, after a rename only one of them finds, reopens.
+- `git/libgit2/alike.rs` puts every question to both and compares the answers.
 - `--all-features` tests libgit2 rather than git, so CI runs the tests with every other feature, and
   the engine's once more with this one.
 - libgit2 speaks git's protocol up to version 1, in which a server gives out single commits only if

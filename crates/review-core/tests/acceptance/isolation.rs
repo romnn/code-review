@@ -414,8 +414,8 @@ fn a_partial_clone_reports_the_object_it_lacks() -> eyre::Result<()> {
 }
 
 /// What libgit2 cannot read as git does it refuses, with the reason, and records nothing: an
-/// index split or sparse, SHA-256 objects, a file git would convert from another encoding, and
-/// settings included by a remote's URL.
+/// index split or sparse, SHA-256 objects, a file git would convert from another encoding or for
+/// its `ident` attribute, and settings that a remote's URL includes or the environment holds.
 #[cfg(feature = "libgit2")]
 #[gtest]
 fn what_libgit2_cannot_read_is_refused() -> eyre::Result<()> {
@@ -455,6 +455,18 @@ fn what_libgit2_cannot_read_is_refused() -> eyre::Result<()> {
         Ok(())
     })?;
     expect_that!(encoded, contains_substring("app.rc"));
+    let marked = refused(&|test| {
+        test.write(".gitattributes", "*.id ident\n")?;
+        test.write("version.id", "$Identifier: 1 $\n")
+    })?;
+    expect_that!(marked, contains_substring("version.id"));
+    let test = TestRepo::new()?;
+    let mut elsewhere = Repo::discover(test.path())?;
+    elsewhere.set_command_env([("GIT_CONFIG_COUNT", "0")]);
+    expect_that!(
+        elsewhere.remotes(),
+        err(displays_as(contains_substring("GIT_CONFIG_COUNT")))
+    );
     let included = refused(&|test| {
         let key = "includeIf.hasconfig:remote.*.url:https://example.com/**.path";
         test.git(&["config", key, "work.gitconfig"])?;

@@ -44,7 +44,9 @@ impl Libgit2 {
         let objects = closure(&repo, roots, &|_| false)?;
         let mut pack = pack_of(&repo, &objects)?;
         store::create_dir(staged)?;
-        let mut indexer = Indexer::new(None, staged, 0o444, true).map_err(failed(what))?;
+        // Its own check would ask for the parents of commits and the commits of submodules, which
+        // a private repository leaves out; `verify_alone_at` asks for what it does not.
+        let mut indexer = Indexer::new(None, staged, 0o444, false).map_err(failed(what))?;
         let mut written = Ok(());
         let packed = pack.foreach(|bytes| {
             written = indexer.write_all(bytes);

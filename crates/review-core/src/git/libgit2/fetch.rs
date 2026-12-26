@@ -7,24 +7,20 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use git2::{
-    AutotagOption, Cred, Direction, FetchOptions, Oid, ProxyOptions, Remote, RemoteCallbacks,
-    Repository,
+    AutotagOption, Direction, FetchOptions, Oid, ProxyOptions, Remote, RemoteCallbacks, Repository,
 };
 
 use super::import::write_pack;
-use super::{Libgit2, failed, object_id, oid, open, settings, ssh};
+use super::{Libgit2, failed, login, object_id, oid, open, open_history, settings, ssh};
 use crate::error::Error;
 use crate::git::RefEntry;
 use crate::git::operations::Place;
 use crate::git::policy::CommandPolicy;
 use crate::ids::ObjectId;
 
-/// The depth that fetches everything a shallow history lacks.
-const WHOLE_HISTORY: i32 = i32::MAX;
-
 impl Libgit2 {
     pub(super) fn fetch_url_at(place: &Place, remote: &str) -> Result<String, Error> {
-        url_of(&open(place)?, remote)
+        Ok(Target::of(&open(place)?, place, remote)?.url)
     }
 
     pub(super) fn advertised_refs_at(
@@ -34,11 +30,10 @@ impl Libgit2 {
     ) -> Result<Vec<RefEntry>, Error> {
         let what = "list the refs of a remote";
         let repo = open(place)?;
-        let url = url_of(&repo, remote)?;
-        settings::allow_transport(&repo, &place.policy, scheme(&url))?;
-        let mut remote = reach(&repo, &repo, &place.policy, &url)?;
+        let mut remote = Target::of(&repo, place, remote)?.connecting(&repo, &place.policy)?;
+        let callbacks = callbacks(&repo, &place.policy)?;
         let connection = remote
-            .connect_auth(Direction::Fetch, Some(callbacks(&repo)?), Some(proxy()))
+            .connect_auth(Direction::Fetch, Some(callbacks), Some(proxy()))
             .map_err(failed(what))?;
         let mut advertised = Vec::new();
         for head in connection.list().map_err(failed(what))? {
@@ -69,35 +64,29 @@ impl Libgit2 {
         }
         let repo = open(place)?;
         // The clone's configuration says how to reach the remote.
-        let clone = match &place.clone {
-            Some(clone) => {
-                Some(Repository::discover(&clone.dir).map_err(failed("open the repository"))?)
-            }
-            None => None,
-        };
-        let reaching = clone.as_ref().unwrap_or(&repo);
-        let url = url_of(reaching, remote)?;
-        settings::allow_transport(reaching, &place.policy, scheme(&url))?;
+        if let Some(clone) = &place.clone {
+            let clone = Repository::discover(&clone.dir).map_err(failed("open the repository"))?;
+            let config = clone.config().map_err(failed(what))?;
+            repo.set_config(&config).map_err(failed(what))?;
+        }
         if let Some(source) = borrow {
             know_commits_of(&repo, &open(source)?)?;
         }
-        if let Some(folder) = local(&url) {
+        let target = Target::of(&repo, place, remote)?;
+        let folder = target.folder.clone();
+        let mut remote = target.connecting(&repo, &place.policy)?;
+        if let Some(folder) = folder {
             return copy_from_folder(&repo, &folder, refspecs);
         }
-        let callbacks = callbacks(reaching)?;
-        let config = reaching.config().map_err(failed(what))?;
-        repo.set_config(&config).map_err(failed(what))?;
         let mut options = FetchOptions::new();
         options
-            .remote_callbacks(callbacks)
+            .remote_callbacks(callbacks(&repo, &place.policy)?)
             .proxy_options(proxy())
             .download_tags(AutotagOption::None)
             .update_fetchhead(false);
-        if deepen.is_some() {
-            // libgit2 counts a depth from the tips and cannot go on from where a history stops.
-            options.depth(WHOLE_HISTORY);
+        if let Some(deepen) = deepen {
+            options.depth(i32::try_from(deepen).unwrap_or(i32::MAX));
         }
-        let mut remote = reach(&repo, reaching, &place.policy, &url)?;
         remote
             .fetch(refspecs, Some(&mut options), None)
             .map_err(failed(what))
@@ -105,7 +94,7 @@ impl Libgit2 {
 
     pub(super) fn seed_into(place: &Place, source: &Place, tips: &[ObjectId]) -> Result<(), Error> {
         let what = "copy a history";
-        let (to, from) = (open(place)?, open(source)?);
+        let (to, from) = (open(place)?, open_history(source)?);
         let mut walk = from.revwalk().map_err(failed(what))?;
         for tip in tips {
             walk.push(oid(tip)?).map_err(failed(what))?;
@@ -126,47 +115,84 @@ impl Libgit2 {
     }
 }
 
-/// The URL of `remote`, the name of one in `repo` or a URL, after any `insteadOf` rewrite.
-fn url_of(repo: &Repository, remote: &str) -> Result<String, Error> {
-    let what = "find a remote";
-    let config = repo.config().map_err(failed(what))?;
-    let mut configured = None;
-    // Git fetches from a remote's first URL, and an empty one takes back those before it.
-    if let Ok(mut urls) = config.multivar(&format!("remote.{remote}.url"), None) {
-        while let Some(url) = urls.next() {
-            let url = url.map_err(failed(what))?;
-            let url = url.value().map_err(failed(what))?;
-            if url.is_empty() {
-                configured = None;
-            } else {
-                configured.get_or_insert_with(|| url.to_owned());
+/// Where a remote is.
+struct Target<'repo> {
+    remote: Remote<'repo>,
+    /// Its URL, after any `insteadOf` rewrite.
+    url: String,
+    /// The folder it is in, or `None` for one reached over a network.
+    folder: Option<PathBuf>,
+}
+
+impl<'repo> Target<'repo> {
+    /// Finds `remote`, the name of one or a URL, as `repo` at `place` is configured.
+    fn of(repo: &'repo Repository, place: &Place, remote: &str) -> Result<Self, Error> {
+        let what = "find a remote";
+        let config = repo.config().map_err(failed(what))?;
+        let mut configured = None;
+        // Git fetches from a remote's first URL, and an empty one takes back those before it.
+        if let Ok(mut urls) = config.multivar(&format!("remote.{remote}.url"), None) {
+            while let Some(url) = urls.next() {
+                let url = url.map_err(failed(what))?;
+                let url = url.value().map_err(failed(what))?;
+                if url.is_empty() {
+                    configured = None;
+                } else {
+                    configured.get_or_insert_with(|| url.to_owned());
+                }
             }
         }
+        // libgit2 rewrites the URL of each remote it makes, so there is only this one.
+        let remote = repo.remote_anonymous(configured.as_deref().unwrap_or(remote));
+        let remote = remote.map_err(failed(what))?;
+        let url = remote.url().map_err(failed(what))?.to_owned();
+        let path = match url.strip_prefix("file://") {
+            // `host:path` is ssh's notation, unless a folder is there.
+            None if url.contains("://") => None,
+            path => Some(path.unwrap_or(&url)),
+        };
+        // A relative one is relative to the clone.
+        let from = match &place.clone {
+            Some(clone) => &clone.dir,
+            None => place
+                .paths
+                .work_tree
+                .as_ref()
+                .unwrap_or(&place.paths.git_dir),
+        };
+        let folder = path
+            .map(|path| from.join(path))
+            .filter(|path| path.is_dir());
+        Ok(Self {
+            remote,
+            url,
+            folder,
+        })
     }
-    let url = configured.as_deref().unwrap_or(remote);
-    let remote = repo.remote_anonymous(url).map_err(failed(what))?;
-    Ok(remote.url().map_err(failed(what))?.to_owned())
-}
 
-/// The folder `url` names, or `None` for a remote reached over a network.
-fn local(url: &str) -> Option<PathBuf> {
-    let path = match url.strip_prefix("file://") {
-        Some(path) => path,
-        None if url.contains("://") => return None,
-        // `host:path` is ssh's notation, unless a folder is there.
-        None => url,
-    };
-    Path::new(path).is_dir().then(|| path.into())
-}
-
-/// The transport `url` is reached over, by the name git's settings have for it.
-fn scheme(url: &str) -> &str {
-    if local(url).is_some() {
-        return "file";
+    /// The transport it is reached over, by the name git's settings have for it.
+    fn transport(&self) -> &str {
+        if self.folder.is_some() {
+            return "file";
+        }
+        match self.url.split_once("://") {
+            Some(("git+ssh" | "ssh+git", _)) | None => "ssh",
+            Some((scheme, _)) => scheme,
+        }
     }
-    match url.split_once("://") {
-        Some(("git+ssh" | "ssh+git", _)) | None => "ssh",
-        Some((scheme, _)) => scheme,
+
+    /// The remote, ready to connect to over a transport the user allows.
+    fn connecting(
+        self,
+        repo: &'repo Repository,
+        policy: &CommandPolicy,
+    ) -> Result<Remote<'repo>, Error> {
+        settings::allow_transport(repo, policy, self.transport())?;
+        if self.folder.is_some() {
+            return Ok(self.remote);
+        }
+        let config = repo.config().map_err(failed("reach a remote"))?;
+        Ok(ssh::remote(repo, &config, policy, &self.url)?.unwrap_or(self.remote))
     }
 }
 
@@ -191,7 +217,6 @@ fn copy_from_folder(to: &Repository, from: &Path, refspecs: &[String]) -> Result
         walk.push(id).map_err(failed(what))?;
         moved.extend(target.map(|target| (target.to_owned(), id)));
     }
-    let shallow = to.is_shallow();
     let mut pack = from.packbuilder().map_err(failed(what))?;
     let mut missing = false;
     for id in walk {
@@ -203,15 +228,38 @@ fn copy_from_folder(to: &Repository, from: &Path, refspecs: &[String]) -> Result
     }
     if missing {
         write_pack(to, &mut pack)?;
+        odb.refresh().map_err(failed(what))?;
     }
-    if shallow && !from.is_shallow() {
-        let boundary = to.path().join("shallow");
-        std::fs::remove_file(&boundary).map_err(|err| Error::io("remove", &boundary, err))?;
-    }
+    go_on(to, &from)?;
     for (name, id) in moved {
         to.reference(&name, id, true, "").map_err(failed(what))?;
     }
     Ok(())
+}
+
+/// Has the shallow history of `repo` go on wherever the parents of a commit, which `from` knows,
+/// are here now.
+fn go_on(repo: &Repository, from: &Repository) -> Result<(), Error> {
+    let what = "read where a history stops";
+    let path = repo.path().join("shallow");
+    let boundary = match std::fs::read_to_string(&path) {
+        Ok(boundary) => boundary,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(Error::io("read", path, err)),
+    };
+    let odb = repo.odb().map_err(failed(what))?;
+    let mut stops = String::new();
+    for line in boundary.lines() {
+        let commit = from.find_commit(Oid::from_str(line).map_err(failed(what))?);
+        if !commit.is_ok_and(|commit| commit.parent_ids().all(|parent| odb.exists(parent))) {
+            stops.extend([line, "\n"]);
+        }
+    }
+    if stops.is_empty() {
+        std::fs::remove_file(&path).map_err(|err| Error::io("remove", &path, err))
+    } else {
+        std::fs::write(&path, stops).map_err(|err| Error::io("write", &path, err))
+    }
 }
 
 /// Tells `repo`, which is empty, the commits of `source`, whose objects it borrows, so that a
@@ -221,36 +269,14 @@ fn know_commits_of(repo: &Repository, source: &Repository) -> Result<(), Error> 
     let mut tips = BTreeSet::new();
     for reference in source.references().map_err(failed(what))? {
         let commit = reference.and_then(|reference| reference.peel_to_commit());
-        tips.extend(commit.ok().map(|commit| commit.id()));
+        tips.extend(commit.ok().map(|commit| commit.id().to_string()));
     }
     let mut packed = "# pack-refs with: peeled fully-peeled sorted \n".to_owned();
-    for tip in tips {
-        for part in [
-            &tip.to_string(),
-            " refs/code-review/borrowed/",
-            &tip.to_string(),
-            "\n",
-        ] {
-            packed.push_str(part);
-        }
+    for tip in &tips {
+        packed.extend([tip, " refs/code-review/borrowed/", tip, "\n"]);
     }
     let path = repo.path().join("packed-refs");
     std::fs::write(&path, packed).map_err(|err| Error::io("write", &path, err))
-}
-
-/// The remote at `url` of `repo`, reached as the configuration of `reaching` says.
-fn reach<'repo>(
-    repo: &'repo Repository,
-    reaching: &Repository,
-    policy: &CommandPolicy,
-    url: &str,
-) -> Result<Remote<'repo>, Error> {
-    let what = "reach a remote";
-    let config = reaching.config().map_err(failed(what))?;
-    match ssh::remote(repo, &config, policy, url)? {
-        Some(remote) => Ok(remote),
-        None => repo.remote_anonymous(url).map_err(failed(what)),
-    }
 }
 
 fn proxy() -> ProxyOptions<'static> {
@@ -260,17 +286,18 @@ fn proxy() -> ProxyOptions<'static> {
 }
 
 /// Answers a remote that asks for credentials once, so that ones it refuses end the connection.
-fn callbacks(repo: &Repository) -> Result<RemoteCallbacks<'static>, Error> {
+fn callbacks<'policy>(
+    repo: &Repository,
+    policy: &'policy CommandPolicy,
+) -> Result<RemoteCallbacks<'policy>, Error> {
     let config = repo.config().map_err(failed("read the configuration"))?;
     let mut asked = false;
     let mut callbacks = RemoteCallbacks::new();
     callbacks.credentials(move |url, user, _| {
         if std::mem::replace(&mut asked, true) {
-            return Err(git2::Error::from_str(
-                "the remote takes no credentials we have",
-            ));
+            return Err(git2::Error::from_str("the remote refuses the login"));
         }
-        Cred::credential_helper(&config, url, user)
+        login::ask(&config, policy, url, user)
     });
     Ok(callbacks)
 }

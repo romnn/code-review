@@ -4,14 +4,18 @@
 //! What it cannot read as git does it refuses rather than answer otherwise: a review must never
 //! show something else than the change.
 
+#[cfg(test)]
+mod alike;
 mod attributes;
 mod capture;
 mod diff;
 mod excludes;
 mod fetch;
+mod files;
 mod grep;
 mod history;
 mod import;
+mod login;
 mod objects;
 mod operations;
 mod pack;
@@ -120,11 +124,18 @@ fn open(place: &Place) -> Result<Repository, Error> {
     {
         return Err(refused(what, format!("{} is gone", work_tree.display())));
     }
-    let repo = Repository::open(&place.paths.git_dir).map_err(failed(what))?;
-    if place.clone.is_none() {
-        settings::from_environment(&repo, &place.policy)?;
-    }
-    Ok(repo)
+    settings::refuse_other_settings(&place.policy)?;
+    Repository::open(&place.paths.git_dir).map_err(failed(what))
+}
+
+/// Opens the repository at `place` to follow its history.
+///
+/// libgit2 looks for where a shallow history stops in the directory it opens, while git keeps
+/// that in the common one, which a linked worktree's is not.
+fn open_history(place: &Place) -> Result<Repository, Error> {
+    let what = "open the repository";
+    settings::refuse_other_settings(&place.policy)?;
+    Repository::open(&place.paths.common_dir).map_err(failed(what))
 }
 
 /// Has a failure of libgit2 at doing `what` reported like one of the installed git.

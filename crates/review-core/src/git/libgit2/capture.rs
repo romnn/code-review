@@ -4,26 +4,22 @@
 //! nothing: what a capture writes goes into one in memory, from which the archive gets the
 //! finished tree in one pack.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use git2::{AttrCheckFlags, Index, IndexEntry, IndexTime, Odb, Repository};
+use git2::{AttrCheckFlags, Index, IndexEntryExtendedFlag, Odb, Repository};
 
-use super::attributes::attribute;
+use super::attributes::{attribute, with_index_of};
 use super::excludes::{Excludes, Judge};
+use super::files::{Files, GITLINK, Unreadable, os_path};
 use super::import::{closure, import};
 use super::objects::root_tree;
-use super::scan::{Changed, Tracked, changed, os_path};
+use super::scan::{Changed, Tracked, changed};
 use super::{Libgit2, failed, object_id, open, refused};
 use crate::error::Error;
 use crate::git::Busy;
 use crate::git::operations::{AttributeValue, CapturedTree, Objects, Place};
 use crate::ids::ObjectId;
-
-const FILE: u32 = 0o100_644;
-const EXECUTABLE: u32 = 0o100_755;
-pub(super) const SYMLINK: u32 = 0o120_000;
-pub(super) const GITLINK: u32 = 0o160_000;
 
 /// How many entries of an in-memory object database are asked before those on disk.
 const IN_MEMORY_FIRST: i32 = 1000;
@@ -62,18 +58,23 @@ impl Libgit2 {
         let memory = open(source)?;
         memory.set_odb(&odb).map_err(failed(what))?;
 
+        let files = Files::new(&memory, &staged, work_tree)?;
         let Changed {
             paths,
             deleted,
             mut unreadable,
-        } = changed(&clone, &memory, &staged, work_tree)?;
-        let filtered = filtered(&clone, source, head.as_ref(), &paths)?;
+        } = changed(&clone, &files, &staged)?;
+        let committed = head.as_ref().map(|head| with_index_of(source, head));
+        let filtered = filtered(&clone, committed.transpose()?.as_ref(), &paths)?;
 
         // The copy of the index that takes the changes.
         let what = "stage the changes";
         let mut index = Index::new().map_err(failed(what))?;
         for entry in staged.iter() {
-            index.add(&entry).map_err(failed(what))?;
+            // A path `git add -N` only announced is in no tree.
+            if entry.flags_extended & IndexEntryExtendedFlag::INTENT_TO_ADD.bits() == 0 {
+                index.add(&entry).map_err(failed(what))?;
+            }
         }
         // Deletions first, since a file may have taken the place of a folder.
         for path in deleted.iter().filter(|path| !filtered.contains(*path)) {
@@ -83,7 +84,7 @@ impl Libgit2 {
             if deleted.contains(path) {
                 continue;
             }
-            match stage(&memory, &staged, work_tree, path) {
+            match files.stage(path) {
                 Ok(Some(entry)) => index.add(&entry).map_err(failed(what))?,
                 // Gone since the scan.
                 Ok(None) => remove(&mut index, path)?,
@@ -166,144 +167,38 @@ fn bring(odb: &Odb<'_>, from: &Repository, roots: &[ObjectId]) -> Result<(), Err
 ///
 /// # Errors
 ///
-/// Returns an error for a path that git would convert from another encoding, which libgit2 does
-/// not know of.
+/// Returns an error for a path that git would convert in a way that libgit2 does not know of or
+/// gets wrong: from another encoding, or for its `ident` attribute.
 fn filtered(
     clone: &Repository,
-    source: &Place,
-    head: Option<&ObjectId>,
+    head: Option<&Repository>,
     paths: &BTreeSet<Vec<u8>>,
 ) -> Result<BTreeSet<Vec<u8>>, Error> {
-    let set = |value: &AttributeValue| {
-        !matches!(value, AttributeValue::Unspecified | AttributeValue::Unset)
+    let is_set = |repo: &Repository, path: &[u8], name: &str, flags: AttrCheckFlags| {
+        attribute(repo, &os_path(path), name, flags)
+            .map(|value| !matches!(value, AttributeValue::Unspecified | AttributeValue::Unset))
     };
     let mut filtered = BTreeSet::new();
-    let mut committed: BTreeMap<&str, &Vec<u8>> = BTreeMap::new();
     for path in paths {
-        let at = os_path(path);
-        for flags in [AttrCheckFlags::FILE_THEN_INDEX, AttrCheckFlags::INDEX_ONLY] {
-            if set(&attribute(clone, &at, "filter", flags)?) {
+        let mut places = vec![
+            (clone, AttrCheckFlags::FILE_THEN_INDEX),
+            (clone, AttrCheckFlags::INDEX_ONLY),
+        ];
+        places.extend(head.map(|head| (head, AttrCheckFlags::INDEX_ONLY)));
+        for (repo, flags) in places {
+            if is_set(repo, path, "filter", flags)? {
                 filtered.insert(path.clone());
             }
-            if set(&attribute(clone, &at, "working-tree-encoding", flags)?) {
-                return Err(refused(
-                    "read a file",
-                    format!("libgit2 cannot convert the encoding of {}", at.display()),
-                ));
-            }
         }
-        if let Ok(path_text) = std::str::from_utf8(path) {
-            committed.insert(path_text, path);
-        }
-    }
-    if let Some(head) = head {
-        let names: Vec<&str> = committed.keys().copied().collect();
-        for found in Libgit2::attributes_at(source, head, &names, &["filter"])? {
-            if set(&found.value)
-                && let Some(&path) = committed.get(found.path.as_str())
-            {
-                filtered.insert(path.clone());
+        for name in ["working-tree-encoding", "ident"] {
+            if is_set(clone, path, name, AttrCheckFlags::FILE_THEN_INDEX)? {
+                let path = String::from_utf8_lossy(path);
+                let why = format!("libgit2 does not know the `{name}` attribute of {path}");
+                return Err(refused("read a file", why));
             }
         }
     }
     Ok(filtered)
-}
-
-/// A path that cannot be read as it is on disk.
-pub(super) struct Unreadable;
-
-/// Writes what is on disk at `path` into the objects of `memory`, and returns its entry of the
-/// index, or `None` when nothing is there.
-pub(super) fn stage(
-    memory: &Repository,
-    staged: &Index,
-    work_tree: &Path,
-    path: &[u8],
-) -> Result<Option<IndexEntry>, Unreadable> {
-    let at = work_tree.join(os_path(path));
-    let metadata = match at.symlink_metadata() {
-        Ok(metadata) => metadata,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err(Unreadable),
-    };
-    let before = staged.get_path(&os_path(path), 0).map(|entry| entry.mode);
-    let kind = metadata.file_type();
-    let (mode, id) = if kind.is_symlink() {
-        let target = std::fs::read_link(&at).map_err(|_| Unreadable)?;
-        let target = target.as_os_str().as_encoded_bytes();
-        (SYMLINK, memory.blob(target).map_err(|_| Unreadable)?)
-    } else if kind.is_dir() {
-        // A repository of its own is recorded by its commit; without one, there is nothing to
-        // record.
-        (GITLINK, commit_of(&at).ok_or(Unreadable)?)
-    } else if kind.is_file() {
-        let mode = file_mode(memory, &metadata, before);
-        // A checkout without symbolic links has their targets in files.
-        let id = if mode == SYMLINK {
-            let target = std::fs::read(&at).map_err(|_| Unreadable)?;
-            memory.blob(&target)
-        } else {
-            memory.blob_path(&at)
-        };
-        (mode, id.map_err(|_| Unreadable)?)
-    } else {
-        return Err(Unreadable);
-    };
-    Ok(Some(IndexEntry {
-        ctime: IndexTime::new(0, 0),
-        mtime: IndexTime::new(0, 0),
-        dev: 0,
-        ino: 0,
-        mode,
-        uid: 0,
-        gid: 0,
-        file_size: 0,
-        id,
-        flags: 0,
-        flags_extended: 0,
-        path: path.to_vec(),
-    }))
-}
-
-/// The mode of a file on disk, or the one it had `before` where the checkout says that the file
-/// system cannot tell.
-fn file_mode(repo: &Repository, metadata: &std::fs::Metadata, before: Option<u32>) -> u32 {
-    let holds = |key: &str| {
-        let config = repo.config().and_then(|mut config| config.snapshot());
-        config
-            .and_then(|config| config.get_bool(key))
-            .unwrap_or(true)
-    };
-    if before == Some(SYMLINK) && !holds("core.symlinks") {
-        return SYMLINK;
-    }
-    let executable = if cfg!(unix) && holds("core.filemode") {
-        is_executable(metadata)
-    } else {
-        before == Some(EXECUTABLE)
-    };
-    if executable { EXECUTABLE } else { FILE }
-}
-
-/// Whether its owner may run the file.
-#[cfg(unix)]
-fn is_executable(metadata: &std::fs::Metadata) -> bool {
-    use std::os::unix::fs::PermissionsExt as _;
-
-    metadata.permissions().mode() & 0o100 != 0
-}
-
-/// Whether its owner may run the file, which files do not say here.
-#[cfg(not(unix))]
-fn is_executable(_metadata: &std::fs::Metadata) -> bool {
-    false
-}
-
-/// The commit checked out in the repository at `path`, or `None` where there is none.
-pub(super) fn commit_of(path: &Path) -> Option<git2::Oid> {
-    let repo = Repository::open(path).ok()?;
-    let head = repo.head().ok()?;
-    head.target()
 }
 
 fn remove(index: &mut Index, path: &[u8]) -> Result<(), Error> {

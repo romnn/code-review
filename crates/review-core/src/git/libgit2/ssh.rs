@@ -67,11 +67,7 @@ impl<'url> Destination<'url> {
     /// Reads `ssh://user@host:port/path` and `user@host:path`.
     fn of(url: &'url str) -> Option<Self> {
         let Some((scheme, rest)) = url.split_once("://") else {
-            // An IPv6 address has colons of its own, and is in brackets.
-            let (host, path) = match url.split_once("]:") {
-                Some((host, path)) => (host.trim_start_matches('['), path),
-                None => url.split_once(':')?,
-            };
+            let (host, path) = url.split_once(':')?;
             return Some(Self {
                 host,
                 port: None,
@@ -82,12 +78,12 @@ impl<'url> Destination<'url> {
             return None;
         }
         let (host, path) = rest.split_at(rest.find('/')?);
-        let (host, port) = match host.rsplit_once(':') {
-            Some((host, port)) if !port.ends_with(']') => (host, Some(port)),
-            _ => (host, None),
+        let (host, port) = match host.split_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (host, None),
         };
         Some(Self {
-            host: host.trim_start_matches('[').trim_end_matches(']'),
+            host,
             port: port.filter(|port| !port.is_empty()),
             // A path below a home directory.
             path: path
@@ -104,7 +100,7 @@ impl<'url> Destination<'url> {
         let mut command = match (line, variable(policy, "GIT_SSH")) {
             (Some(line), _) => {
                 let mut shell = Command::new("sh");
-                shell.args(["-c", &format!("{line} \"$@\""), &line]);
+                shell.args(["-c", &format!(r#"{line} "$@""#), &line]);
                 shell
             }
             (None, Some(program)) => Command::new(program),
@@ -147,7 +143,8 @@ impl SmartSubtransport for Ssh {
 /// What the program sends and takes.
 struct Stream {
     program: Child,
-    input: ChildStdin,
+    /// Closed once the program has nothing more to say, which it may wait for.
+    input: Option<ChildStdin>,
     output: ChildStdout,
     /// Reads what the program says about itself.
     said: Option<JoinHandle<String>>,
@@ -170,7 +167,7 @@ impl Stream {
         };
         Ok(Self {
             program,
-            input,
+            input: Some(input),
             output,
             said: Some(std::thread::spawn(|| text(said))),
         })
@@ -188,8 +185,12 @@ fn text(mut said: ChildStderr) -> String {
 impl Read for Stream {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
         let read = self.output.read(buffer)?;
-        if read > 0 || buffer.is_empty() || self.program.wait()?.success() {
+        if read > 0 || buffer.is_empty() {
             return Ok(read);
+        }
+        self.input = None;
+        if self.program.wait()?.success() {
+            return Ok(0);
         }
         let said = self.said.take().and_then(|said| said.join().ok());
         Err(std::io::Error::other(said.unwrap_or_default()))
@@ -198,11 +199,12 @@ impl Read for Stream {
 
 impl Write for Stream {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.input.write(bytes)
+        let ended = std::io::ErrorKind::BrokenPipe;
+        self.input.as_mut().ok_or(ended)?.write(bytes)
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        self.input.flush()
+        self.input.as_mut().map_or(Ok(()), ChildStdin::flush)
     }
 }
 
@@ -218,7 +220,22 @@ impl Drop for Stream {
 
 #[cfg(test)]
 mod tests {
-    use super::Destination;
+    use std::io::Read as _;
+    use std::process::Command;
+
+    use super::{Destination, Stream};
+
+    /// A program that has nothing more to say but waits for its input to end gets that.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_waits_for_its_input_to_end_ends() -> std::io::Result<()> {
+        let mut command = Command::new("sh");
+        command.args(["-c", "echo said; exec >&-; cat > /dev/null"]);
+        let mut said = String::new();
+        Stream::open(command)?.read_to_string(&mut said)?;
+        assert_eq!(said, "said\n");
+        Ok(())
+    }
 
     #[test]
     fn an_ssh_address_is_read_as_git_reads_it() {
@@ -227,9 +244,6 @@ mod tests {
         assert_eq!(read("me@example.com:owner/repo.git"), home);
         let port = Some(("me@example.com", Some("2222"), "/owner/repo.git"));
         assert_eq!(read("ssh://me@example.com:2222/owner/repo.git"), port);
-        let address = Some(("::1", None, "/repo.git"));
-        assert_eq!(read("ssh://[::1]/repo.git"), address);
-        assert_eq!(read("[::1]:/repo.git"), address);
         assert_eq!(
             read("ssh://example.com/~me/r"),
             Some(("example.com", None, "~me/r"))

@@ -2,10 +2,10 @@
 
 use std::path::{Path, PathBuf};
 
-use git2::{ObjectType, Repository, Sort};
+use git2::{ObjectType, Repository};
 
 use super::objects::names_nothing;
-use super::{Libgit2, failed, found, object_id, oid, open, present, trimmed};
+use super::{Libgit2, failed, found, object_id, oid, open, open_history, present, trimmed};
 use crate::error::Error;
 use crate::git::RefEntry;
 use crate::git::operations::{ConfigEntry, Place};
@@ -159,8 +159,10 @@ impl Libgit2 {
             let reference = reference.map_err(failed(what))?;
             let name = String::from_utf8_lossy(reference.name_bytes()).into_owned();
             if below(&name) {
-                let target = reference.resolve().map_err(failed(what))?.target();
-                if let Some(target) = target {
+                // Git passes over a symbolic ref that leads nowhere, such as `origin/HEAD` after
+                // the remote's default branch was renamed.
+                let resolved = found(reference.resolve(), what)?;
+                if let Some(target) = resolved.and_then(|reference| reference.target()) {
                     refs.push(RefEntry {
                         name,
                         target: object_id(target)?,
@@ -177,7 +179,7 @@ impl Libgit2 {
         target: &ObjectId,
         head: &ObjectId,
     ) -> Result<Vec<ObjectId>, Error> {
-        let repo = open(place)?;
+        let repo = open_history(place)?;
         match repo.merge_bases(oid(target)?, oid(head)?) {
             Ok(bases) => bases.iter().map(|&base| object_id(base)).collect(),
             // Git counts a history it cannot read as one without a merge base, too.
@@ -196,7 +198,7 @@ impl Libgit2 {
         if descendant == *ancestor {
             return Ok(true);
         }
-        let repo = open(place)?;
+        let repo = open_history(place)?;
         Ok(repo
             .graph_descendant_of(oid(&descendant)?, oid(ancestor)?)
             .unwrap_or(false))
@@ -223,9 +225,8 @@ impl Libgit2 {
         let commit = |rev: &str| {
             Self::commit_named(place, rev)?.ok_or_else(|| Error::InvalidTarget(rev.to_owned()))
         };
-        let repo = open(place)?;
+        let repo = open_history(place)?;
         let mut walk = repo.revwalk().map_err(failed(what))?;
-        walk.set_sorting(Sort::TIME).map_err(failed(what))?;
         walk.push(oid(&commit(head)?)?).map_err(failed(what))?;
         if let Some(base) = base {
             walk.hide(oid(&commit(base)?)?).map_err(failed(what))?;
@@ -268,10 +269,24 @@ fn each_setting(
 
 /// The first paragraph of a commit's `message` as one line, and the rest, as `git log` has them.
 fn subject_and_body(message: &str) -> (String, String) {
-    let message = message.trim_start_matches('\n');
-    let (subject, body) = message.split_once("\n\n").unwrap_or((message, ""));
-    let lines: Vec<&str> = subject.lines().map(str::trim_end).collect();
-    (lines.join(" ").trim().to_owned(), body.trim().to_owned())
+    let mut lines = message.lines().map(str::trim_end);
+    let first = lines.by_ref().find(|line| !line.is_empty());
+    let subject: Vec<&str> = first
+        .into_iter()
+        .chain(lines.by_ref().take_while(|line| !line.is_empty()))
+        .collect();
+    let body: Vec<&str> = lines.collect();
+    (subject.join(" "), body.join("\n").trim().to_owned())
+}
+
+/// Whether the history of the repository at `place` stops before its first commit.
+pub(super) fn is_shallow(place: &Place) -> Result<bool, Error> {
+    let boundary = place.paths.common_dir.join("shallow");
+    match boundary.metadata() {
+        Ok(boundary) => Ok(boundary.len() > 0),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(Error::io("read", boundary, err)),
+    }
 }
 
 /// `time` as git's `%aI` prints it, such as `2026-01-02T03:04:05+01:00`.

@@ -10,16 +10,16 @@ publish.workspace = true
 
 [features]
 # Answers every question about a repository with libgit2, built in, in place of the installed git.
-libgit2 = ["dep:git2", "dep:ignore", "dep:libgit2-sys"]
+libgit2 = ["dep:git2", "dep:libgit2-sys", "dep:regex"]
 
 [dependencies]
 git2 = { workspace = true, optional = true }
-ignore = { workspace = true, optional = true }
 libgit2-sys = { workspace = true, optional = true }
 imara-diff.workspace = true
 indoc.workspace = true
 parking_lot.workspace = true
 rayon.workspace = true
+regex = { workspace = true, optional = true }
 saphyr-parser.workspace = true
 serde.workspace = true
 serde_json.workspace = true

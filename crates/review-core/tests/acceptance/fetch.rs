@@ -92,6 +92,30 @@ fn shallow_worktree_review_finds_merge_base() -> eyre::Result<()> {
     )
 }
 
+/// A linked worktree of a shallow clone knows that its history stops, though git keeps where in
+/// the clone's own directory.
+#[test]
+fn a_linked_worktree_of_a_shallow_clone_finds_the_merge_base() -> eyre::Result<()> {
+    let remote = remote_with_history()?;
+    let expected = git(remote.path(), &["merge-base", "main", "feature"])?;
+    let local = clone(&remote, &["--depth=1", "--no-single-branch"])?;
+    let linked = local.path().join("linked");
+    let path = linked.display().to_string();
+    git(
+        local.path(),
+        &["worktree", "add", "--quiet", &path, "feature"],
+    )?;
+    std::fs::write(linked.join("feature.txt"), "uncommitted\n")?;
+
+    let data = tempfile::tempdir()?;
+    let target = ReviewTarget::Worktree {
+        base: "origin/main".to_owned(),
+    };
+    let review = Review::open(data.path(), Repo::discover(&linked)?, target)?;
+    assert_that!(review.refresh()?.base.as_str(), eq(expected.as_str()));
+    Ok(())
+}
+
 /// A range review whose head is an unpublished local commit in a shallow clone finds the merge
 /// base too.
 #[test]
@@ -221,6 +245,10 @@ fn a_partial_clone_reaches_its_remote_only_to_fetch() -> eyre::Result<()> {
 
 /// Variables set for the repository's commands reach every git it runs, such as the fetch's
 /// `ssh`: here they configure a remote that only those commands see.
+#[cfg_attr(
+    feature = "libgit2",
+    ignore = "libgit2 reads no settings from the environment"
+)]
 #[test]
 fn command_env_reaches_git() -> eyre::Result<()> {
     let local = TestRepo::new()?;
