@@ -552,7 +552,7 @@ pub struct Model {
     requested: state::Outstanding,
     /// What the review is about.
     pub info: Option<review_core::ReviewInfo>,
-    /// Every revision, for the overview.
+    /// Every revision, for the overview, while it is open.
     pub revisions: Vec<overview::RevisionSummary>,
     /// The notes that lost their unit in the shown revision, for the overview.
     pub outdated_notes: Vec<review_core::ResolvedNote>,
@@ -1234,7 +1234,6 @@ impl Model {
             return;
         }
         snapshot.policy = policy;
-        self.revisions = overview::summarize(&snapshot.history, policy);
         self.refresh_tree();
     }
 
@@ -1303,6 +1302,7 @@ impl Model {
         let mut notes = self.view().map(|view| view.notes()).unwrap_or_default();
         notes.retain(review_core::ResolvedNote::is_outdated);
         self.outdated_notes = notes;
+        self.summarize_revisions();
         self.reproject(|model| {
             model.tree = review_core::tree::file_tree(&files);
             model.tree_cells =
@@ -1361,6 +1361,17 @@ impl Model {
             return;
         }
         self.open_overlay(Overlay::Overview);
+        self.summarize_revisions();
+    }
+
+    /// Derives the overview's list of revisions from the history on screen, while the overview
+    /// is open: that decides every revision's units, which nothing else asks for.
+    fn summarize_revisions(&mut self) {
+        if self.overlay == Some(Overlay::Overview)
+            && let Some(snapshot) = &self.snapshot
+        {
+            self.revisions = overview::summarize(&snapshot.history, snapshot.policy);
+        }
     }
 
     fn close_overlay(&mut self) {

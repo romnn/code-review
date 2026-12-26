@@ -10941,6 +10941,30 @@ fn checkout_host(dir: &Path) -> (Host, std::path::PathBuf) {
     (host, repo)
 }
 
+/// The overview's revisions are those of the capture on screen each time it opens.
+#[test]
+fn the_overview_lists_the_revisions_on_screen() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, repo) = checkout_host(dir.path());
+    let units = |host: &Host| -> Vec<usize> {
+        let revisions = &host.model().revisions;
+        revisions.iter().map(|revision| revision.units).collect()
+    };
+    let edit = |host: &mut Host, text: &str| {
+        std::fs::write(repo.join("a.rs"), text).unwrap();
+        host.update(Model::changed);
+        host.settle();
+    };
+    edit(&mut host, &two_hunks("one", "2"));
+    host.dispatch(Action::ToggleOverview);
+    assert_eq!(units(&host), [1]);
+    host.present_current();
+    host.dispatch(Action::CloseOverlay);
+    edit(&mut host, &two_hunks("one", "two"));
+    host.dispatch(Action::ToggleOverview);
+    assert_eq!(units(&host), [2]);
+}
+
 /// An edit made after the opening capture, while the review was still on its way to the
 /// screen, shows with the first capture once the watch starts.
 #[test]
@@ -24589,7 +24613,6 @@ fn the_diff_shows_before_move_annotations_publish() {
     );
 
     let history = Arc::clone(&host.model().snapshot.as_ref().unwrap().history);
-    let overview = host.model().revisions.as_ptr();
     let moves = run_until(&mut host, |outcome| matches!(outcome, Outcome::Moves(_)));
     host.complete(moves);
     assert!(bar(host.model()).contains("finding moves and copies…"));
@@ -24601,7 +24624,6 @@ fn the_diff_shows_before_move_annotations_publish() {
         &history,
         &host.model().snapshot.as_ref().unwrap().history
     ));
-    assert_eq!(overview, host.model().revisions.as_ptr());
     assert!(
         host.model()
             .view()

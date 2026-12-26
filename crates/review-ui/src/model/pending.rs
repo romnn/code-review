@@ -854,7 +854,6 @@ impl Model {
         if buffer.is_some() {
             self.set_buffer(None);
         }
-        self.revisions = super::overview::summarize(&history, self.settings.policy);
         self.shown += 1;
         self.version = history.version();
         // The policy in use when the review shows, which the settings list may have changed

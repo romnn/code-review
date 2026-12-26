@@ -55,6 +55,11 @@
   version, or not at all, without a word.
 - **A file whose name is not UTF-8 can be reviewed,** under its escaped name, as in `men\xfc.txt`. One such
   file kept the whole review from opening.
+- **A folder you may not enter no longer slows the live view down.** One such folder turned the file
+  watch off, so every edit showed up to 5 seconds late.
+- **A log file written all the time costs next to nothing.** Every write to an ignored file in a watched
+  folder ran several git commands over the whole index.
+- **The overview's revisions follow the checkout.** They stayed as they were when the window opened.
 - **`cr show | head` ends quietly.** A command whose reader stopped reading ended in a crash report.
 
 ## v0.4.1

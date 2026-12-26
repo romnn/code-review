@@ -1171,7 +1171,6 @@ impl Model {
             self.read_trust();
             if history.version() > self.version {
                 self.version = history.version();
-                self.revisions = super::overview::summarize(&history, old.policy);
                 if let Some(snapshot) = &mut self.snapshot {
                     snapshot.history = history;
                 }
