@@ -12,10 +12,9 @@ use git2::{Index, IndexEntry, IndexEntryExtendedFlag, IndexEntryFlag, IndexTime,
 use super::attributes::Attributes;
 use super::excludes::{Excludes, Rules, ignores};
 use super::failed;
-#[cfg(unix)]
-use super::files::{EXECUTABLE, is_executable};
-use super::files::{Files, GITLINK, SYMLINK, Unreadable, commit_of};
+use super::files::{Files, GITLINK, Unreadable, commit_of};
 use crate::error::Error;
+use crate::git::operations::Place;
 
 /// What an index tracks, by path.
 #[derive(Debug)]
@@ -70,6 +69,7 @@ pub(super) struct Changed {
 ///
 /// A submodule counts only when its commit moved, which is all a capture records of it.
 pub(super) fn changed(
+    place: &Place,
     clone: &Repository,
     files: &Files<'_>,
     index: &Index,
@@ -79,7 +79,7 @@ pub(super) fn changed(
         files,
         attributes,
         tracked: Tracked::of(index),
-        excludes: Excludes::of(clone, &files.at(b""))?,
+        excludes: Excludes::of(place, clone, index, &files.at(b""))?,
         folders: HashMap::new(),
         changed: Changed::default(),
     };
@@ -158,7 +158,7 @@ impl Scan<'_, '_> {
                     return Ok(());
                 }
             }
-        } else if is_as_staged(entry, &metadata) {
+        } else if self.files.mode(path, &metadata) == entry.mode && is_as_staged(entry, &metadata) {
             // A file written as late as the index may have changed since within one tick of the
             // clock, which only its contents tell.
             let late = Stamp::of(&metadata) >= written;
@@ -232,11 +232,17 @@ impl Scan<'_, '_> {
             {
                 continue;
             }
-            if !kind.is_dir() || is_repository(&at.join(name)) {
+            if !kind.is_dir() {
                 self.changed.paths.insert(folder.clone());
                 continue;
             }
             folder.push(b'/');
+            // One around tracked files is a folder like any other.
+            if is_repository(&at.join(name)) && !self.tracked.holds(folder) {
+                folder.pop();
+                self.changed.paths.insert(folder.clone());
+                continue;
+            }
             let rules = self.excludes.enter(folder, stack)?;
             self.untracked(folder, stack)?;
             if rules {
@@ -265,7 +271,7 @@ impl Stamp {
     }
 }
 
-/// Whether a file has the kind, size, dates and place on disk that `entry` was staged with, so its
+/// Whether a file has the size, dates and place on disk that `entry` was staged with, so its
 /// contents need no look.
 fn is_as_staged(entry: &IndexEntry, metadata: &std::fs::Metadata) -> bool {
     // The index holds the low 32 bits of each number.
@@ -283,13 +289,10 @@ fn is_as_staged(entry: &IndexEntry, metadata: &std::fs::Metadata) -> bool {
             let changed = low(metadata.ctime().cast_unsigned());
             staged(entry.ctime) == (changed, u32::try_from(metadata.ctime_nsec()).unwrap_or(0))
                 && u64::from(entry.ino) == low(metadata.ino())
-                && (metadata.is_symlink()
-                    || (entry.mode == EXECUTABLE) == is_executable(metadata))
         }}
         _ => true,
     };
     modified == Some(staged(entry.mtime))
         && u64::from(entry.file_size) == low(metadata.len())
-        && metadata.is_symlink() == (entry.mode == SYMLINK)
         && in_place
 }

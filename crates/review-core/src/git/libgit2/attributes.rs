@@ -3,8 +3,7 @@
 //! libgit2 reads them too, but not as git does: it knows no pattern in quotes, has the rules of a
 //! `.gitattributes` on disk and of the staged one hold at once, and takes some lines that git
 //! passes over.
-//! An attribute can make a change disappear, so the engine reads them itself, and asks libgit2 for
-//! nothing that would read them.
+//! An attribute can make a change disappear, so the engine reads them itself.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -16,7 +15,7 @@ use super::endings::Endings;
 use super::files::{Files, os_path, read_rules};
 use super::objects::root_tree;
 use super::pattern::matcher;
-use super::settings::{directory, setting, users_file};
+use super::settings::{setting, users_file};
 use super::{Libgit2, failed, found, object_id, open, present, refused};
 use crate::error::Error;
 use crate::git::operations::{AttributeValue, PathAttribute, Place};
@@ -32,32 +31,46 @@ const FOR_ALL_USERS: &str = "/etc/gitattributes";
 /// What git has set before it reads any file.
 const BUILT_IN: &[u8] = b"[attr]binary -diff -merge -text";
 
-/// A line this long is none to git.
+/// A line this long is none to git, or, to an older one, like any other.
 const TOO_LONG: usize = 2048;
 
 /// What stands between the words of a line.
 const BLANKS: [u8; 4] = *b" \t\r\n";
 
 impl Libgit2 {
+    /// Returns the attributes `names` of each of `paths` in `commit`, or `None` once they hold more
+    /// than `max_bytes`.
     pub(super) fn attributes_at(
         place: &Place,
         commit: &ObjectId,
         paths: &[&str],
         names: &[&str],
-    ) -> Result<Vec<PathAttribute>, Error> {
+        max_bytes: usize,
+    ) -> Result<Option<Vec<PathAttribute>>, Error> {
         let repo = open(place)?;
         let tree = root_tree(&repo, commit)?;
         let mut attributes = Attributes::open(place, &repo, Source::Commit(&tree))?;
-        let mut values = Vec::with_capacity(paths.len() * names.len());
+        let mut values = Vec::new();
+        let mut bytes = 0;
         for &path in paths {
             let found = attributes.of(path.as_bytes())?;
-            values.extend(names.iter().map(|&name| PathAttribute {
-                path: path.to_owned(),
-                name: name.to_owned(),
-                value: found.get(name).clone(),
-            }));
+            for &name in names {
+                let value = found.get(name);
+                bytes += path.len() + name.len();
+                if let AttributeValue::Text(text) = value {
+                    bytes += text.len();
+                }
+                if bytes > max_bytes {
+                    return Ok(None);
+                }
+                values.push(PathAttribute {
+                    path: path.to_owned(),
+                    name: name.to_owned(),
+                    value: value.clone(),
+                });
+            }
         }
-        Ok(values)
+        Ok(Some(values))
     }
 }
 
@@ -78,7 +91,7 @@ struct Setting {
 
 /// The rules of one file, which hold below a folder.
 struct Rules {
-    /// How many bytes of a path name the folder.
+    /// The length of the folder's path, with the `/` at its end.
     below: usize,
     patterns: RegexSet,
     /// What each pattern sets, in the order of the file.
@@ -92,12 +105,12 @@ pub(super) struct Attributes<'a> {
     ignore_case: bool,
     /// Whether `core.autocrlf` is on.
     autocrlf: bool,
-    /// The rules for all users and the user's own, which any in the source outrank.
-    outranked: Vec<Rules>,
+    /// The rules for all users, then the user's own, the weakest of all.
+    global: Vec<Rules>,
     /// The rules of the folders asked for so far, by their paths, which end in `/`.
     folders: HashMap<Vec<u8>, Option<Rules>>,
-    /// The rules of this clone alone, which outrank all others.
-    own: Option<Rules>,
+    /// The rules in the clone's `info/attributes`, the strongest of all.
+    info: Option<Rules>,
     /// What else an attribute sets when it is set, by its name.
     macros: HashMap<String, Vec<Setting>>,
 }
@@ -109,7 +122,7 @@ impl<'a> Attributes<'a> {
         repo: &'a Repository,
         source: Source<'a>,
     ) -> Result<Self, Error> {
-        if setting(place, "attr.tree")?.is_some() {
+        if setting(place, repo, "attr.tree")?.is_some() {
             return Err(refused(
                 WHAT,
                 "libgit2 does not know `attr.tree`".to_owned(),
@@ -119,36 +132,30 @@ impl<'a> Attributes<'a> {
             Some(value) => Config::parse_bool(value).map_err(failed(WHAT)),
             None => Ok(false),
         };
-        let autocrlf = setting(place, "core.autocrlf")?;
+        let autocrlf = setting(place, repo, "core.autocrlf")?;
         let is_input = |value: &String| value.eq_ignore_ascii_case("input");
         let mut attributes = Self {
             repo,
             source,
-            ignore_case: is_on(setting(place, "core.ignorecase")?)?,
+            ignore_case: is_on(setting(place, repo, "core.ignorecase")?)?,
             autocrlf: autocrlf.as_ref().is_some_and(is_input) || is_on(autocrlf)?,
-            outranked: Vec::new(),
+            global: Vec::new(),
             folders: HashMap::new(),
-            own: None,
+            info: None,
             macros: HashMap::new(),
         };
         // From the weakest to the strongest, since the last definition of a macro is the one.
         attributes.rules(BUILT_IN, 0)?;
-        let users = match setting(place, "core.attributesfile")? {
-            Some(file) => Some(match file.strip_prefix("~/") {
-                Some(file) => std::env::home_dir().unwrap_or_default().join(file),
-                None => directory(place).join(file),
-            }),
-            None => users_file("attributes"),
-        };
+        let users = users_file(place, repo, "core.attributesfile", "attributes")?;
         for file in [Some(Path::new(FOR_ALL_USERS)), users.as_deref()] {
             if let Some(text) = file.map(read_rules).transpose()?.flatten() {
                 let rules = attributes.rules(&text, 0)?;
-                attributes.outranked.push(rules);
+                attributes.global.push(rules);
             }
         }
         attributes.enter(b"")?;
         if let Some(text) = read_rules(&repo.commondir().join("info/attributes"))? {
-            attributes.own = Some(attributes.rules(&text, 0)?);
+            attributes.info = Some(attributes.rules(&text, 0)?);
         }
         Ok(attributes)
     }
@@ -165,10 +172,10 @@ impl<'a> Attributes<'a> {
         let folders = folders.filter_map(|&folder| self.folders.get(folder)?.as_ref());
         let mut found = Found(HashMap::new());
         for rules in self
-            .own
+            .info
             .iter()
             .chain(folders)
-            .chain(self.outranked.iter().rev())
+            .chain(self.global.iter().rev())
         {
             let matches = rules
                 .patterns
@@ -199,7 +206,7 @@ impl<'a> Attributes<'a> {
         Ok(Endings::of(text, crlf, eol, autocrlf))
     }
 
-    /// Reads the rules of `folder`, unless they are.
+    /// Reads the rules of `folder` once, also when it has none.
     fn enter(&mut self, folder: &[u8]) -> Result<(), Error> {
         if !self.folders.contains_key(folder) {
             let rules = match self.text_in(folder)? {
@@ -242,13 +249,20 @@ impl<'a> Attributes<'a> {
     fn rules(&mut self, text: &[u8], below: usize) -> Result<Rules, Error> {
         let (mut patterns, mut settings) = (Vec::new(), Vec::new());
         for line in text.split(|&byte| byte == b'\n') {
+            let length = line.len();
             let Some(line) = Line::of(line) else {
                 continue;
             };
+            if length >= TOO_LONG {
+                let why = format!("libgit2 does not know a line of attributes with {length} bytes");
+                return Err(refused(WHAT, why));
+            }
             match line.pattern.strip_prefix(b"[attr]") {
                 Some(name) if !name.is_empty() => {
+                    let mut words = name.split(|byte| BLANKS.contains(byte));
+                    let name = words.find(|word| !word.is_empty());
                     if below == 0
-                        && let Some(name) = attribute_name(name)
+                        && let Some(name) = name.and_then(attribute_name)
                     {
                         self.macros.insert(name, line.settings);
                     }
@@ -286,8 +300,10 @@ impl<'a> Found<'a> {
         )
     }
 
-    /// Adds the `settings` of a weaker rule: of those of one rule, the last is the strongest, and a
-    /// macro's come right after it.
+    /// Adds the `settings` of a rule to those of stronger ones: the last counts first, and the first
+    /// value an attribute gets stays.
+    ///
+    /// A macro is there before what else it sets, so one that sets itself comes to an end.
     fn add(&mut self, settings: &'a [Setting], macros: &'a HashMap<String, Vec<Setting>>) {
         for Setting { name, value } in settings.iter().rev() {
             if self.0.contains_key(name.as_str()) {
@@ -318,7 +334,7 @@ impl Line {
         let line = line.split(|&byte| byte == 0).next()?;
         let start = line.iter().position(|byte| !BLANKS.contains(byte))?;
         let text = line.get(start..)?;
-        if line.len() >= TOO_LONG || text.starts_with(b"#") {
+        if text.starts_with(b"#") {
             return None;
         }
         let (pattern, rest) = quoted(text).unwrap_or_else(|| {
@@ -326,6 +342,8 @@ impl Line {
             let (pattern, rest) = text.split_at(end.unwrap_or(text.len()));
             (pattern.to_vec(), rest)
         });
+        // Quotes can hold a NUL, too.
+        let pattern = pattern.split(|&byte| byte == 0).next()?.to_vec();
         if pattern.starts_with(b"!") || pattern.ends_with(b"/") {
             return None;
         }

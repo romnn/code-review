@@ -47,7 +47,10 @@ fn expression(pattern: &[u8], ignore_case: bool) -> String {
                         rest = next;
                         continue;
                     }
-                    None if starts && rest.is_empty() => expression.push_str(".*"),
+                    // Before a slash with a backslash, it needs at least one folder.
+                    _ if starts && (rest.is_empty() || rest.starts_with(br"\/")) => {
+                        expression.push_str(".*");
+                    }
                     _ => expression.push_str("[^/]*"),
                 }
             }
@@ -107,8 +110,12 @@ fn class(rest: &[u8], ignore_case: bool) -> Option<(String, &[u8])> {
                 if !POSIX_CLASSES.contains(&name) {
                     return None;
                 }
-                for part in ["[:", name, ":]"] {
-                    members.push_str(part);
+                if name == "space" {
+                    members.push_str(r"\t\n\r\x20");
+                } else {
+                    for part in ["[:", name, ":]"] {
+                        members.push_str(part);
+                    }
                 }
                 rest = after.get(1..)?;
                 start = None;

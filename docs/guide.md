@@ -99,13 +99,17 @@ The pinned [pdfium-wasm](https://github.com/romnn/pdfium-wasm) dependency carrie
 `--no-default-features` disables PDF support. In that build, a PDF's row says the preview is
 unavailable.
 
-`--features libgit2` builds [libgit2](https://libgit2.org) in, and `cr` then runs no `git`. It shows
-the same as with git, and refuses with the reason what libgit2 cannot read as git does:
+`--features libgit2` builds [libgit2](https://libgit2.org) in, and `cr` then runs no `git`, except for
+`--demo` and for a credential helper that your settings name in short, such as `store`, which git
+itself has to find. It shows the same as with git, and refuses with the reason what libgit2 cannot
+read as git does:
 
 - a split or sparse index, but not a plain sparse checkout
 - SHA-256 repositories
 - changed files with a `working-tree-encoding` or an `ident` attribute
-- attributes from a tree that `attr.tree` names
+- attributes from a tree that `attr.tree` names, and lines of 2048 bytes or more in `.gitattributes`
+- a path in `core.attributesFile` or `core.excludesFile` that starts with another user's home, `%(prefix)`
+  or `:(optional)`
 - settings under `includeIf "hasconfig:…"`, and those the environment holds, in `GIT_CONFIG_GLOBAL`,
   `GIT_CONFIG_COUNT` and the like
 - a shallow clone whose server gives out no single commits, which GitHub and GitLab do

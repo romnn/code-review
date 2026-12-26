@@ -12,10 +12,10 @@ use std::thread::JoinHandle;
 use git2::transport::{Service, SmartSubtransport, SmartSubtransportStream, Transport};
 use git2::{Config, Remote, Repository};
 
-use super::settings::variable;
+use super::settings::{prepare, variable};
 use super::{failed, refused};
 use crate::error::Error;
-use crate::git::policy::CommandPolicy;
+use crate::git::operations::Place;
 
 /// The scheme of the URLs libgit2 reaches through [`Ssh`], one of its own, so that a program that
 /// embeds the engine keeps what it uses for `ssh`.
@@ -39,18 +39,19 @@ pub(super) fn transport(remote: &Remote<'_>) -> Result<Transport, git2::Error> {
 pub(super) fn remote<'repo>(
     repo: &'repo Repository,
     config: &Config,
-    policy: &CommandPolicy,
+    place: &Place,
     url: &str,
 ) -> Result<Option<Remote<'repo>>, Error> {
-    let Some(place) = Destination::of(url) else {
+    let Some(to) = Destination::of(url) else {
         return Ok(None);
     };
     // The first two would be taken for options, and an IPv6 address needs more care than this.
-    if place.host.starts_with('-') || place.path.starts_with('-') || place.host.contains('[') {
-        let why = format!("libgit2 does not know the address {url}");
-        return Err(refused("reach a remote", why));
+    if to.host.starts_with('-') || to.path.starts_with('-') || to.host.contains('[') {
+        // It may hold a password, so the address stays out.
+        let why = "libgit2 does not know an ssh address with an IPv6 host or a leading dash";
+        return Err(refused("reach a remote", why.to_owned()));
     }
-    NEXT.set(Some(place.command(config, policy)));
+    NEXT.set(Some(to.command(config, place)));
     let remote = repo.remote_anonymous(&format!("{SCHEME}://"));
     remote.map(Some).map_err(failed("reach a remote"))
 }
@@ -95,7 +96,8 @@ impl<'url> Destination<'url> {
     }
 
     /// The command that has the host send a pack, by the program the user set for git.
-    fn command(&self, config: &Config, policy: &CommandPolicy) -> Command {
+    fn command(&self, config: &Config, place: &Place) -> Command {
+        let policy = &place.policy;
         let line = variable(policy, "GIT_SSH_COMMAND");
         let line = line.or_else(|| config.get_string("core.sshcommand").ok());
         let mut command = match (line, variable(policy, "GIT_SSH")) {
@@ -112,8 +114,7 @@ impl<'url> Destination<'url> {
         }
         let quoted = self.path.replace('\'', r"'\''").replace('!', r"'\!'");
         command.args([self.host, &format!("git-upload-pack '{quoted}'")]);
-        policy.apply_env(&mut command);
-        policy.prepare_remote(&mut command);
+        prepare(&mut command, place);
         command
     }
 }

@@ -5,14 +5,14 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 use super::history::is_shallow;
-use super::objects::{OpenRepository, root_tree};
+use super::import::import;
+use super::objects::root_tree;
 use super::{Libgit2, object_id, open};
 use crate::error::Error;
 use crate::git::blobs::{ReadBlobs, SizeBlobs};
 use crate::git::ignore::JudgeIgnored;
 use crate::git::operations::{
-    AttributeValue, CapturedTree, ConfigEntry, Git, Identity, ObjectCounts, Objects, PathAttribute,
-    Place,
+    CapturedTree, ConfigEntry, Git, Identity, ObjectCounts, Objects, PathAttribute, Place,
 };
 use crate::git::private::PrivatePlace;
 use crate::git::{DiffRenames, GrepLine, RawChange, RefEntry, TreeBlob};
@@ -127,11 +127,11 @@ impl Git for Libgit2 {
     }
 
     fn read_blobs(&self, place: &Place) -> Result<Box<dyn ReadBlobs>, Error> {
-        Ok(Box::new(OpenRepository::new(place)?))
+        Ok(Box::new(open(place)?))
     }
 
     fn size_blobs(&self, place: &Place) -> Result<Box<dyn SizeBlobs>, Error> {
-        Ok(Box::new(OpenRepository::new(place)?))
+        Ok(Box::new(open(place)?))
     }
 
     fn tree_of(&self, place: &Place, commit: &ObjectId) -> Result<ObjectId, Error> {
@@ -189,7 +189,8 @@ impl Git for Libgit2 {
         paths: &[&str],
         names: &[&str],
     ) -> Result<Vec<PathAttribute>, Error> {
-        Self::attributes_at(place, commit, paths, names)
+        let found = Self::attributes_at(place, commit, paths, names, usize::MAX)?;
+        Ok(found.unwrap_or_default())
     }
 
     fn attributes_bounded(
@@ -200,18 +201,7 @@ impl Git for Libgit2 {
         names: &[&str],
         max_bytes: usize,
     ) -> Option<Vec<PathAttribute>> {
-        let found = Self::attributes_at(place, commit, paths, names).ok()?;
-        let bytes: usize = found
-            .iter()
-            .map(|found| {
-                let value = match &found.value {
-                    AttributeValue::Text(text) => text.len(),
-                    _ => 0,
-                };
-                found.path.len() + found.name.len() + value
-            })
-            .sum();
-        (bytes <= max_bytes).then_some(found)
+        Self::attributes_at(place, commit, paths, names, max_bytes).ok()?
     }
 
     fn grep(
@@ -231,7 +221,7 @@ impl Git for Libgit2 {
     }
 
     fn import(&self, to: PrivatePlace<'_>, from: &Place, roots: &[ObjectId]) -> Result<(), Error> {
-        Self::import_into(to.get(), from, roots)
+        import(&open(to.get())?, &open(from)?, roots)
     }
 
     fn restore(&self, to: PrivatePlace<'_>, from: &Place, roots: &[ObjectId]) -> Result<(), Error> {

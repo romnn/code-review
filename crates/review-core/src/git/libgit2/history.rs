@@ -83,8 +83,7 @@ impl Libgit2 {
 
     pub(super) fn config_value_at(place: &Place, key: &str) -> Result<Option<String>, Error> {
         let what = "read the configuration";
-        let mut config = open(place)?.config().map_err(failed(what))?;
-        let config = config.snapshot().map_err(failed(what))?;
+        let config = open(place)?.config().map_err(failed(what))?;
         match config.get_string(key) {
             Ok(value) => Ok(Some(value)),
             Err(err) if names_nothing(&err) => Ok(None),
@@ -93,24 +92,11 @@ impl Libgit2 {
     }
 
     pub(super) fn object_named(place: &Place, rev: &str) -> Result<Option<ObjectId>, Error> {
-        let repo = open(place)?;
-        match repo.revparse_single(rev) {
-            Ok(object) => Ok(Some(object_id(object.id())?)),
-            Err(err) if names_nothing(&err) => Ok(None),
-            Err(err) => Err(failed("resolve a name")(err)),
-        }
+        named(&open(place)?, rev, None)
     }
 
     pub(super) fn commit_named(place: &Place, rev: &str) -> Result<Option<ObjectId>, Error> {
-        let repo = open(place)?;
-        let commit = repo
-            .revparse_single(rev)
-            .and_then(|object| object.peel(ObjectType::Commit));
-        match commit {
-            Ok(commit) => Ok(Some(object_id(commit.id())?)),
-            Err(err) if names_nothing(&err) => Ok(None),
-            Err(err) => Err(failed("resolve a name")(err)),
-        }
+        named(&open(place)?, rev, Some(ObjectType::Commit))
     }
 
     pub(super) fn symbolic_ref_at(place: &Place, name: &str) -> Result<Option<String>, Error> {
@@ -251,6 +237,36 @@ impl Libgit2 {
     }
 }
 
+/// The object that `rev` names, or the one of the kind `kind` it leads to, or `None` when there is
+/// none.
+fn named(
+    repo: &Repository,
+    rev: &str,
+    kind: Option<ObjectType>,
+) -> Result<Option<ObjectId>, Error> {
+    // To look into the reflog of a ref that has none, libgit2 makes one.
+    if let Some((name, entry)) = rev.split_once("@{")
+        && !entry.starts_with(['u', 'U', 'p', 'P'])
+    {
+        let name = if name.is_empty() { "HEAD" } else { name };
+        let reference = repo.resolve_reference_from_short_name(name);
+        let name = reference.and_then(|reference| reference.name().map(str::to_owned));
+        if !name.is_ok_and(|name| repo.reference_has_log(&name).unwrap_or(false)) {
+            return Ok(None);
+        }
+    }
+    let object = repo.revparse_single(rev);
+    let object = object.and_then(|object| match kind {
+        Some(kind) => object.peel(kind),
+        None => Ok(object),
+    });
+    match object {
+        Ok(object) => Ok(Some(object_id(object.id())?)),
+        Err(err) if names_nothing(&err) => Ok(None),
+        Err(err) => Err(failed("resolve a name")(err)),
+    }
+}
+
 /// Calls `each` with every setting of the repository at `place`, or those whose key matches the
 /// regular expression `pattern`, in the order git reads them.
 fn each_setting(
@@ -276,7 +292,9 @@ fn subject_and_body(message: &str) -> (String, String) {
             break;
         }
         body = body.get(line.len()..).unwrap_or_default();
-        subject.extend(Some(text).filter(|text| !text.is_empty()));
+        if !text.is_empty() {
+            subject.push(text);
+        }
     }
     (subject.join(" "), body.trim().to_owned())
 }

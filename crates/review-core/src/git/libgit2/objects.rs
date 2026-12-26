@@ -11,9 +11,6 @@ use crate::git::operations::Place;
 use crate::git::{TreeBlob, path_text};
 use crate::ids::ObjectId;
 
-/// The kind of a tree entry that names a commit of another repository.
-const GITLINK: i32 = 0o160_000;
-
 impl Libgit2 {
     pub(super) fn missing_at(place: &Place, oids: &[ObjectId]) -> Result<Vec<ObjectId>, Error> {
         if oids.is_empty() {
@@ -151,7 +148,8 @@ pub(super) fn walk(
                 let below = present(repo.find_tree(entry.id()), &id, "read a tree")?;
                 walk(repo, &below, path, blob)?
             }
-            _ if entry.filemode() == GITLINK => true,
+            // A submodule.
+            Some(ObjectType::Commit) => true,
             _ => blob(path, &entry)?,
         };
         path.truncate(above);
@@ -162,26 +160,16 @@ pub(super) fn walk(
     Ok(true)
 }
 
-/// Blobs of a repository that stays open.
-pub(super) struct OpenRepository {
-    repo: Repository,
+/// The size and the kind of an object, or `None` when it is not there.
+fn header(repo: &Repository, id: Oid) -> Result<Option<(usize, ObjectType)>, Error> {
+    let odb = repo.odb().map_err(failed("open the objects"))?;
+    found(odb.read_header(id), "read an object")
 }
 
-impl OpenRepository {
-    pub(super) fn new(place: &Place) -> Result<Self, Error> {
-        Ok(Self { repo: open(place)? })
-    }
-
-    fn header(&self, id: Oid) -> Result<Option<(usize, ObjectType)>, Error> {
-        let odb = self.repo.odb().map_err(failed("open the objects"))?;
-        found(odb.read_header(id), "read an object")
-    }
-}
-
-impl ReadBlobs for OpenRepository {
+impl ReadBlobs for Repository {
     fn read(&mut self, id: &ObjectId) -> Result<Blob, Error> {
         let raw = oid(id)?;
-        let Some((size, kind)) = self.header(raw)? else {
+        let Some((size, kind)) = header(self, raw)? else {
             return Err(Error::MissingObject(id.clone()));
         };
         if kind != ObjectType::Blob {
@@ -194,7 +182,7 @@ impl ReadBlobs for OpenRepository {
         if size as u64 > MAX_TEXT_BLOB_BYTES {
             return Ok(Blob::Oversized { size: size as u64 });
         }
-        let odb = self.repo.odb().map_err(failed("open the objects"))?;
+        let odb = self.odb().map_err(failed("open the objects"))?;
         let object = present(odb.read(raw), id, "read a blob")?;
         Ok(Blob::Content(object.data().to_vec()))
     }
@@ -204,11 +192,11 @@ impl ReadBlobs for OpenRepository {
     }
 }
 
-impl SizeBlobs for OpenRepository {
+impl SizeBlobs for Repository {
     fn blob_sizes(&mut self, oids: &[&ObjectId]) -> Result<HashMap<ObjectId, u64>, Error> {
         let mut sizes = HashMap::with_capacity(oids.len());
         for &id in oids {
-            if let Some((size, ObjectType::Blob)) = self.header(oid(id)?)? {
+            if let Some((size, ObjectType::Blob)) = header(self, oid(id)?)? {
                 sizes.insert(id.clone(), size as u64);
             }
         }

@@ -6,7 +6,7 @@ use crate::ids::ObjectId;
 
 impl PrivateRepo {
     /// Points every ref of `updates`, each named once, at its object, creating or overwriting
-    /// it, in one transaction: all of them move or none does.
+    /// it, in one transaction: none moves unless all can.
     ///
     /// # Errors
     ///

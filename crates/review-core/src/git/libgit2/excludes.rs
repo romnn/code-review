@@ -3,24 +3,25 @@
 //! libgit2 has them too, but drops a rule that takes back one of another file, such as `!x.log`
 //! in a folder's `.gitignore` after `*.log` in the root's, and so hides files git shows.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use git2::Repository;
+use git2::{Index, IndexEntryExtendedFlag, Repository};
 use regex::bytes::RegexSet;
 
-use super::files::{os_path, read_rules};
+use super::files::{os_path, read_rules, without_mark};
 use super::pattern::matcher;
 use super::scan::Tracked;
 use super::settings::users_file;
 use super::{failed, refused};
 use crate::error::Error;
 use crate::git::ignore::JudgeIgnored;
+use crate::git::operations::Place;
 
 /// The rules of one file, which hold below a folder.
 #[derive(Debug, Clone)]
 pub(super) struct Rules {
-    /// How many bytes of a path name the folder.
+    /// The length of the folder's path, with the `/` at its end.
     below: usize,
     patterns: RegexSet,
     /// What each pattern does, in the order of the file.
@@ -41,28 +42,41 @@ pub(super) struct Excludes {
     ignore_case: bool,
     /// The rules for the whole working tree, the stronger file last.
     everywhere: Vec<Rules>,
+    /// The rules of the folders, by their paths, whose `.gitignore` a sparse checkout leaves out.
+    left_out: HashMap<Vec<u8>, Rules>,
 }
 
 impl Excludes {
-    pub(super) fn of(clone: &Repository, work_tree: &Path) -> Result<Self, Error> {
-        let what = "read the configuration";
-        let mut config = clone.config().map_err(failed(what))?;
-        let config = config.snapshot().map_err(failed(what))?;
+    /// Reads the rules for `clone`, the repository at `place`, whose `index` it is.
+    pub(super) fn of(
+        place: &Place,
+        clone: &Repository,
+        index: &Index,
+        work_tree: &Path,
+    ) -> Result<Self, Error> {
+        let what = "read what is ignored";
+        let config = clone.config().map_err(failed(what))?;
         let mut excludes = Self {
             work_tree: work_tree.to_owned(),
             ignore_case: config.get_bool("core.ignorecase").unwrap_or(false),
             everywhere: Vec::new(),
+            left_out: HashMap::new(),
         };
-        let configured = config.get_path("core.excludesfile").ok();
-        let files = [
-            configured
-                .map(|file| work_tree.join(file))
-                .or_else(|| users_file("ignore")),
-            Some(clone.commondir().join("info/exclude")),
-        ];
-        for file in files.into_iter().flatten() {
-            let rules = excludes.rules(&file, 0)?;
-            excludes.everywhere.extend(rules);
+        let users = users_file(place, clone, "core.excludesfile", "ignore")?;
+        let own = clone.commondir().join("info/exclude");
+        for file in users.into_iter().chain([own]) {
+            if let Some(text) = read_rules(&file)? {
+                excludes.everywhere.push(excludes.rules(&text, 0)?);
+            }
+        }
+        for entry in index.iter() {
+            let skipped = entry.flags_extended & IndexEntryExtendedFlag::SKIP_WORKTREE.bits() != 0;
+            let folder = entry.path.strip_suffix(b".gitignore").filter(|_| skipped);
+            if let Some(folder) = folder.filter(|path| path.is_empty() || path.ends_with(b"/")) {
+                let blob = clone.find_blob(entry.id).map_err(failed(what))?;
+                let rules = excludes.rules(without_mark(blob.content()), folder.len())?;
+                excludes.left_out.insert(folder.to_vec(), rules);
+            }
         }
         Ok(excludes)
     }
@@ -79,23 +93,24 @@ impl Excludes {
     pub(super) fn enter(&self, folder: &[u8], stack: &mut Vec<Rules>) -> Result<bool, Error> {
         let file = self.work_tree.join(os_path(folder)).join(".gitignore");
         // Git follows no symbolic link to one.
-        if file.symlink_metadata().is_ok_and(|file| file.is_symlink()) {
-            return Ok(false);
-        }
-        let rules = self.rules(&file, folder.len())?;
+        let is_link = file.symlink_metadata().is_ok_and(|file| file.is_symlink());
+        let text = if is_link { None } else { read_rules(&file)? };
+        let rules = match text {
+            Some(text) => Some(self.rules(&text, folder.len())?),
+            None => self.left_out.get(folder).cloned(),
+        };
         let some = rules.is_some();
         stack.extend(rules);
         Ok(some)
     }
 
-    /// Reads the rules of `file`, or `None` when it is not there.
-    fn rules(&self, file: &Path, below: usize) -> Result<Option<Rules>, Error> {
-        let Some(text) = read_rules(file)? else {
-            return Ok(None);
-        };
+    /// Reads the rules in `text`, which hold below a folder whose path has `below` bytes.
+    fn rules(&self, text: &[u8], below: usize) -> Result<Rules, Error> {
         let (mut patterns, mut effects) = (Vec::new(), Vec::new());
         for line in text.split(|&byte| byte == b'\n') {
             let line = line.strip_suffix(b"\r").unwrap_or(line);
+            // Git reads a line up to a NUL.
+            let line = line.split(|&byte| byte == 0).next().unwrap_or(line);
             if line.is_empty() || line.starts_with(b"#") {
                 continue;
             }
@@ -115,11 +130,11 @@ impl Excludes {
             });
         }
         let patterns = matcher(&patterns, self.ignore_case)?;
-        Ok(Some(Rules {
+        Ok(Rules {
             below,
             patterns,
             effects,
-        }))
+        })
     }
 }
 

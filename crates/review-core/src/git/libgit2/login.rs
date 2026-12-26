@@ -5,34 +5,35 @@ use std::process::{Command, Stdio};
 
 use git2::{Config, Cred};
 
-use crate::git::policy::CommandPolicy;
+use super::settings::prepare;
+use crate::git::operations::Place;
 
 /// Asks the helpers for the login at `url`, of `user` if the URL names one, in the order git asks
-/// them, as the policy has commands run that reach a remote.
+/// them, as git at `at` would run them.
 pub(super) fn ask(
     config: &Config,
-    policy: &CommandPolicy,
+    at: &Place,
     url: &str,
     user: Option<&str>,
 ) -> Result<Cred, git2::Error> {
     let nobody = || git2::Error::from_str("no credential helper knows a login");
-    let place = Place::of(url).ok_or_else(nobody)?;
-    let settings = Settings::of(config, &place)?;
+    let remote = Remote::of(url).ok_or_else(nobody)?;
+    let settings = Settings::of(config, &remote)?;
     let mut login = Login {
         user: user.map(str::to_owned).or(settings.user),
         password: None,
     };
     for helper in &settings.helpers {
-        let mut question = vec![("protocol", place.protocol), ("host", place.host)];
+        let mut question = vec![("protocol", remote.protocol), ("host", remote.host)];
         if settings.with_path {
-            question.push(("path", place.path));
+            question.push(("path", remote.path));
         }
         question.extend(login.user.as_deref().map(|user| ("username", user)));
         let question: String = question
             .into_iter()
             .flat_map(|(key, value)| [key, "=", value, "\n"])
             .collect();
-        let answer = run(helper, policy, &question).unwrap_or_default();
+        let answer = run(helper, at, &question).unwrap_or_default();
         let mut quit = false;
         for (key, value) in answer.lines().filter_map(|line| line.split_once('=')) {
             match key {
@@ -60,14 +61,14 @@ struct Login {
 }
 
 /// The parts of a URL that a login is for.
-struct Place<'url> {
+struct Remote<'url> {
     protocol: &'url str,
     user: Option<&'url str>,
     host: &'url str,
     path: &'url str,
 }
 
-impl<'url> Place<'url> {
+impl<'url> Remote<'url> {
     fn of(url: &'url str) -> Option<Self> {
         let (protocol, rest) = url.split_once("://")?;
         let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
@@ -75,6 +76,12 @@ impl<'url> Place<'url> {
             Some((user, host)) => (Some(user), host),
             None => (None, host),
         };
+        let default_port = match protocol {
+            "https" => ":443",
+            "http" => ":80",
+            _ => "",
+        };
+        let host = host.strip_suffix(default_port).unwrap_or(host);
         Some(Self {
             protocol,
             user,
@@ -105,8 +112,8 @@ struct Settings {
 }
 
 impl Settings {
-    /// Reads `credential.<setting>` and the `credential.<url>.<setting>` that hold at `place`.
-    fn of(config: &Config, place: &Place<'_>) -> Result<Self, git2::Error> {
+    /// Reads `credential.<setting>` and the `credential.<url>.<setting>` that hold for `remote`.
+    fn of(config: &Config, remote: &Remote<'_>) -> Result<Self, git2::Error> {
         let mut settings = Self::default();
         let mut entries = config.entries(Some(r"^credential\."))?;
         while let Some(entry) = entries.next() {
@@ -122,7 +129,7 @@ impl Settings {
             };
             let key = key.strip_prefix("credential.").unwrap_or(key);
             let name = match key.rsplit_once('.') {
-                Some((url, name)) if Place::of(url).is_some_and(|url| place.is_in(&url)) => name,
+                Some((url, name)) if Remote::of(url).is_some_and(|url| remote.is_in(&url)) => name,
                 Some(_) => continue,
                 None => key,
             };
@@ -140,7 +147,7 @@ impl Settings {
 }
 
 /// What `helper` answers to `question`, or `None` when it fails.
-fn run(helper: &str, policy: &CommandPolicy, question: &str) -> Option<String> {
+fn run(helper: &str, at: &Place, question: &str) -> Option<String> {
     let line = match helper.strip_prefix('!') {
         Some(line) => line.to_owned(),
         None if std::path::Path::new(helper).is_absolute() => helper.to_owned(),
@@ -151,8 +158,7 @@ fn run(helper: &str, policy: &CommandPolicy, question: &str) -> Option<String> {
         .args(["-c", &format!("{line} get")])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped());
-    policy.apply_env(&mut command);
-    policy.prepare_remote(&mut command);
+    prepare(&mut command, at);
     let mut child = command.spawn().ok()?;
     // One that reads nothing may have ended already, and still have answered.
     let told = child.stdin.take()?.write_all(question.as_bytes());
@@ -210,6 +216,7 @@ mod tests {
                 None,
                 true,
             ),
+            ("https://example.com:443/a.git", vec!["one"], None, true),
             ("https://example.org/a.git", vec!["store"], None, false),
             (
                 "https://you@example.org/a.git",
@@ -218,8 +225,8 @@ mod tests {
                 false,
             ),
         ] {
-            let place = Place::of(url).ok_or_else(|| eyre::eyre!("{url} is no URL"))?;
-            let settings = Settings::of(&config, &place)?;
+            let remote = Remote::of(url).ok_or_else(|| eyre::eyre!("{url} is no URL"))?;
+            let settings = Settings::of(&config, &remote)?;
             assert_eq!(settings.helpers, helpers, "{url}");
             assert_eq!(settings.user.as_deref(), user, "{url}");
             assert_eq!(settings.with_path, with_path, "{url}");
@@ -232,31 +239,34 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_helper_goes_on_from_the_answers_before_it() -> eyre::Result<()> {
-        use indoc::formatdoc;
-
         let folder = tempfile::tempdir()?;
-        let asked = folder.path().join("asked");
-        let file = folder.path().join("config");
-        let config = formatdoc! {r#"
-            [credential]
-                useHttpPath = true
-                helper = "!f() {{ echo username=$WHO; }}; f"
-                helper = "!f() {{ cat > '{asked}'; echo password=word; echo quit=1; }}; f"
-        "#, asked = asked.display()};
-        std::fs::write(&file, config)?;
-        let policy = CommandPolicy {
-            env: vec![("WHO".into(), "me".into())],
-            no_prompts: true,
-        };
+        crate::testing::git(folder.path(), &["init", "-q"])?;
+        let file = folder.path().join("settings");
+        // A relative path starts in the checkout, wherever the engine runs.
+        std::fs::write(
+            &file,
+            indoc! {r#"
+                [credential]
+                    useHttpPath = true
+                    helper = "!f() { echo username=$WHO; }; f"
+                    helper = "!f() { cat > ./asked; echo password=word; echo quit=1; }; f"
+            "#},
+        )?;
+        let (_, mut place) = crate::git::libgit2::discover(folder.path())?;
+        place.policy.env = vec![("WHO".into(), "me".into())];
+        place.policy.no_prompts = true;
         let url = "https://example.com:8443/team/a.git/";
-        ask(&Config::open(&file)?, &policy, url, None)?;
+        ask(&Config::open(&file)?, &place, url, None)?;
         let question = indoc! {"
             protocol=https
             host=example.com:8443
             path=team/a.git
             username=me
         "};
-        assert_eq!(std::fs::read_to_string(&asked)?, question);
+        assert_eq!(
+            std::fs::read_to_string(folder.path().join("asked"))?,
+            question
+        );
         Ok(())
     }
 }

@@ -1,11 +1,10 @@
 //! Packing a private repository's objects.
 
-use std::io::Write as _;
 use std::path::Path;
 
 use git2::{Indexer, Odb, Repository};
 
-use super::import::{closure, pack_of};
+use super::import::{closure, pack_of, write_with};
 use super::{Libgit2, failed, open};
 use crate::error::Error;
 use crate::git::operations::{ObjectCounts, Place};
@@ -44,16 +43,11 @@ impl Libgit2 {
         let objects = closure(&repo, roots, &|_| false)?;
         let mut pack = pack_of(&repo, &objects)?;
         store::create_dir(staged)?;
-        // Its own check would ask for the parents of commits and the commits of submodules, which
-        // a private repository leaves out; `verify_alone_at` asks for what it does not.
+        // A private repository leaves out the parents of commits and the commits of submodules on
+        // purpose, so the indexer must not look for what the objects reach; `verify_alone_at` looks
+        // for every tree and blob of the snapshots.
         let mut indexer = Indexer::new(None, staged, 0o444, false).map_err(failed(what))?;
-        let mut written = Ok(());
-        let packed = pack.foreach(|bytes| {
-            written = indexer.write_all(bytes);
-            written.is_ok()
-        });
-        written.map_err(|err| Error::io("write a pack into", staged, err))?;
-        packed.map_err(failed(what))?;
+        write_with(&mut indexer, &mut pack, staged)?;
         let name = indexer.commit().map_err(failed(what))?;
         Ok(format!("pack-{name}"))
     }

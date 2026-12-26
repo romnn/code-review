@@ -17,7 +17,6 @@ use super::{
 use crate::error::Error;
 use crate::git::RefEntry;
 use crate::git::operations::Place;
-use crate::git::policy::CommandPolicy;
 use crate::ids::ObjectId;
 
 /// The depth that fetches everything a shallow history lacks.
@@ -55,10 +54,11 @@ impl Libgit2 {
                     }
                 }
             }
-            Target::Network(mut remote) => {
-                let callbacks = callbacks(&repo, &place.policy)?;
-                let connection = remote
-                    .connect_auth(Direction::Fetch, Some(callbacks), Some(proxy()))
+            Target::Network(mut connection) => {
+                let callbacks = callbacks(&repo, place)?;
+                let proxy = proxy(&repo, remote)?;
+                let connection = connection
+                    .connect_auth(Direction::Fetch, Some(callbacks), Some(proxy))
                     .map_err(failed(what))?;
                 for head in connection.list().map_err(failed(what))? {
                     if refs.contains(&head.name()) {
@@ -94,21 +94,22 @@ impl Libgit2 {
         if let Some(source) = borrow {
             know_commits_of(&repo, &open(source)?)?;
         }
-        let mut remote = match Target::of(&repo, place, remote)? {
+        let mut connection = match Target::of(&repo, place, remote)? {
             Target::Folder(folder) => return copy_from_folder(&repo, &folder, refspecs),
-            Target::Network(remote) => remote,
+            Target::Network(connection) => connection,
         };
         let mut options = FetchOptions::new();
         options
-            .remote_callbacks(callbacks(&repo, &place.policy)?)
-            .proxy_options(proxy())
+            .remote_callbacks(callbacks(&repo, place)?)
+            .proxy_options(proxy(&repo, remote)?)
             .download_tags(AutotagOption::None)
             .update_fetchhead(false);
         if deepen.is_some() {
             options.depth(WHOLE_HISTORY);
         }
-        remote
-            .fetch(refspecs, Some(&mut options), None)
+        // Without a message of its own, a reflog would get the URL, with any password in it.
+        connection
+            .fetch(refspecs, Some(&mut options), Some("fetch"))
             .map_err(failed(what))
     }
 
@@ -196,7 +197,7 @@ impl<'repo> Target<'repo> {
         };
         settings::allow_transport(repo, &place.policy, transport)?;
         let config = repo.config().map_err(failed("reach a remote"))?;
-        let over_ssh = ssh::remote(repo, &config, &place.policy, &url)?;
+        let over_ssh = ssh::remote(repo, &config, place, &url)?;
         Ok(Self::Network(over_ssh.unwrap_or(remote)))
     }
 }
@@ -288,17 +289,30 @@ fn know_commits_of(repo: &Repository, source: &Repository) -> Result<(), Error> 
     std::fs::write(&path, packed).map_err(|err| Error::io("write", &path, err))
 }
 
-fn proxy() -> ProxyOptions<'static> {
+/// The proxy for `remote`, the name of one or a URL: its own if it has one, where an empty one
+/// stands for none, or else the one for every remote.
+fn proxy(repo: &Repository, remote: &str) -> Result<ProxyOptions<'static>, Error> {
+    let what = "find a proxy";
+    let config = repo.config().map_err(failed(what))?;
+    let own = found(config.get_string(&format!("remote.{remote}.proxy")), what)?;
     let mut proxy = ProxyOptions::new();
-    proxy.auto();
-    proxy
+    match own.as_deref() {
+        Some("") => {}
+        Some(url) => {
+            proxy.url(url);
+        }
+        None => {
+            proxy.auto();
+        }
+    }
+    Ok(proxy)
 }
 
 /// Answers a remote that asks for credentials once, so that ones it refuses end the connection.
-fn callbacks<'policy>(
+fn callbacks<'place>(
     repo: &Repository,
-    policy: &'policy CommandPolicy,
-) -> Result<RemoteCallbacks<'policy>, Error> {
+    place: &'place Place,
+) -> Result<RemoteCallbacks<'place>, Error> {
     let config = repo.config().map_err(failed("read the configuration"))?;
     let mut asked = false;
     let mut callbacks = RemoteCallbacks::new();
@@ -306,7 +320,7 @@ fn callbacks<'policy>(
         if std::mem::replace(&mut asked, true) {
             return Err(git2::Error::from_str("the remote refuses the login"));
         }
-        login::ask(&config, policy, url, user)
+        login::ask(&config, place, url, user)
     });
     Ok(callbacks)
 }

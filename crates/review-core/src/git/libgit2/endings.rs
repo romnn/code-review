@@ -41,20 +41,17 @@ impl Endings {
         decided(text).or_else(|| decided(crlf)).unwrap_or(otherwise)
     }
 
-    /// The contents git takes in for a file that holds `bytes`, where `staged` reads what it is
-    /// staged with.
-    pub(super) fn clean(self, bytes: Vec<u8>, staged: impl FnOnce() -> Option<Vec<u8>>) -> Vec<u8> {
-        let is_text_with_crlf = |bytes: &[u8]| {
-            let contents = Contents::of(bytes);
-            contents.crlf && !contents.binary
-        };
+    /// The contents git takes in for a file that holds `bytes`, where `is_staged_with_crlf` says
+    /// whether [`is_text_with_crlf`] holds for what it is staged with.
+    pub(super) fn clean(
+        self,
+        bytes: Vec<u8>,
+        is_staged_with_crlf: impl FnOnce() -> bool,
+    ) -> Vec<u8> {
         let converts = match self {
             Self::Keep => false,
             Self::Text => true,
-            Self::Guess => {
-                is_text_with_crlf(&bytes)
-                    && !staged().is_some_and(|bytes| is_text_with_crlf(&bytes))
-            }
+            Self::Guess => is_text_with_crlf(&bytes) && !is_staged_with_crlf(),
         };
         if !converts {
             return bytes;
@@ -68,6 +65,12 @@ impl Endings {
         }
         cleaned
     }
+}
+
+/// Whether git takes a file that holds `bytes` for text, with a CRLF in it.
+pub(super) fn is_text_with_crlf(bytes: &[u8]) -> bool {
+    let contents = Contents::of(bytes);
+    contents.crlf && !contents.binary
 }
 
 /// What git looks for in a file to tell whether it is text.

@@ -65,7 +65,7 @@ impl Libgit2 {
             paths,
             deleted,
             mut unreadable,
-        } = changed(&clone, &files, &staged, &mut on_disk)?;
+        } = changed(source, &clone, &files, &staged, &mut on_disk)?;
         let mut views = vec![on_disk];
         views.push(Attributes::open(source, &clone, Source::Index(&staged))?);
         let committed = head.as_ref().map(|head| root_tree(&clone, head));
@@ -73,7 +73,7 @@ impl Libgit2 {
         if let Some(tree) = &committed {
             views.push(Attributes::open(source, &clone, Source::Commit(tree))?);
         }
-        let filtered = filtered(&mut views, &paths)?;
+        let filtered = filtered(views, &paths)?;
 
         // The copy of the index that takes the changes.
         let what = "stage the changes";
@@ -130,7 +130,7 @@ impl Libgit2 {
         let head = Self::commit_named(source, "HEAD")?;
         let index = read_index(&repo, head.as_ref())?;
         Ok(Judge {
-            excludes: Excludes::of(&repo, work_tree)?,
+            excludes: Excludes::of(source, &repo, &index, work_tree)?,
             tracked: Tracked::of(&index),
         })
     }
@@ -180,12 +180,12 @@ fn bring(odb: &Odb<'_>, from: &Repository, roots: &[ObjectId]) -> Result<(), Err
 
 /// Returns those of `paths` whose `filter` attribute is set in any of `views`.
 fn filtered(
-    views: &mut [Attributes<'_>],
+    mut views: Vec<Attributes<'_>>,
     paths: &BTreeSet<Vec<u8>>,
 ) -> Result<BTreeSet<Vec<u8>>, Error> {
     let mut filtered = BTreeSet::new();
     for path in paths {
-        for attributes in &mut *views {
+        for attributes in &mut views {
             if attributes.of(path)?.has("filter") {
                 filtered.insert(path.clone());
             }

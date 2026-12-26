@@ -1,13 +1,15 @@
 //! What the environment and the configuration say.
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use git2::Repository;
 
-use super::{Libgit2, failed, refused};
+use super::objects::names_nothing;
+use super::{failed, refused};
 use crate::error::Error;
 use crate::git::operations::Place;
-use crate::git::policy::CommandPolicy;
+use crate::git::policy::{COMMAND_ENV, CommandPolicy};
 
 /// Variables that have git read other settings than those of its usual files, which libgit2
 /// reads.
@@ -39,12 +41,26 @@ pub(super) fn variable(policy: &CommandPolicy, name: &str) -> Option<String> {
     Some(value.to_string_lossy().into_owned())
 }
 
-/// The value of the setting `key`, in lowercase, that git's commands at `place` have: those of a
-/// private repository have the settings of the clone it serves.
-pub(super) fn setting(place: &Place, key: &str) -> Result<Option<String>, Error> {
-    match &place.clone {
-        Some(clone) => Ok(clone.setting(key)),
-        None => Libgit2::config_value_at(place, key),
+/// The value of the setting `key`, in lowercase, that git's commands at `place`, which `repo` is,
+/// have: those of a private repository have the settings of the clone it serves.
+pub(super) fn setting(
+    place: &Place,
+    repo: &Repository,
+    key: &str,
+) -> Result<Option<String>, Error> {
+    if let Some(clone) = &place.clone {
+        return Ok(clone.setting(key));
+    }
+    let what = "read the configuration";
+    let config = repo.config().map_err(failed(what))?;
+    match config.get_entry(key) {
+        // A key alone stands for true.
+        Ok(entry) if !entry.has_value() => Ok(Some("true".to_owned())),
+        Ok(entry) => Ok(Some(
+            String::from_utf8_lossy(entry.value_bytes()).into_owned(),
+        )),
+        Err(err) if names_nothing(&err) => Ok(None),
+        Err(err) => Err(failed(what)(err)),
     }
 }
 
@@ -60,12 +76,37 @@ pub(super) fn directory(place: &Place) -> &Path {
     }
 }
 
-/// The user's own file `name` of rules for every repository, unless a setting names another.
-pub(super) fn users_file(name: &str) -> Option<PathBuf> {
+/// The file with the user's own rules for every repository: the one that the setting `key` names, or
+/// else `name` in the folder where git keeps the user's settings.
+pub(super) fn users_file(
+    place: &Place,
+    repo: &Repository,
+    key: &str,
+    name: &str,
+) -> Result<Option<PathBuf>, Error> {
+    if let Some(file) = setting(place, repo, key)? {
+        return match file.strip_prefix("~/") {
+            Some(file) => Ok(std::env::home_dir().map(|home| home.join(file))),
+            // Another user's home, git's own folder, and a file that need not be there.
+            None if file.starts_with(['~', '%', ':']) => {
+                let why = format!("libgit2 does not know the path {file} of `{key}`");
+                Err(refused("read the configuration", why))
+            }
+            None => Ok(Some(directory(place).join(file))),
+        };
+    }
     let folder = std::env::var_os("XDG_CONFIG_HOME").filter(|folder| !folder.is_empty());
     let folder = folder.map(PathBuf::from);
-    let folder = folder.or_else(|| Some(std::env::home_dir()?.join(".config")))?;
-    Some(folder.join("git").join(name))
+    let folder = folder.or_else(|| Some(std::env::home_dir()?.join(".config")));
+    Ok(folder.map(|folder| folder.join("git").join(name)))
+}
+
+/// Has `command`, a program that git would start to reach a remote, run as git would run it at
+/// `place`.
+pub(super) fn prepare(command: &mut Command, place: &Place) {
+    command.current_dir(directory(place)).envs(COMMAND_ENV);
+    place.policy.apply_env(command);
+    place.policy.prepare_remote(command);
 }
 
 /// Refuses the transport `scheme`, such as `https`, where the user does not allow it, which
@@ -79,8 +120,7 @@ pub(super) fn allow_transport(
     let allowed = if let Some(allowed) = variable(policy, "GIT_ALLOW_PROTOCOL") {
         allowed.split(':').any(|allowed| allowed == scheme)
     } else {
-        let mut config = repo.config().map_err(failed(what))?;
-        let config = config.snapshot().map_err(failed(what))?;
+        let config = repo.config().map_err(failed(what))?;
         let set = config
             .get_string(&format!("protocol.{scheme}.allow"))
             .or_else(|_| config.get_string("protocol.allow"));

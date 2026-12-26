@@ -413,7 +413,22 @@ fn a_partial_clone_reports_the_object_it_lacks() -> eyre::Result<()> {
     Ok(())
 }
 
-/// What libgit2 cannot read as git does it refuses, with the reason, and records nothing: an
+/// Asking for an entry of a reflog that is not there leaves the clone as it is.
+#[gtest]
+fn a_missing_reflog_is_not_made() -> eyre::Result<()> {
+    let test = TestRepo::new()?;
+    test.write("src/lib.rs", "fn lib() {}\n")?;
+    test.commit("base")?;
+    test.git(&["tag", "v1"])?;
+    let before = files(&test.path().join(".git"))?;
+    let repo = Repo::discover(test.path())?;
+    expect_true!(repo.resolve_commit("v1@{1}").is_err());
+    expect_true!(repo.resolve_commit("HEAD@{0}").is_ok());
+    expect_that!(files(&test.path().join(".git"))?, eq(&before));
+    Ok(())
+}
+
+/// What libgit2 cannot read as git does it refuses, with the reason: an
 /// index split or sparse, SHA-256 objects, a file git would convert from another encoding or for
 /// its `ident` attribute, and settings that a remote's URL includes or the environment holds.
 #[cfg(feature = "libgit2")]

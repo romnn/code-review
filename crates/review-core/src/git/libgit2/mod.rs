@@ -106,8 +106,9 @@ fn refuse_conditional_includes(repo: &Repository) -> Result<(), Error> {
             .to_ascii_lowercase()
             .starts_with(b"includeif.hasconfig:")
         {
-            let name = String::from_utf8_lossy(entry.name_bytes()).into_owned();
-            return Err(refused(what, format!("libgit2 does not know `{name}`")));
+            // The rest of the name may hold a URL with a password.
+            let why = r#"libgit2 does not know `includeIf "hasconfig:…"`"#;
+            return Err(refused(what, why.to_owned()));
         }
     }
     Ok(())

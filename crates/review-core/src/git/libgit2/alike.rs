@@ -1,13 +1,15 @@
 //! That libgit2 answers as the installed git does, question by question.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
+#[cfg(unix)]
 use std::collections::BTreeSet;
 use std::fmt::Debug;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use color_eyre::eyre;
+use color_eyre::eyre::{self, OptionExt as _};
 use indoc::{formatdoc, indoc};
 use strum::IntoEnumIterator as _;
 
@@ -105,6 +107,7 @@ fn awkward(path: &Path) -> eyre::Result<()> {
         "},
     )?;
     write("src/deep/.gitattributes", "*.rs !diff linguist-generated\n")?;
+    write("sparse/.gitignore", "!kept.log\n")?;
     write("Cargo.lock", "needle\n")?;
     run(&["add", "-A"])?;
     run(&[
@@ -470,7 +473,7 @@ fn sources(path: &Path) -> eyre::Result<[(&'static str, Repo); 2]> {
 
 /// Files of the [`edited`] checkout that no index tracks.
 #[cfg(unix)]
-const UNTRACKED: [&str; 18] = [
+const UNTRACKED: [&str; 20] = [
     "a.log",
     "new.rs",
     "new.{rs,go}",
@@ -489,6 +492,8 @@ const UNTRACKED: [&str; 18] = [
     "stored.big",
     "announced.big",
     "-dash",
+    "sparse/kept.log",
+    "src/around.rs",
 ];
 
 /// Edits the [`awkward`] repository at `path`: files that rules ignore or take back, and changes of
@@ -548,6 +553,18 @@ fn edited(path: &Path) -> eyre::Result<()> {
         &path.join("nested"),
         &["commit", "-q", "--allow-empty", "-m", "one"],
     )?;
+    // A repository made around files that this one tracks is a folder like any other.
+    git(path, &["init", "-q", "src"])?;
+    git(
+        &path.join("src"),
+        &["commit", "-q", "--allow-empty", "-m", "one"],
+    )?;
+    // The rules of a file that a sparse checkout leaves out hold all the same.
+    git(
+        path,
+        &["update-index", "--skip-worktree", "sparse/.gitignore"],
+    )?;
+    std::fs::remove_file(path.join("sparse/.gitignore"))?;
     Ok(())
 }
 
@@ -692,11 +709,10 @@ fn what_attributes_say() -> eyre::Result<()> {
         Both::asked(path, |both| {
             both.alike(ignore_case, |git, place| {
                 let found = git.attributes(place, &commit, &paths, &attributes)?;
-                let found = found.into_iter();
-                let found = found.map(|found| (found.path, found.name, found.value));
-                Ok(found
-                    .map(|found| format!("{found:?}"))
-                    .collect::<BTreeSet<_>>())
+                let by_name = found
+                    .into_iter()
+                    .map(|found| ((found.path, found.name), found.value));
+                Ok(by_name.collect::<BTreeMap<_, _>>())
             });
             Ok(())
         })?;
@@ -809,17 +825,20 @@ fn what_is_kept() -> eyre::Result<()> {
         let pack = git_impl.stage_pack(at, &roots, &staged.join("pack"))?;
         assert!(staged.join(format!("pack/{pack}.idx")).is_file(), "{name}");
         git_impl.verify_alone(at, &staged, &roots)?;
-        let listed = [
-            "cat-file",
-            "--batch-all-objects",
-            "--batch-check",
-            "--unordered",
-        ];
-        let mut objects: Vec<String> = git(private.path(), &listed)?
+        let index = staged.join(format!("pack/{pack}.idx"));
+        let index = index.to_str().ok_or_eyre("a path that is UTF-8")?;
+        // Each line has an object, its kind and where it is in the pack.
+        let listed = git(private.path(), &["verify-pack", "-v", index])?;
+        let words = listed
             .lines()
-            .map(str::to_owned)
+            .map(|line| line.split_whitespace().take(2).collect::<Vec<_>>());
+        let mut objects: Vec<String> = words
+            .filter(|words| matches!(words[..], [_, "commit" | "tree" | "blob"]))
+            .map(|words| words.join(" "))
             .collect();
         objects.sort();
+        let commits = objects.iter().filter(|object| object.ends_with("commit"));
+        assert_eq!(commits.count(), roots.len(), "{name} packs no parents");
         kept.push((objects, git(private.path(), &["for-each-ref"])?));
     }
     assert_eq!(kept.first(), kept.last());

@@ -4,12 +4,12 @@ use std::path::{Path, PathBuf};
 
 use git2::{ErrorCode, Index, IndexEntry, IndexTime, Oid, Repository};
 
-use super::endings::Endings;
+use super::endings::{Endings, is_text_with_crlf};
 use super::failed;
 use crate::error::Error;
 
 pub(super) const FILE: u32 = 0o100_644;
-pub(super) const EXECUTABLE: u32 = 0o100_755;
+const EXECUTABLE: u32 = 0o100_755;
 pub(super) const SYMLINK: u32 = 0o120_000;
 pub(super) const GITLINK: u32 = 0o160_000;
 
@@ -109,7 +109,7 @@ impl<'a> Files<'a> {
             let bytes = if mode == SYMLINK {
                 bytes
             } else {
-                endings.clean(bytes, || self.staged(path))
+                endings.clean(bytes, || self.is_staged_with_crlf(path))
             };
             (mode, self.memory.blob(&bytes))
         } else {
@@ -131,16 +131,19 @@ impl<'a> Files<'a> {
         }))
     }
 
-    /// The contents `path` is staged with.
-    fn staged(&self, path: &[u8]) -> Option<Vec<u8>> {
-        let entry = self.index.get_path(&os_path(path), 0)?;
-        let blob = self.memory.find_blob(entry.id).ok()?;
-        Some(blob.content().to_vec())
+    /// Whether `path` is staged as text with a CRLF.
+    fn is_staged_with_crlf(&self, path: &[u8]) -> bool {
+        let entry = self.index.get_path(&os_path(path), 0);
+        let blob = entry.and_then(|entry| self.memory.find_blob(entry.id).ok());
+        blob.is_some_and(|blob| is_text_with_crlf(blob.content()))
     }
 
-    /// The mode of the file at `path`, or the one it is staged with where the file system cannot
-    /// tell.
-    fn mode(&self, path: &[u8], metadata: &std::fs::Metadata) -> u32 {
+    /// The mode of the file or symbolic link at `path`, or the one it is staged with where the file
+    /// system cannot tell.
+    pub(super) fn mode(&self, path: &[u8], metadata: &std::fs::Metadata) -> u32 {
+        if metadata.is_symlink() {
+            return SYMLINK;
+        }
         let staged = self.index.get_path(&os_path(path), 0);
         let staged = staged.map(|entry| entry.mode);
         if staged == Some(SYMLINK) && !self.symlinks {
@@ -155,16 +158,16 @@ impl<'a> Files<'a> {
     }
 }
 
+/// The `text` of a file without a byte order mark.
+pub(super) fn without_mark(text: &[u8]) -> &[u8] {
+    text.strip_prefix(b"\xef\xbb\xbf").unwrap_or(text)
+}
+
 /// Reads a file of rules for git, without a byte order mark, or `None` where git goes on without
 /// it: there is none, or the user may not read it.
 pub(super) fn read_rules(file: &Path) -> Result<Option<Vec<u8>>, Error> {
     match std::fs::read(file) {
-        Ok(mut text) => {
-            if text.starts_with(b"\xef\xbb\xbf") {
-                text.drain(..3);
-            }
-            Ok(Some(text))
-        }
+        Ok(text) => Ok(Some(without_mark(&text).to_vec())),
         Err(err)
             if matches!(
                 err.kind(),
@@ -181,7 +184,7 @@ pub(super) fn read_rules(file: &Path) -> Result<Option<Vec<u8>>, Error> {
 }
 
 /// Whether its owner may run the file, which only Unix knows of one.
-pub(super) fn is_executable(metadata: &std::fs::Metadata) -> bool {
+fn is_executable(metadata: &std::fs::Metadata) -> bool {
     cfg_select! {
         unix => {
             use std::os::unix::fs::PermissionsExt as _;

@@ -1,7 +1,8 @@
 //! Copying objects from one repository into another.
 
 use std::collections::HashSet;
-use std::io::Write as _;
+use std::io::Write;
+use std::path::Path;
 
 use git2::{ObjectType, Oid, PackBuilder, Repository};
 
@@ -10,9 +11,6 @@ use crate::error::Error;
 use crate::git::operations::Place;
 use crate::ids::ObjectId;
 
-/// The kind of a tree entry that names a commit of another repository.
-const GITLINK: i32 = 0o160_000;
-
 /// An object and the path a tree has it at, which pairs the versions of a file in a pack.
 pub(super) struct Reached {
     pub id: Oid,
@@ -20,11 +18,6 @@ pub(super) struct Reached {
 }
 
 impl Libgit2 {
-    pub(super) fn import_into(to: &Place, from: &Place, roots: &[ObjectId]) -> Result<(), Error> {
-        let (to, from) = (open(to)?, open(from)?);
-        import(&to, &from, roots)
-    }
-
     pub(super) fn restore_into(to: &Place, from: &Place, roots: &[ObjectId]) -> Result<(), Error> {
         let (to, from) = (open(to)?, open(from)?);
         let odb = to.odb().map_err(failed("open the objects"))?;
@@ -93,7 +86,8 @@ pub(super) fn closure(
             ObjectType::Tree => {
                 let tree = present(repo.find_tree(object.id), &id, what)?;
                 for entry in &tree {
-                    if entry.filemode() == GITLINK {
+                    // A submodule.
+                    if entry.kind() == Some(ObjectType::Commit) {
                         continue;
                     }
                     let mut path = object.path.clone();
@@ -140,18 +134,27 @@ pub(super) fn pack_of<'repo>(
     Ok(pack)
 }
 
-/// Writes `pack` into the object database of `to`.
-pub(super) fn write_pack(to: &Repository, pack: &mut PackBuilder<'_>) -> Result<(), Error> {
-    let what = "write a pack";
-    let odb = to.odb().map_err(failed("open the objects"))?;
-    let mut writer = odb.packwriter().map_err(failed(what))?;
+/// Writes `pack` with `writer`, which puts it at `to`.
+pub(super) fn write_with(
+    writer: &mut impl Write,
+    pack: &mut PackBuilder<'_>,
+    to: &Path,
+) -> Result<(), Error> {
     let mut written = Ok(());
     let packed = pack.foreach(|bytes| {
         written = writer.write_all(bytes);
         written.is_ok()
     });
-    written.map_err(|err| Error::io("write a pack into", to.path(), err))?;
-    packed.map_err(failed(what))?;
+    written.map_err(|err| Error::io("write a pack into", to, err))?;
+    packed.map_err(failed("write a pack"))
+}
+
+/// Writes `pack` into the object database of `to`.
+pub(super) fn write_pack(to: &Repository, pack: &mut PackBuilder<'_>) -> Result<(), Error> {
+    let what = "write a pack";
+    let odb = to.odb().map_err(failed("open the objects"))?;
+    let mut writer = odb.packwriter().map_err(failed(what))?;
+    write_with(&mut writer, pack, to.path())?;
     writer.commit().map_err(failed(what))?;
     Ok(())
 }

@@ -24,7 +24,9 @@ impl Libgit2 {
         head: &ObjectId,
         renames: DiffRenames,
     ) -> Result<Vec<RawChange>, Error> {
-        changes(&open(place)?, base, head, rename_limit(place, renames)?)
+        let repo = open(place)?;
+        let limit = rename_limit(place, &repo, renames)?;
+        changes(&repo, base, head, limit)
     }
 
     pub(super) fn diff_trees_at(
@@ -34,7 +36,7 @@ impl Libgit2 {
         max_bytes: usize,
     ) -> Result<Option<Vec<Vec<RawChange>>>, Error> {
         let repo = open(place)?;
-        let limit = rename_limit(place, renames)?;
+        let limit = rename_limit(place, &repo, renames)?;
         let mut bytes = 0;
         let mut batches = Vec::with_capacity(pairs.len());
         for &(base, head) in pairs {
@@ -55,12 +57,16 @@ impl Libgit2 {
 }
 
 /// How many files to compare to find renames, or `None` to find none.
-fn rename_limit(place: &Place, renames: DiffRenames) -> Result<Option<usize>, Error> {
+fn rename_limit(
+    place: &Place,
+    repo: &Repository,
+    renames: DiffRenames,
+) -> Result<Option<usize>, Error> {
     match renames {
         DiffRenames::None => Ok(None),
         DiffRenames::Fixed => Ok(Some(RENAME_LIMIT)),
         DiffRenames::Configured => {
-            let limit = setting(place, "diff.renamelimit")?
+            let limit = setting(place, repo, "diff.renamelimit")?
                 .and_then(|limit| limit.parse().ok())
                 .unwrap_or(RENAME_LIMIT);
             // Git takes zero for no limit.
