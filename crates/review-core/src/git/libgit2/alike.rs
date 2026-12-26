@@ -272,6 +272,16 @@ fn names_and_history() -> eyre::Result<()> {
             "origin",
             "none",
             "HEAD~99",
+            "HEAD@{1}",
+            "HEAD@{1}~1",
+            "@{1}",
+            "main@{1}",
+            "main@{99}",
+            "@{-1}",
+            "main@{u}",
+            "main@{upstream}@{0}",
+            "v1@{1}",
+            "none@{1}",
             "zzz..",
             "",
         ] {
@@ -803,6 +813,64 @@ fn how_line_endings_change() -> eyre::Result<()> {
             Ok::<_, eyre::Report>(captured.tree)
         });
         assert_eq!(git?, libgit2?, "core.autocrlf={autocrlf}");
+    }
+    Ok(())
+}
+
+/// What is on disk decides, not a file's dates: one that holds what is staged stays as staged, even
+/// under new rules for its line endings, and an edit shows even with the old date set again.
+#[cfg(unix)]
+#[test]
+fn a_date_neither_hides_an_edit_nor_makes_one() -> eyre::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let folder = tempfile::tempdir()?;
+    let path = folder.path().join("checkout");
+    std::fs::create_dir(&path)?;
+    git(&path, &["init", "-q"])?;
+    std::fs::write(path.join("staged"), "one\r\n")?;
+    std::fs::write(path.join("edited"), "abc\n")?;
+    git(&path, &["add", "-A"])?;
+    git(&path, &["commit", "-q", "-m", "CRLF"])?;
+    std::fs::write(path.join(".gitattributes"), "staged text\n")?;
+    git(&path, &["add", "--renormalize", "-A"])?;
+    git(&path, &["add", ".gitattributes"])?;
+    git(&path, &["commit", "-q", "-m", "LF"])?;
+    git(
+        &path,
+        &[
+            "restore",
+            "--source=HEAD~1",
+            "--staged",
+            "--worktree",
+            "staged",
+        ],
+    )?;
+    let private = std::fs::Permissions::from_mode(0o600);
+    std::fs::set_permissions(path.join("staged"), private)?;
+    let edited = path.join("edited");
+    let modified = edited.metadata()?.modified()?;
+    std::fs::write(&edited, "xyz\n")?;
+    std::fs::File::options()
+        .write(true)
+        .open(&edited)?
+        .set_modified(modified)?;
+
+    let [_, (_, source)] = sources(&path)?;
+    let private = PrivateRepo::open(&folder.path().join("archive"), &source)?;
+    let captured = source
+        .git
+        .capture(private.place(), &source.place, Objects::Private, &[])?;
+    for (name, contents) in [("staged", "one\r\n"), ("edited", "xyz\n")] {
+        let file = format!("{}:{name}", captured.tree);
+        let blob = git(private.path(), &["rev-parse", &file])?;
+        let size = git(private.path(), &["cat-file", "-s", &blob])?;
+        assert_eq!(size, contents.len().to_string(), "{name}");
+        assert_ne!(
+            blob,
+            git(&path, &["rev-parse", &format!("HEAD:{name}")])?,
+            "{name}"
+        );
     }
     Ok(())
 }

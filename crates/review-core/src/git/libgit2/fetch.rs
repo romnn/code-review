@@ -356,6 +356,7 @@ mod tests {
             let why = refused.map(|_| ()).map_err(|err| format!("{err} {err:?}"));
             let why = why.err().unwrap_or_default();
             assert!(why.contains("proxy") && !why.contains("secret"), "{why}");
+            git(folder.path(), &["config", "--unset", key])?;
         }
         Ok(())
     }

@@ -248,17 +248,22 @@ fn named(
     for (at, selector) in rev.match_indices("@{") {
         let (name, entry) = rev.split_at(at);
         let entry = entry.strip_prefix(selector).unwrap_or(entry);
-        if entry.starts_with(['u', 'U', 'p', 'P']) {
+        if entry.starts_with("u}") || entry.starts_with("upstream}") {
             continue;
         }
-        // `HEAD` has a log of its own, which also says what was checked out before.
+        // `HEAD` has a log of its own, which also says what was checked out before, while no name
+        // stands for the branch.
         let name = if name == "HEAD" || entry.starts_with('-') {
-            Ok("HEAD".to_owned())
+            Some("HEAD".to_owned())
         } else {
-            let reference = repo.resolve_reference_from_short_name(name);
-            reference.and_then(|reference| reference.name().map(str::to_owned))
+            let name = if name.is_empty() { "HEAD" } else { name };
+            let reference = repo
+                .revparse_ext(name)
+                .ok()
+                .and_then(|(_, reference)| reference);
+            reference.and_then(|reference| Some(reference.name().ok()?.to_owned()))
         };
-        if !name.is_ok_and(|name| repo.reference_has_log(&name).unwrap_or(false)) {
+        if !name.is_some_and(|name| repo.reference_has_log(&name).unwrap_or(false)) {
             return Ok(None);
         }
     }

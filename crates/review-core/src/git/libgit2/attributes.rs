@@ -31,8 +31,8 @@ const FOR_ALL_USERS: &str = "/etc/gitattributes";
 /// What git has set before it reads any file.
 const BUILT_IN: &[u8] = b"[attr]binary -diff -merge -text";
 
-/// A line this long is none to git, and more than one to an older git.
-const TOO_LONG: usize = 2048;
+/// From about this length on, a line is none to git, and more than one to an older git.
+const TOO_LONG: usize = 2000;
 
 /// What stands between the words of a line.
 const BLANKS: [u8; 4] = *b" \t\r\n";

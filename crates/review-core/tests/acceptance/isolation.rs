@@ -422,7 +422,9 @@ fn a_missing_reflog_is_not_made() -> eyre::Result<()> {
     test.git(&["tag", "v1"])?;
     let before = files(&test.path().join(".git"))?;
     let repo = Repo::discover(test.path())?;
-    expect_true!(repo.resolve_commit("v1@{1}").is_err());
+    for name in ["v1@{1}", "v1@{UTC 2025-01-01 12:00:00}", "v1@{yesterday}"] {
+        expect_true!(repo.resolve_commit(name).is_err(), "{name}");
+    }
     expect_true!(repo.resolve_commit("HEAD@{0}").is_ok());
     expect_that!(files(&test.path().join(".git"))?, eq(&before));
     // `HEAD` has a reflog of its own, apart from the branch's.

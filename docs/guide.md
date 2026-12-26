@@ -107,7 +107,7 @@ read as git does:
 - a split or sparse index, but not a plain sparse checkout
 - SHA-256 repositories
 - changed files with a `working-tree-encoding` or an `ident` attribute
-- attributes from a tree that `attr.tree` names, and lines of 2048 bytes or more in `.gitattributes`
+- attributes from a tree that `attr.tree` names, and lines of 2000 bytes or more in `.gitattributes`
 - a path in `core.attributesFile` or `core.excludesFile` that starts with another user's home, `%(prefix)`
   or `:(optional)`
 - settings under `includeIf "hasconfig:…"`, and those the environment holds, in `GIT_CONFIG_GLOBAL`,

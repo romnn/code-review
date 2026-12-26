@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
-use git2::{Index, IndexEntry, IndexEntryExtendedFlag, IndexEntryFlag, IndexTime, Repository};
+use git2::{Index, IndexEntry, IndexEntryExtendedFlag, IndexEntryFlag, Repository};
 
 use super::attributes::Attributes;
 use super::excludes::{Excludes, Rules, ignores};
@@ -77,14 +77,9 @@ pub(super) fn changed(
 ) -> Result<Changed, Error> {
     let config = clone.config().map_err(failed("read the configuration"))?;
     let sparse = config.get_bool("core.sparsecheckout").unwrap_or(false);
-    let checks_place = !config
-        .get_string("core.checkstat")
-        .is_ok_and(|set| set == "minimal");
     let mut scan = Scan {
         files,
         attributes,
-        checks_change: checks_place && config.get_bool("core.trustctime").unwrap_or(true),
-        checks_place,
         tracked: Tracked::of(index),
         excludes: Excludes::of(place, clone, index, &files.at(b""))?,
         folders: HashMap::new(),
@@ -105,10 +100,6 @@ pub(super) fn changed(
 struct Scan<'a, 'source> {
     files: &'a Files<'a>,
     attributes: &'a mut Attributes<'source>,
-    /// Whether it counts when a file was last changed in any way, its permissions included.
-    checks_change: bool,
-    /// Whether it counts where on the disk a file is.
-    checks_place: bool,
     tracked: Tracked,
     excludes: Excludes,
     /// Whether each folder a tracked file is in is one, all the way up, and not a link to one.
@@ -164,12 +155,16 @@ impl Scan<'_, '_> {
                 }
             }
         } else if self.files.mode(path, &metadata) == entry.mode
-            && self.looks_as_staged(entry, &metadata)
+            && looks_as_staged(entry, &metadata)
         {
             // A file written as late as the index may have changed since within one tick of the
             // clock, which only its contents tell.
-            let late = Stamp::of(&metadata) >= written;
-            if !late {
+            if is_untouched(entry, &metadata) && Stamp::of(&metadata) < written {
+                return Ok(());
+            }
+            // One that holds what is staged stays as it is, even if the rules for its line endings
+            // are others by now.
+            if metadata.is_file() && self.files.holds_what_is_staged(entry) {
                 return Ok(());
             }
             let endings = self.attributes.endings(path)?;
@@ -181,33 +176,6 @@ impl Scan<'_, '_> {
         }
         self.changed.paths.insert(path.clone());
         Ok(())
-    }
-
-    /// Whether a file has the size, dates and place on disk that `entry` was staged with, as far as
-    /// they count, so its contents need no look.
-    fn looks_as_staged(&self, entry: &IndexEntry, metadata: &std::fs::Metadata) -> bool {
-        // The index holds the low 32 bits of each number.
-        let low = |number: u64| number & u64::from(u32::MAX);
-        let staged = |time: IndexTime| {
-            (
-                u64::from(time.seconds().cast_unsigned()),
-                time.nanoseconds(),
-            )
-        };
-        let modified = Stamp::of(metadata).map(|Stamp(seconds, rest)| (low(seconds), rest));
-        let in_place = cfg_select! {
-            unix => {{
-                use std::os::unix::fs::MetadataExt as _;
-                let seconds = low(metadata.ctime().cast_unsigned());
-                let changed = (seconds, u32::try_from(metadata.ctime_nsec()).unwrap_or(0));
-                (!self.checks_change || staged(entry.ctime) == changed)
-                    && (!self.checks_place || u64::from(entry.ino) == low(metadata.ino()))
-            }}
-            _ => true,
-        };
-        modified == Some(staged(entry.mtime))
-            && u64::from(entry.file_size) == low(metadata.len())
-            && in_place
     }
 
     /// Whether every path above `path` is a folder.
@@ -310,4 +278,32 @@ impl Stamp {
         let since = metadata.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
         Some(Self(since.as_secs(), since.subsec_nanos()))
     }
+}
+
+/// The low 32 bits of `number`, which is what the index holds of each.
+fn low(number: u64) -> u64 {
+    number & u64::from(u32::MAX)
+}
+
+/// Whether a file has the size and, to the second, the date that `entry` was staged with.
+fn looks_as_staged(entry: &IndexEntry, metadata: &std::fs::Metadata) -> bool {
+    let modified = Stamp::of(metadata).map(|Stamp(seconds, _)| low(seconds));
+    modified == Some(u64::from(entry.mtime.seconds().cast_unsigned()))
+        && u64::from(entry.file_size) == low(metadata.len())
+}
+
+/// Whether a file also has the exact dates and the place on disk that `entry` was staged with, so
+/// nothing can have changed it.
+fn is_untouched(entry: &IndexEntry, metadata: &std::fs::Metadata) -> bool {
+    let modified = Stamp::of(metadata).map(|Stamp(_, rest)| rest);
+    let in_place = cfg_select! {
+        unix => {{
+            use std::os::unix::fs::MetadataExt as _;
+            u64::from(entry.ctime.seconds().cast_unsigned()) == low(metadata.ctime().cast_unsigned())
+                && i64::from(entry.ctime.nanoseconds()) == metadata.ctime_nsec()
+                && u64::from(entry.ino) == low(metadata.ino())
+        }}
+        _ => true,
+    };
+    modified == Some(entry.mtime.nanoseconds()) && in_place
 }
