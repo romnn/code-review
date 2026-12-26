@@ -245,7 +245,7 @@ pub(super) enum Unverified {
     Replaced(Replaced),
     /// The capture found the checkout on another branch or upstream than the pull request was
     /// looked up for, this one, so it is taken again once that is looked up.
-    Moved(Option<BranchIdentity>),
+    Moved(Box<Option<BranchIdentity>>),
     /// There is nothing recorded yet and the checkout cannot be captured right now.
     Retry(Option<Busy>),
     /// It failed, for this reason.
@@ -464,7 +464,7 @@ fn confirm(
                 } = *captured;
                 let opening = Opening::read(review, Some(subject), left_out, None, given.unknown());
                 if opening.association.as_ref() != given.asked() {
-                    return Err(Unverified::Moved(opening.association));
+                    return Err(Unverified::Moved(Box::new(opening.association)));
                 }
                 break (history, opening);
             }
@@ -704,7 +704,7 @@ impl Model {
         match verified {
             Err(Unverified::Moved(association)) => {
                 checking.comparing = None;
-                self.associate(association);
+                self.associate(*association);
                 self.confirm_opening();
             }
             Err(Unverified::Retry(busy)) => {

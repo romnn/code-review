@@ -5,9 +5,8 @@
 - **A mark no longer follows a rename that is only a guess.** When two files went away that have the
   same lines in another order, and a new one has them too, `cr` took the one git named for certain.
   Such a rename now reopens what you reviewed.
-- **A branch is followed where you set it to.** `cr` looked only for a branch of the same name on the
-  default remote, so a push to a fork or to another name did not make it look up the pull request
-  again.
+- **A push is noticed wherever it goes.** `cr` looked only at the branch of the same name on the default
+  remote, so a push to a fork or to another name did not make it look up the pull request again.
 - **Opening a pull request downloads only what your clone lacks.** `cr` downloaded the repository's
   whole history whenever it did not have the pull request's latest commit, again after every push, and
   failed with `object … is missing` in a partial clone. A shallow clone still takes it all.

@@ -696,7 +696,10 @@ fn inexact_rename_is_ambiguous(
         return Ok(true);
     };
     let chosen = similarity(&old_text, &new_text);
-    for other in destinations.iter().filter(|other| other.path != new.path) {
+    // A submodule has no lines to compare, and git pairs only what is of one kind.
+    let alike = |other: &crate::git::RawSide| other.mode.entry_type() == old.mode.entry_type();
+    let destinations = destinations.iter().filter(|other| alike(other));
+    for other in destinations.filter(|other| other.path != new.path) {
         let Some(other_text) = texts.get(blobs, &other.oid)? else {
             continue;
         };
@@ -704,7 +707,8 @@ fn inexact_rename_is_ambiguous(
             return Ok(true);
         }
     }
-    for other in sources.iter().filter(|other| other.path != old.path) {
+    let sources = sources.iter().filter(|other| alike(other));
+    for other in sources.filter(|other| other.path != old.path) {
         let Some(other_text) = texts.get(blobs, &other.oid)? else {
             continue;
         };
@@ -2110,6 +2114,46 @@ mod tests {
         let renamed: Vec<&String> = map.renames.keys().collect();
         assert_eq!(renamed.len(), 1, "one of the two is the new file");
         assert!(renamed.iter().all(|path| map.ambiguous.contains(*path)));
+        Ok(())
+    }
+
+    /// A submodule that comes with a renamed file is no candidate for it: its commit is in no
+    /// archive, and has no lines.
+    #[test]
+    fn a_submodule_is_no_candidate_for_a_rename() -> eyre::Result<()> {
+        let [one, other]: [&str; 2] = [
+            indoc! {"
+                let first = 1;
+                let second = 2;
+                let third = 3;
+                let fourth = 4;
+            "},
+            indoc! {"
+                let third = 3;
+                let fourth = 4;
+                let first = 1;
+                let second = 2;
+            "},
+        ];
+        let dir = testing::committed(&[("one.rs", one)])?;
+        let from = ObjectId::parse(&testing::git(dir.path(), &["rev-parse", "HEAD"])?)?;
+        std::fs::remove_file(dir.path().join("one.rs"))?;
+        std::fs::write(dir.path().join("new.rs"), other)?;
+        testing::git(dir.path(), &["add", "-A"])?;
+        let submodule = "160000,1111111111111111111111111111111111111111,module";
+        let staged = ["update-index", "--add", "--cacheinfo", submodule];
+        testing::git(dir.path(), &staged)?;
+        testing::git(dir.path(), &["commit", "--quiet", "-m", "renamed"])?;
+        let to = ObjectId::parse(&testing::git(dir.path(), &["rev-parse", "HEAD"])?)?;
+
+        let repo = Repo::discover(dir.path())?;
+        let mut git = GitSession::new(&repo);
+        let map = path_map(&mut git, &from, &to, &mut Texts::default(), Renames::Fixed)?;
+        assert_eq!(
+            map.renames.get("one.rs").map(String::as_str),
+            Some("new.rs")
+        );
+        assert!(map.ambiguous.is_empty());
         Ok(())
     }
 
