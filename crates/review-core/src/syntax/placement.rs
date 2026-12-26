@@ -921,9 +921,11 @@ fn push_kind(key: &mut Vec<u8>, syntax: &Syntax) {
 
 #[cfg(test)]
 mod tests {
+    use color_eyre::eyre;
     use indoc::{formatdoc, indoc};
 
     use super::*;
+    use crate::testing;
     use crate::text::{LineMap, split_lines};
 
     /// The keys of the line holding `reviewed`, or of the gap before it when `gap`, in `older`
@@ -2807,52 +2809,42 @@ mod tests {
     /// A key looks nowhere among the root's children for where the root stands, so the keys of
     /// a file that opens with many comments take no time for them.
     #[test]
-    fn the_comments_that_open_a_file_cost_its_keys_nothing() {
-        let comments = 100_000;
-        let text = formatdoc! {"
-            {comments}fn main() {{
-                reviewed();
-            }}
-        ", comments = "// note\n".repeat(comments)};
-        let started = std::time::Instant::now();
-        let mut placed = parsed(Language::Rust, &text).unwrap();
-        let mut budget = usize::MAX;
-        for line in 0..comments {
-            assert!(
-                placed
-                    .key(line..line + 1, &Place::Kept, &mut budget)
-                    .is_some()
-            );
-        }
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(20),
-            "took {:?}",
-            started.elapsed()
-        );
+    fn the_comments_that_open_a_file_cost_its_keys_nothing() -> eyre::Result<()> {
+        testing::grows_linearly(5_000, |comments| {
+            let text = formatdoc! {"
+                {comments}fn main() {{
+                    reviewed();
+                }}
+            ", comments = "// note\n".repeat(comments)};
+            let mut placed = parsed(Language::Rust, &text).unwrap();
+            testing::cpu_time(|| {
+                let mut budget = usize::MAX;
+                for line in 0..comments {
+                    let key = placed.key(line..line + 1, &Place::Kept, &mut budget);
+                    assert!(key.is_some());
+                }
+                Ok(())
+            })
+        })
     }
 
     /// The walk down a deep tree is iterative and does constant work per partial node: a line
     /// in the middle of a long left-deep sum, every line one term, has a key at once.
     #[test]
-    fn deep_trees_key_in_linear_time() {
-        let terms = 25_000;
-        let text = formatdoc! {"
-            const SUM: u64 = 0
-            {terms}    ;
-        ", terms = "    + 1\n".repeat(terms)};
-        let started = std::time::Instant::now();
-        let mut placed = parsed(Language::Rust, &text).unwrap();
-        let line = terms / 2;
-        let mut budget = usize::MAX;
-        assert!(
-            placed
-                .key(line..line + 1, &Place::Kept, &mut budget)
-                .is_some()
-        );
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(20),
-            "took {:?}",
-            started.elapsed()
-        );
+    fn deep_trees_key_in_linear_time() -> eyre::Result<()> {
+        testing::grows_linearly(2_500, |terms| {
+            let text = formatdoc! {"
+                const SUM: u64 = 0
+                {terms}    ;
+            ", terms = "    + 1\n".repeat(terms)};
+            let mut placed = parsed(Language::Rust, &text).unwrap();
+            let line = terms / 2;
+            testing::cpu_time(|| {
+                let mut budget = usize::MAX;
+                let key = placed.key(line..line + 1, &Place::Kept, &mut budget);
+                assert!(key.is_some());
+                Ok(())
+            })
+        })
     }
 }

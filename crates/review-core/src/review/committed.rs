@@ -84,9 +84,8 @@ impl Review {
             self.append_revision(&mut log, capture)?;
         }
         let approved = marks.iter().map(|mark| view.id(mark.unit)).collect();
-        for mark in marks {
-            log.append(&Event::Mark(mark))?;
-        }
+        let events: Vec<Event> = marks.into_iter().map(Event::Mark).collect();
+        log.append(&events)?;
         // The log closes and the review's lock goes before the analysis is published, which
         // needs neither.
         // ast-grep-ignore: no-explicit-drop

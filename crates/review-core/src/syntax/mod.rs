@@ -2299,9 +2299,11 @@ fn python_value(parent: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use color_eyre::eyre;
     use indoc::{formatdoc, indoc};
 
     use super::*;
+    use crate::testing;
 
     fn equivalent(language: Language, before: &str, after: &str) -> bool {
         let before = parse(language, before).unwrap().canonical;
@@ -3875,10 +3877,9 @@ mod tests {
 
     /// The work per gap does not grow with the tree's depth: a long left-deep sum serializes in
     /// time linear in its length, where looking up through ancestors for every gap would take
-    /// over a billion steps.
+    /// time that grows with its square.
     #[test]
-    fn deep_trees_serialize_in_linear_time() {
-        let terms = 25_000;
+    fn deep_trees_serialize_in_linear_time() -> eyre::Result<()> {
         for (language, prefix, suffix) in [
             (Language::Rust, "const A: u64 = ", ";\n"),
             (Language::Tsx, "const a = ", ";\n"),
@@ -3891,17 +3892,17 @@ mod tests {
                 "\n",
             ),
         ] {
-            let source = format!("{prefix}{}{suffix}", vec!["1"; terms].join(" + "));
-            let started = std::time::Instant::now();
-            let parsed = parse(language, &source).unwrap();
-            assert!(parsed.canonical.is_some(), "{language:?}");
-            assert!(parsed.tokens.len() > terms);
-            assert!(
-                started.elapsed() < std::time::Duration::from_secs(20),
-                "{language:?} took {:?}",
-                started.elapsed()
-            );
+            testing::grows_linearly(2_500, |terms| {
+                let source = format!("{prefix}{}{suffix}", vec!["1"; terms].join(" + "));
+                testing::cpu_time(|| {
+                    let parsed = parse(language, &source).unwrap();
+                    assert!(parsed.canonical.is_some(), "{language:?}");
+                    assert!(parsed.tokens.len() > terms);
+                    Ok(())
+                })
+            })?;
         }
+        Ok(())
     }
 
     const COMMON_REFLOW_CASES: &[(Language, &str, &str)] = {

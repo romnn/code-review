@@ -643,8 +643,6 @@ pub(crate) fn diff_yaml_within(
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
-
     use color_eyre::eyre;
     use indoc::indoc;
 
@@ -652,6 +650,7 @@ mod tests {
         DataEdit, DataPath, Fallback, Key, Limits, Location, PathPart, StructuralDiff, diff_json,
         diff_json_within,
     };
+    use crate::testing;
     use crate::view::Side;
 
     /// The source text of `location` in `source`.
@@ -883,19 +882,17 @@ mod tests {
     /// square of its size.
     #[test]
     fn many_members_read_quickly() -> eyre::Result<()> {
-        let members: Vec<String> = (0..200_000)
-            .map(|index| format!(r#""k{index}": 0"#))
-            .collect();
-        let old = format!("{{{}}}", members.join(", "));
-        let new = old.replacen(r#""k0": 0"#, r#""k0": 1"#, 1);
-        let started = Instant::now();
-        assert_eq!(described(&old, &new)?, ["replace /k0 0 -> /k0 1"]);
-        assert!(
-            started.elapsed() < Duration::from_secs(20),
-            "took {:?}",
-            started.elapsed()
-        );
-        Ok(())
+        testing::grows_linearly(5_000, |count| {
+            let members: Vec<String> = (0..count)
+                .map(|index| format!(r#""k{index}": 0"#))
+                .collect();
+            let old = format!("{{{}}}", members.join(", "));
+            let new = old.replacen(r#""k0": 0"#, r#""k0": 1"#, 1);
+            testing::cpu_time(|| {
+                assert_eq!(described(&old, &new)?, ["replace /k0 0 -> /k0 1"]);
+                Ok(())
+            })
+        })
     }
 
     /// A value that changes type is replaced whole.
@@ -1123,16 +1120,14 @@ mod tests {
                 .collect();
             format!("[{}]", digits.join(","))
         };
-        let (old, new) = (digits(100_000), digits(100_000));
-        let started = Instant::now();
-        let diff = diff_json(&old, &new)?;
-        assert!(
-            started.elapsed() < Duration::from_secs(60),
-            "took {:?}",
-            started.elapsed()
-        );
-        assert_ne!(diff.edits.len(), 0);
-        Ok(())
+        // Both sizes are past what the budget lets align in full.
+        testing::grows_linearly(10_000, |count| {
+            let (old, new) = (digits(count), digits(count));
+            testing::cpu_time(|| {
+                assert_ne!(diff_json(&old, &new)?.edits.len(), 0);
+                Ok(())
+            })
+        })
     }
 
     /// Over the alignment budget, unique elements still anchor the alignment, and a stretch
