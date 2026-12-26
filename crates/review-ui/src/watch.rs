@@ -974,14 +974,19 @@ mod tests {
                 .unwrap()
         }
 
+        /// Watches the tree once the system has reported everything its setup did.
+        ///
+        /// A loaded host reports that seconds later, but in order, so it is over when an edit made
+        /// after it is reported.
         fn watch(&self) -> (Watch, Waiter) {
             let (watch, mut waiter) = Watch::start(self.review().ignore_rules()).unwrap();
-            settle(&mut waiter);
+            self.write("src/watched.rs", "\n");
+            wakes(&mut waiter, "the edit that ends the setup");
             (watch, waiter)
         }
     }
 
-    /// Waits out whatever the tree's setup still delivers.
+    /// Waits out whatever the last edit still delivers.
     fn settle(waiter: &mut Waiter) {
         while waiter.wait_for(Duration::from_millis(500)).is_some() {}
     }
