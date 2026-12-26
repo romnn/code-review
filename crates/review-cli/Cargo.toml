@@ -35,10 +35,13 @@ tempfile.workspace = true
 default = ["pdf"]
 # A changed PDF’s page text diff and rendered pages through pdfium-wasm.
 pdf = ["review-tui/pdf"]
+# Reads and fetches with libgit2, compiled in, instead of the installed git.
+libgit2 = ["review-tui/libgit2"]
 
 [lints]
 workspace = true
 
 [package.metadata.cargo-fc]
 # `default` enables exactly `pdf`, so the `default` row already covers it.
-exclude_features = ["pdf"]
+# `libgit2` only forwards to review-core, whose own rows cover it.
+exclude_features = ["libgit2", "pdf"]

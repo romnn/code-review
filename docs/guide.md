@@ -99,6 +99,26 @@ The pinned [pdfium-wasm](https://github.com/romnn/pdfium-wasm) dependency carrie
 `--no-default-features` disables PDF support. In that build, a PDF's row says the preview is
 unavailable.
 
+`--features libgit2` builds [libgit2](https://libgit2.org) in, and `cr` then runs no `git`, except for
+`--demo` and for a credential helper that your settings name in short, such as `store`, which git
+itself has to find. It shows the same as with git, and refuses with the reason what libgit2 cannot
+read as git does:
+
+- a split or sparse index, but not a plain sparse checkout
+- SHA-256 repositories
+- changed files with a `working-tree-encoding` or an `ident` attribute
+- attributes from a tree that `attr.tree` names, and lines of 2000 bytes or more in `.gitattributes`
+- a path in `core.attributesFile` or `core.excludesFile` that starts with another user's home, `%(prefix)`
+  or `:(optional)`
+- settings under `includeIf "hasconfig:…"`, and those the environment holds, in `GIT_CONFIG_GLOBAL`,
+  `GIT_CONFIG_COUNT` and the like
+- a shallow clone whose server gives out no single commits, which GitHub and GitLab do
+
+Attributes for all users are read from `/etc/gitattributes` only, wherever your git has them. A shallow
+clone without the merge base downloads the whole history, not 200 commits at a time.
+
+A remote with an ssh address is still reached with your `ssh`, and a pull request with `gh`.
+
 The desktop app, `review-gui`, is not released yet. Build it from source with
 `cargo install --locked --git https://github.com/romnn/code-review review-gui`; on Linux it needs
 Wayland, a Vulkan driver, `libxkbcommon` and `fontconfig`.

@@ -466,6 +466,49 @@ fn a_capture_names_what_git_cannot_read() -> eyre::Result<()> {
     Ok(())
 }
 
+/// A capture takes what git shows of the untracked files: a folder's `.gitignore` takes back what
+/// the root's ignores, a file that became a folder shows what is in it, a file marked to be left
+/// alone is as staged, whatever is on disk, and one left out for its filter that `git add -N`
+/// announced is not there at all.
+#[test]
+fn a_capture_takes_the_untracked_files_git_shows() -> eyre::Result<()> {
+    let repo = TestRepo::new()?;
+    repo.write(".gitignore", "*.log\n")?;
+    repo.write("out/.gitignore", "*\n")?;
+    repo.write("was_a_file", "file\n")?;
+    repo.write("left_alone", "staged\n")?;
+    repo.write(".gitattributes", "*.big filter=lfs\n")?;
+    repo.commit("base")?;
+    repo.write("announced.big", "big\n")?;
+    repo.git(&["add", "--intent-to-add", "announced.big"])?;
+    repo.git(&["update-index", "--skip-worktree", "left_alone"])?;
+    std::fs::remove_file(repo.path().join("left_alone"))?;
+    std::fs::remove_file(repo.path().join("was_a_file"))?;
+    repo.write("was_a_file/inside.txt", "new\n")?;
+    repo.write("ignored.log", "log\n")?;
+    repo.write("out/kept.log", "log\n")?;
+    repo.write("kept/.gitignore", "!*.log\n")?;
+    repo.write("kept/shown.log", "log\n")?;
+
+    let (review, recorded) = repo.capture()?;
+    let captured = crate::common::git_in(
+        review.snapshots().git_dir(),
+        &["ls-tree", "-r", "--name-only", recorded.head.as_str()],
+    )?;
+    assert_that!(
+        captured.lines().collect::<Vec<_>>(),
+        elements_are![
+            eq(&".gitattributes"),
+            eq(&".gitignore"),
+            eq(&"kept/.gitignore"),
+            eq(&"kept/shown.log"),
+            eq(&"left_alone"),
+            eq(&"was_a_file/inside.txt")
+        ]
+    );
+    Ok(())
+}
+
 /// Git goes on without a folder it may not look into, so a capture names the folder and the
 /// tracked files in it, whose staged version it shows.
 #[cfg(unix)]

@@ -50,7 +50,7 @@ tasks:
             # A git before 2.35 cannot list a sparse index, so the capture of one fails.
             - >-
                 PATH="{{.ROOT_DIR}}/target/old-git/bin:$PATH"
-                cargo nextest run -P default -p review-core --all-features
+                cargo nextest run -P default -p review-core
                 -E '(binary(acceptance) | test(/^(git|review)::/))
                 - test(=isolation::a_cold_sparse_capture_takes_the_trees_its_index_names)'
                 {{.CLI_ARGS}}

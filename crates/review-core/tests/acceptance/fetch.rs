@@ -92,6 +92,30 @@ fn shallow_worktree_review_finds_merge_base() -> eyre::Result<()> {
     )
 }
 
+/// A linked worktree of a shallow clone knows that its history stops, though git keeps where in
+/// the clone's own directory.
+#[test]
+fn a_linked_worktree_of_a_shallow_clone_finds_the_merge_base() -> eyre::Result<()> {
+    let remote = remote_with_history()?;
+    let expected = git(remote.path(), &["merge-base", "main", "feature"])?;
+    let local = clone(&remote, &["--depth=1", "--no-single-branch"])?;
+    let linked = local.path().join("linked");
+    let path = linked.display().to_string();
+    git(
+        local.path(),
+        &["worktree", "add", "--quiet", &path, "feature"],
+    )?;
+    std::fs::write(linked.join("feature.txt"), "uncommitted\n")?;
+
+    let data = tempfile::tempdir()?;
+    let target = ReviewTarget::Worktree {
+        base: "origin/main".to_owned(),
+    };
+    let review = Review::open(data.path(), Repo::discover(&linked)?, target)?;
+    assert_that!(review.refresh()?.base.as_str(), eq(expected.as_str()));
+    Ok(())
+}
+
 /// A range review whose head is an unpublished local commit in a shallow clone finds the merge
 /// base too.
 #[test]
@@ -128,6 +152,45 @@ fn deepening_follows_the_clones_configuration() -> eyre::Result<()> {
     assert_that!(
         review.refresh(),
         err(matches_pattern!(Error::NoMergeBase { .. }))
+    );
+    Ok(())
+}
+
+/// A remote with an ssh address is reached with the program the clone's configuration names, which
+/// gets the host and the command to run there.
+#[cfg(unix)]
+#[test]
+fn an_ssh_remote_is_reached_with_the_configured_program() -> eyre::Result<()> {
+    let scratch = tempfile::tempdir()?;
+    let (ssh, asked) = (scratch.path().join("ssh"), scratch.path().join("asked"));
+    let script = indoc::formatdoc! {r#"
+        for command; do host=$last; last=$command; done
+        echo "$host" >> '{asked}'
+        exec sh -c "git ${{command#git-}}"
+    "#, asked = asked.display()};
+    std::fs::write(&ssh, script)?;
+    let program = format!("sh '{}'", ssh.display());
+    review_in_shallow_clone(
+        ReviewTarget::Range {
+            base: "origin/main".to_owned(),
+            head: "feature".to_owned(),
+        },
+        |local| {
+            let url = git(local, &["remote", "get-url", "origin"])?;
+            let remote = url.trim_start_matches("file://");
+            // As GitHub allows it.
+            let allowed = ["config", "uploadpack.allowReachableSHA1InWant", "true"];
+            git(Path::new(remote), &allowed)?;
+            let address = format!("me@host.example:{remote}");
+            git(local, &["remote", "set-url", "origin", &address])?;
+            git(local, &["config", "core.sshCommand", &program])?;
+            Ok(())
+        },
+    )?;
+    let asked = std::fs::read_to_string(&asked)?;
+    assert_that!(
+        asked.lines().collect::<Vec<_>>(),
+        contains(eq(&"me@host.example"))
     );
     Ok(())
 }
@@ -182,6 +245,10 @@ fn a_partial_clone_reaches_its_remote_only_to_fetch() -> eyre::Result<()> {
 
 /// Variables set for the repository's commands reach every git it runs, such as the fetch's
 /// `ssh`: here they configure a remote that only those commands see.
+#[cfg_attr(
+    feature = "libgit2",
+    ignore = "libgit2 reads no settings from the environment"
+)]
 #[test]
 fn command_env_reaches_git() -> eyre::Result<()> {
     let local = TestRepo::new()?;

@@ -49,7 +49,7 @@ impl FetchRepo {
     /// and an empty `--refmap`, so only the refspecs' own destinations move.
     ///
     /// With `borrow`, what that repository has is known here, so the remote is asked only for
-    /// the rest; with `deepen`, a shallow history gets that many more commits.
+    /// the rest; with `deepen`, a shallow history gets at least that many more commits.
     /// It reaches the remote over the transports the user allows, and as
     /// [`Repo::forbid_prompts`] has it.
     pub(crate) fn fetch(
@@ -106,7 +106,8 @@ impl FetchRepo {
         })
     }
 
-    /// Deepens the shallow history by 200 commits from the shallow boundary and from `target`.
+    /// Deepens the shallow history by 200 commits or more from the shallow boundary and from
+    /// `target`.
     ///
     /// When the remote does not know one of the wanted commits (an unpublished target, or a
     /// boundary commit force-pushed away), the commits are fetched one by one and the unknown ones

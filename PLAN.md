@@ -112,7 +112,9 @@ Shell out to the `git` CLI rather than linking a git library: it supports every 
 users have (partial clones, worktrees, alternates), matches what `git diff` shows, and keeps the
 engine's dependency tree small enough to embed in another application without version conflicts.
 The installed git may be years old, so the engine asks it for its version and uses the options
-that version has, from git 2.34 on. The git layer produces verified immutable inputs; everything
+that version has, from git 2.34 on. A build with the `libgit2` feature, off by default, has
+libgit2 built in instead ([ADR 18](adr/0018-the-engine-asks-git-through-one-trait.md)). The git
+layer produces verified immutable inputs; everything
 after it is pure analysis over object IDs.
 
 cr writes nothing into the reviewed repository: no object, ref, lock, index file or date
@@ -1515,7 +1517,7 @@ requests that are not checked out, are the ones not reviewed in practice
 | `crates/review-tui` | `review-tui` | GPL-3.0-or-later | The ratatui terminal app, a view over the same model; a library `cr` runs, and a `review-tui` binary for the QA scripts, which is not released. |
 
 `review-core` stays embeddable in other applications, editors included: no async runtime, no
-SQLite, no git library, and only small, common dependencies (imara-diff, serde, serde_json,
+SQLite, no git library unless the `libgit2` feature asks for it, and only small, common dependencies (imara-diff, serde, serde_json,
 thiserror, a hash crate, and tree-sitter with its grammars).
 
 ## CLI (MVP)

@@ -5,9 +5,9 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use super::Cli;
+use super::{Cli, diff_tree};
 use crate::error::Error;
-use crate::git::{DiffRenames, RawChange, RefEntry, TreeBlob, diff_tree, path_text};
+use crate::git::{DiffRenames, RawChange, RefEntry, TreeBlob, path_text};
 #[cfg(doc)]
 use crate::git::{Repo, operations::Git};
 use crate::ids::ObjectId;

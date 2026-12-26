@@ -10,11 +10,17 @@
 //! a pack of their own, and reads the reviewed clone's configuration as the clone reads it.
 
 mod blobs;
+#[cfg_attr(
+    feature = "libgit2",
+    expect(dead_code, reason = "libgit2 answers in place of the installed git")
+)]
 mod cli;
 mod compact;
 mod diff_tree;
 pub(crate) mod fetch;
 mod ignore;
+#[cfg(feature = "libgit2")]
+mod libgit2;
 mod operations;
 mod policy;
 mod private;
@@ -32,7 +38,6 @@ pub use blobs::{Blob, BlobReader, MAX_TEXT_BLOB_BYTES};
 pub(crate) use blobs::{LazyBatchCheck, LazyBlobReader};
 #[cfg(test)]
 pub(crate) use cli::ChildCounter;
-pub(crate) use cli::{COMMAND_CONFIG, COMMAND_ENV};
 #[cfg(test)]
 pub(crate) use compact::Step;
 pub use diff_tree::{ChangeStatus, EntryType, FileMode, RawChange, RawSide};
@@ -40,7 +45,7 @@ pub use ignore::{IgnoreRules, Ignores};
 #[cfg(test)]
 use operations::CloneContext;
 use operations::{AttributeValue, Git, PathAttribute, Place};
-pub(crate) use policy::CommandPolicy;
+pub(crate) use policy::{COMMAND_CONFIG, COMMAND_ENV, CommandPolicy};
 pub(crate) use private::{PrivateRepo, refuse_inside};
 pub(crate) use session::{GitSession, TreeMap};
 pub use snapshot::{LeftOut, WorktreeCapture};
@@ -146,7 +151,10 @@ impl Repo {
     /// is not inside a git repository or `git` cannot run.
     #[tracing::instrument(skip_all)]
     pub fn discover(path: &Path) -> Result<Self, Error> {
-        let (git, place) = cli::discover(path)?;
+        let (git, place) = cfg_select! {
+            feature = "libgit2" => libgit2::discover(path)?,
+            _ => cli::discover(path)?,
+        };
         Ok(Self {
             git,
             place: Arc::new(place),

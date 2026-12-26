@@ -10,6 +10,9 @@ use crate::common::{GIT_ENV, TestRepo, files, git_in, rust_functions};
 
 /// A checkout whose index is split, with a linked worktree whose index is sparse, each with an
 /// edit, a file staged but not committed and an untracked file.
+///
+/// libgit2 reads neither kind of index, so with it both are plain, though the linked worktree is
+/// sparse all the same.
 fn awkward_checkout() -> eyre::Result<(TestRepo, tempfile::TempDir)> {
     let test = TestRepo::new()?;
     test.write("src/lib.rs", &rust_functions(4))?;
@@ -29,12 +32,16 @@ fn awkward_checkout() -> eyre::Result<(TestRepo, tempfile::TempDir)> {
     ])?;
     // Git cannot read an index both split and sparse, so the linked worktree's is sparse and
     // the main one's split, each as its own configuration says.
-    git_in(
-        &linked,
-        &["sparse-checkout", "set", "--cone", "--sparse-index", "src"],
-    )?;
-    test.git(&["config", "--worktree", "core.splitIndex", "true"])?;
-    test.git(&["update-index", "--split-index"])?;
+    if cfg!(feature = "libgit2") {
+        git_in(&linked, &["sparse-checkout", "set", "--cone", "src"])?;
+    } else {
+        git_in(
+            &linked,
+            &["sparse-checkout", "set", "--cone", "--sparse-index", "src"],
+        )?;
+        test.git(&["config", "--worktree", "core.splitIndex", "true"])?;
+        test.git(&["update-index", "--split-index"])?;
+    }
     for checkout in [test.path(), linked.as_path()] {
         std::fs::write(checkout.join("src/staged.rs"), "fn staged() {}\n")?;
         git_in(checkout, &["add", "src/staged.rs"])?;
@@ -208,6 +215,7 @@ fn a_worktree_path_another_clone_takes_is_not_trusted() -> eyre::Result<()> {
 /// A capture into an archive that never saw the trees a sparse index names for the directories
 /// it leaves out takes them all the same, though files there on disk have git expand them:
 /// here the index keeps a `docs/` newer than `HEAD`'s, and a generator wrote a file in it.
+#[cfg_attr(feature = "libgit2", ignore = "libgit2 reads no sparse index")]
 #[gtest]
 fn a_cold_sparse_capture_takes_the_trees_its_index_names() -> eyre::Result<()> {
     let test = TestRepo::new()?;
@@ -301,6 +309,7 @@ fn simultaneous_first_opens_agree_on_the_clone() -> eyre::Result<()> {
 
 /// A review recorded in a repository of SHA-256 objects keeps them in an archive of SHA-256
 /// objects.
+#[cfg_attr(feature = "libgit2", ignore = "libgit2 reads no SHA-256 objects")]
 #[gtest]
 fn a_sha256_repository_is_archived_as_one() -> eyre::Result<()> {
     let test = TestRepo::new()?;
@@ -401,5 +410,92 @@ fn a_partial_clone_reports_the_object_it_lacks() -> eyre::Result<()> {
         ))))
     );
     expect_that!(files(&clone.join(".git"))?, eq(&before));
+    Ok(())
+}
+
+/// Asking for an entry of a reflog that is not there leaves the clone as it is.
+#[gtest]
+fn a_missing_reflog_is_not_made() -> eyre::Result<()> {
+    let test = TestRepo::new()?;
+    test.write("src/lib.rs", "fn lib() {}\n")?;
+    test.commit("base")?;
+    test.git(&["tag", "v1"])?;
+    let before = files(&test.path().join(".git"))?;
+    let repo = Repo::discover(test.path())?;
+    for name in ["v1@{1}", "v1@{UTC 2025-01-01 12:00:00}", "v1@{yesterday}"] {
+        expect_true!(repo.resolve_commit(name).is_err(), "{name}");
+    }
+    expect_true!(repo.resolve_commit("HEAD@{0}").is_ok());
+    expect_that!(files(&test.path().join(".git"))?, eq(&before));
+    // `HEAD` has a reflog of its own, apart from the branch's.
+    std::fs::remove_file(test.path().join(".git/logs/HEAD"))?;
+    let before = files(&test.path().join(".git"))?;
+    for name in ["HEAD@{1}", "@{-1}"] {
+        expect_true!(repo.resolve_commit(name).is_err(), "{name}");
+    }
+    expect_that!(files(&test.path().join(".git"))?, eq(&before));
+    Ok(())
+}
+
+/// What libgit2 cannot read as git does it refuses, with the reason: an
+/// index split or sparse, SHA-256 objects, a file git would convert from another encoding or for
+/// its `ident` attribute, and settings that a remote's URL includes or the environment holds.
+#[cfg(feature = "libgit2")]
+#[gtest]
+fn what_libgit2_cannot_read_is_refused() -> eyre::Result<()> {
+    let refused = |prepare: &dyn Fn(&TestRepo) -> eyre::Result<()>| -> eyre::Result<String> {
+        let test = TestRepo::new()?;
+        test.write("src/lib.rs", "fn lib() {}\n")?;
+        test.write("docs/guide.md", "guide\n")?;
+        test.commit("base")?;
+        prepare(&test)?;
+        let captured = Repo::discover(test.path())
+            .and_then(|repo| Review::open_checkout(test.data_dir(), repo))
+            .and_then(|review| review.refresh());
+        match captured {
+            Err(err) => Ok(err.to_string()),
+            Ok(recorded) => Err(eyre::eyre!("recorded {recorded:?}")),
+        }
+    };
+    let sparse = refused(&|test| {
+        test.git(&["sparse-checkout", "set", "--cone", "--sparse-index", "src"])?;
+        Ok(())
+    })?;
+    expect_that!(sparse, contains_substring("extension"));
+    let split = refused(&|test| {
+        test.git(&["update-index", "--split-index"])?;
+        Ok(())
+    })?;
+    expect_that!(split, contains_substring("extension"));
+    let sha256 = refused(&|test| {
+        std::fs::remove_dir_all(test.path().join(".git"))?;
+        test.git(&["init", "--quiet", "--object-format=sha256"])?;
+        Ok(())
+    })?;
+    expect_that!(sha256, contains_substring("sha256"));
+    let encoded = refused(&|test| {
+        test.write(".gitattributes", "*.rc working-tree-encoding=UTF-16LE\n")?;
+        std::fs::write(test.path().join("app.rc"), b"a\0\n\0")?;
+        Ok(())
+    })?;
+    expect_that!(encoded, contains_substring("app.rc"));
+    let marked = refused(&|test| {
+        test.write(".gitattributes", "*.id ident\n")?;
+        test.write("version.id", "$Identifier: 1 $\n")
+    })?;
+    expect_that!(marked, contains_substring("version.id"));
+    let test = TestRepo::new()?;
+    let mut elsewhere = Repo::discover(test.path())?;
+    elsewhere.set_command_env([("GIT_CONFIG_COUNT", "0")]);
+    expect_that!(
+        elsewhere.remotes(),
+        err(displays_as(contains_substring("GIT_CONFIG_COUNT")))
+    );
+    let included = refused(&|test| {
+        let key = "includeIf.hasconfig:remote.*.url:https://example.com/**.path";
+        test.git(&["config", key, "work.gitconfig"])?;
+        Ok(())
+    })?;
+    expect_that!(included, contains_substring("hasconfig"));
     Ok(())
 }

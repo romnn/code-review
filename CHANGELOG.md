@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **`cr` can be built with libgit2 instead of running `git`.** `cargo install … --features libgit2`
+  builds it in. It is off by default, and the [guide](docs/guide.md#building-from-source) lists what
+  libgit2 cannot read.
 - **A mark no longer follows a rename that is only a guess.** When two files went away that have the
   same lines in another order, and a new one has them too, `cr` took the one git named for certain.
   Such a rename now reopens what you reviewed.

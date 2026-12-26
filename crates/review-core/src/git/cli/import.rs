@@ -537,6 +537,7 @@ mod tests {
     }
 
     /// Incremental tree parsing handles SHA-256 repositories (32-byte raw hashes in trees).
+    #[cfg_attr(feature = "libgit2", ignore = "libgit2 reads no SHA-256 objects")]
     #[test]
     fn incremental_import_handles_sha256_repositories() -> eyre::Result<()> {
         let dir = tempfile::tempdir()?;
