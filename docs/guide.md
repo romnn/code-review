@@ -99,6 +99,19 @@ The pinned [pdfium-wasm](https://github.com/romnn/pdfium-wasm) dependency carrie
 `--no-default-features` disables PDF support. In that build, a PDF's row says the preview is
 unavailable.
 
+`--features libgit2` builds [libgit2](https://libgit2.org) in, and `cr` then runs no `git`. It shows
+the same as with git, and refuses with the reason what libgit2 cannot read as git does:
+
+- a split or sparse index, but not a plain sparse checkout
+- SHA-256 repositories
+- changed files with a `working-tree-encoding` attribute
+- settings under `includeIf "hasconfig:…"`, and the variables `GIT_CONFIG_GLOBAL`,
+  `GIT_CONFIG_SYSTEM` and `GIT_CONFIG_NOSYSTEM`
+- a shallow clone whose server gives out no single commits, which GitHub and GitLab do
+
+A remote with an ssh address is still reached with your `ssh`, and a pull request with `gh`. This
+build is tested on Linux.
+
 The desktop app, `review-gui`, is not released yet. Build it from source with
 `cargo install --locked --git https://github.com/romnn/code-review review-gui`; on Linux it needs
 Wayland, a Vulkan driver, `libxkbcommon` and `fontconfig`.

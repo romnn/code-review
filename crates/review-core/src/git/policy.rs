@@ -3,6 +3,35 @@
 use std::ffi::OsString;
 use std::process::Command;
 
+/// Configuration every git command the engine runs gets, as `-c` options.
+///
+/// Hooks and a filesystem monitor are programs the repository's configuration names, and the
+/// engine never runs them: it only reads the reviewed repository and writes its own.
+/// An empty `core.fsmonitor` turns the monitor off in every version, while a git before 2.36 takes
+/// `false` for the name of a program.
+/// Git for Windows takes paths beyond 260 characters, such as those below a review's data.
+pub(crate) const COMMAND_CONFIG: [&str; 6] = [
+    "-c",
+    "core.hooksPath=/dev/null",
+    "-c",
+    "core.fsmonitor=",
+    "-c",
+    "core.longpaths=true",
+];
+
+/// Environment every git command the engine runs gets.
+///
+/// Replace refs would make an object ID stand for other content than its own, so the engine
+/// reads objects as they are.
+/// Git tries to fetch none of the objects a partial clone lacks, so reading one fails at once.
+/// Git never asks for credentials on the terminal itself, and messages stay parseable.
+pub(crate) const COMMAND_ENV: [(&str, &str); 4] = [
+    ("GIT_NO_LAZY_FETCH", "1"),
+    ("GIT_NO_REPLACE_OBJECTS", "1"),
+    ("GIT_TERMINAL_PROMPT", "0"),
+    ("LC_ALL", "C"),
+];
+
 /// Environment of every command that reaches a remote for a repository whose commands may not
 /// prompt: an empty `GIT_ASKPASS`, which git asks for credentials before `core.askPass` and
 /// `SSH_ASKPASS` and which stands in for both, and no askpass helper for ssh, which asks one

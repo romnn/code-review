@@ -277,6 +277,16 @@ pub(crate) struct CloneContext {
     pub children: Option<Arc<super::ChildCounter>>,
 }
 
+#[cfg(feature = "libgit2")]
+impl CloneContext {
+    /// The value of the setting `key`, whose section and variable are in lowercase.
+    pub(super) fn setting(&self, key: &str) -> Option<String> {
+        let mut set = self.config.iter().rev();
+        let entry = set.find(|entry| entry.key.eq_ignore_ascii_case(key.as_bytes()))?;
+        Some(String::from_utf8_lossy(&entry.value).into_owned())
+    }
+}
+
 /// A key of a repository's configuration with its value, as git prints them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ConfigEntry {

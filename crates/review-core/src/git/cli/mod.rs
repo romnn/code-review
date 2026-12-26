@@ -4,6 +4,7 @@ mod attributes;
 mod blobs;
 mod capture;
 mod check;
+mod diff_tree;
 mod fetch;
 mod grep;
 mod ignore;
@@ -27,26 +28,10 @@ pub(crate) use run::{ChildCounter, ChildPermit};
 use version::Version;
 
 use super::operations::{ConfigEntry, Git, Place, RepoPaths};
-use super::policy::CommandPolicy;
+use super::policy::{COMMAND_CONFIG, COMMAND_ENV, CommandPolicy};
 use crate::error::Error;
 #[cfg(doc)]
 use crate::git::Repo;
-
-/// Configuration every git command the engine runs gets, as `-c` options.
-///
-/// Hooks and a filesystem monitor are programs the repository's configuration names, and the
-/// engine never runs them: it only reads the reviewed repository and writes its own.
-/// An empty `core.fsmonitor` turns the monitor off in every version, while a git before 2.36 takes
-/// `false` for the name of a program.
-/// Git for Windows takes paths beyond 260 characters, such as those below a review's data.
-pub(crate) const COMMAND_CONFIG: [&str; 6] = [
-    "-c",
-    "core.hooksPath=/dev/null",
-    "-c",
-    "core.fsmonitor=",
-    "-c",
-    "core.longpaths=true",
-];
 
 /// Configuration every git command run in a private repository gets besides
 /// [`COMMAND_CONFIG`], after the clone's so that it wins: the repository collects no garbage on
@@ -58,19 +43,6 @@ const PRIVATE_CONFIG: [&str; 6] = [
     "maintenance.auto=false",
     "-c",
     "core.logAllRefUpdates=false",
-];
-
-/// Environment every git command the engine runs gets.
-///
-/// Replace refs would make an object ID stand for other content than its own, so the engine
-/// reads objects as they are.
-/// Git tries to fetch none of the objects a partial clone lacks, so reading one fails at once.
-/// Git never asks for credentials on the terminal itself, and messages stay parseable.
-pub(crate) const COMMAND_ENV: [(&str, &str); 4] = [
-    ("GIT_NO_LAZY_FETCH", "1"),
-    ("GIT_NO_REPLACE_OBJECTS", "1"),
-    ("GIT_TERMINAL_PROMPT", "0"),
-    ("LC_ALL", "C"),
 ];
 
 /// The `GIT_*` variables that git commands keep of cr's environment and of the variables an

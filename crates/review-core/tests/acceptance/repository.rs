@@ -234,9 +234,12 @@ mod pull_requests {
         expect_that!(test.git(&["cat-file", "-e", &pushed]), err(anything()));
         let recorded = review.refresh()?;
         expect_that!(recorded.head.as_str(), eq(pushed.as_str()));
-        expect_that!(fetch.exists(), eq(true));
+        // libgit2 fetches without the `git` that notes it.
+        if cfg!(not(feature = "libgit2")) {
+            expect_that!(fetch.exists(), eq(true));
+            std::fs::remove_file(&fetch)?;
+        }
         expect_that!(test.git(&["cat-file", "-e", &pushed]), err(anything()));
-        std::fs::remove_file(&fetch)?;
         expect_that!(review.refresh()?.created, eq(false));
         expect_that!(fetch.exists(), eq(false));
         Ok(())

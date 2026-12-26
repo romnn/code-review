@@ -56,10 +56,11 @@ jobs:
             - uses: Swatinem/rust-cache@v2
               with:
                   cache-on-failure: true
-            # One run of every workspace member with every feature, PDF support included.
+            # One run of every workspace member with every feature, PDF support included, except
+            # `libgit2`, which takes the place of the installed git and has a run of its own.
             - name: Tests
               # Every failure at once, instead of stopping at the first one.
-              run: task test -- --all-features --no-fail-fast
+              run: task test -- --features review-tui/trace --no-fail-fast
             # review-ui's build without PDF support has tests of its own; that code is the same on
             # every OS.
             - name: Tests without PDF support
@@ -71,6 +72,9 @@ jobs:
             - name: Tests with the oldest supported git
               if: runner.os == 'Linux'
               run: task test:old-git -- --no-fail-fast
+            - name: Tests with libgit2 in place of git
+              if: runner.os == 'Linux'
+              run: cargo nextest run -P default -p review-core --features libgit2 --no-fail-fast
             - name: Doc-tests
               run: task test:doc
             # The built-in demo walked key by key. It draws off screen, so it needs no terminal, and

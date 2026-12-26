@@ -40,8 +40,8 @@ widening a related one.
 - Formatting-only is a proof over tree-sitter syntax trees; unsupported languages and parse errors
   are never formatting-only.
 - `review-core` stays UI-agnostic and embeddable in other applications: synchronous API, no
-  async runtime, no SQLite, no git library (shell out to `git` and `gh`), and only small common
-  dependencies. The graph has exactly one tree-sitter runtime, the romnn/tree-sitter fork that
+  async runtime, no SQLite, no git library (shell out to `git` and `gh`) but in a build with the
+  `libgit2` feature, off by default, and only small common dependencies. The graph has exactly one tree-sitter runtime, the romnn/tree-sitter fork that
   `[patch.crates-io]` selects for `tree-sitter` and `tree-sitter-language`; a grammar crate may
   depend only on `tree-sitter-language`, review-core and illumine link one package of each
   grammar crate, and `crates/review-ui/tests/one_runtime.rs` checks the locked graph. Check any
@@ -94,6 +94,11 @@ widening a related one.
   The PDF row then says the preview is unavailable.
 - Never build Rust under `/tmp`; separate build trees go on disk outside it.
 - Tests that need repositories create small temporary git repos with the `git` CLI.
+- Every question about a repository goes through the trait `Git` in
+  `crates/review-core/src/git/operations.rs`, which `git/cli` answers with the installed git and
+  `git/libgit2` with libgit2, following [ADR 18](adr/0018-the-engine-asks-git-through-one-trait.md).
+  `--all-features` therefore tests libgit2 and not git: run the engine's tests both ways after a
+  change to either, `cargo nextest run -p review-core` and the same with `--features libgit2`.
 - The engine runs with git 2.34 and newer. `crates/review-core/src/git/cli/version.rs` says which git
   has each newer option; `task test:old-git` builds git 2.34.1 and runs the engine's tests that use
   git with it.

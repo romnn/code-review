@@ -132,6 +132,45 @@ fn deepening_follows_the_clones_configuration() -> eyre::Result<()> {
     Ok(())
 }
 
+/// A remote with an ssh address is reached with the program the clone's configuration names, which
+/// gets the host and the command to run there.
+#[cfg(unix)]
+#[test]
+fn an_ssh_remote_is_reached_with_the_configured_program() -> eyre::Result<()> {
+    let scratch = tempfile::tempdir()?;
+    let (ssh, asked) = (scratch.path().join("ssh"), scratch.path().join("asked"));
+    let script = indoc::formatdoc! {r#"
+        for command; do host=$last; last=$command; done
+        echo "$host" >> '{asked}'
+        exec sh -c "git ${{command#git-}}"
+    "#, asked = asked.display()};
+    std::fs::write(&ssh, script)?;
+    let program = format!("sh '{}'", ssh.display());
+    review_in_shallow_clone(
+        ReviewTarget::Range {
+            base: "origin/main".to_owned(),
+            head: "feature".to_owned(),
+        },
+        |local| {
+            let url = git(local, &["remote", "get-url", "origin"])?;
+            let remote = url.trim_start_matches("file://");
+            // As GitHub allows it.
+            let allowed = ["config", "uploadpack.allowReachableSHA1InWant", "true"];
+            git(Path::new(remote), &allowed)?;
+            let address = format!("me@host.example:{remote}");
+            git(local, &["remote", "set-url", "origin", &address])?;
+            git(local, &["config", "core.sshCommand", &program])?;
+            Ok(())
+        },
+    )?;
+    let asked = std::fs::read_to_string(&asked)?;
+    assert_that!(
+        asked.lines().collect::<Vec<_>>(),
+        contains(eq(&"me@host.example"))
+    );
+    Ok(())
+}
+
 /// Nothing reaches a remote but a fetch, whatever variables an embedder sets: reading a missing
 /// blob and detecting a rename across missing blobs fail, and fetch nothing.
 #[test]
