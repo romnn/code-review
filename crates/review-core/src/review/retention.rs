@@ -128,14 +128,16 @@ fn maintain(dir: &ReviewDir, archive: &PrivateRepo, limit: u64) -> Result<(), Er
         .map(|pin| pin.name)
         .collect();
     archive.delete_refs(&live)?;
-    unpin_unrecorded(dir, archive)?;
+    let recorded = recorded(dir)?;
+    unpin_unrecorded(archive, &recorded)?;
     if archive.compaction_due(retained(data_dir)? > limit)? {
-        let mut roots: Vec<ObjectId> = archive
-            .repo()
-            .refs_under("refs/")?
-            .into_iter()
-            .map(|pin| pin.target)
-            .collect();
+        // The log says what stays, and pins only add to it, since a pin that cannot be read may be
+        // left out of the list without a word.
+        let missing = archive.repo().missing(&recorded)?;
+        let mut roots = recorded;
+        roots.retain(|snapshot| !missing.contains(snapshot));
+        let pins = archive.repo().refs_under("refs/")?;
+        roots.extend(pins.into_iter().map(|pin| pin.target));
         roots.sort();
         roots.dedup();
         archive.compact(&roots, &mut |_| Ok(()))?;
@@ -143,19 +145,26 @@ fn maintain(dir: &ReviewDir, archive: &PrivateRepo, limit: u64) -> Result<(), Er
     Ok(())
 }
 
-/// Removes the pins of snapshots the log of the review in `dir` does not record, such as those
-/// of a recording that died before it appended its record.
-fn unpin_unrecorded(dir: &ReviewDir, archive: &PrivateRepo) -> Result<(), Error> {
+/// The snapshots that the log of the review in `dir` records.
+fn recorded(dir: &ReviewDir) -> Result<Vec<ObjectId>, Error> {
     let events = LogTail::new(dir).poll()?;
-    let recorded: HashSet<ObjectId> = revision_events(&dir.events(), &events, 0)?
-        .into_iter()
+    let revisions = revision_events(&dir.events(), &events, 0)?.into_iter();
+    let mut recorded: Vec<ObjectId> = revisions
         .flat_map(|revision| [revision.base, revision.head])
         .collect();
+    recorded.sort();
+    recorded.dedup();
+    Ok(recorded)
+}
+
+/// Removes the pins of snapshots that are not among those `recorded`, such as those of a recording
+/// that died before it appended its record.
+fn unpin_unrecorded(archive: &PrivateRepo, recorded: &[ObjectId]) -> Result<(), Error> {
     let unrecorded: Vec<String> = archive
         .repo()
         .refs_under("refs/snap/")?
         .into_iter()
-        .filter(|pin| !recorded.contains(&pin.target))
+        .filter(|pin| recorded.binary_search(&pin.target).is_err())
         .map(|pin| pin.name)
         .collect();
     archive.delete_refs(&unrecorded)
@@ -464,6 +473,25 @@ pub(super) mod tests {
         assert_eq!(packs(review)?.len(), 1);
         assert!(!holds(review, &unrecorded)?);
         assert_eq!(recorded.alone()?, history);
+        Ok(())
+    }
+
+    /// A compaction keeps a snapshot the log records even when no pin names it.
+    #[test]
+    fn a_compaction_keeps_a_recorded_snapshot_without_its_pin() -> eyre::Result<()> {
+        let recorded = Recorded::new(3)?;
+        let review = &recorded.review;
+        let history = review.history()?;
+        let pins = review.archive.repo().refs_under("refs/snap/")?.into_iter();
+        let pins: Vec<String> = pins.map(|pin| pin.name).collect();
+        review.archive.delete_refs(&pins)?;
+
+        maintain(&review.dir, &review.archive, 0)?;
+        assert_eq!(packs(review)?.len(), 1);
+        for snapshot in snapshots(review)? {
+            assert!(holds(review, &snapshot)?);
+        }
+        assert_eq!(review.history()?, history);
         Ok(())
     }
 
