@@ -5,23 +5,11 @@ use std::process::Command;
 
 use super::Cli;
 use super::attributes::check_at;
-use super::scratch::{Objects, Scratch};
+use super::scratch::Scratch;
 use crate::error::Error;
 use crate::git::Busy;
+use crate::git::operations::{CapturedTree, Objects};
 use crate::ids::ObjectId;
-
-/// The tree a capture of a working tree records, and the `HEAD` it was taken on.
-pub(in crate::git) struct CapturedTree {
-    pub tree: ObjectId,
-    /// `None` when `HEAD` is unborn.
-    pub head: Option<ObjectId>,
-    /// The changed paths under a filter driver, which keep their staged entry; see
-    /// [`LeftOut::filtered`](crate::git::LeftOut::filtered).
-    pub filtered: BTreeSet<Vec<u8>>,
-    /// The paths git cannot read; see
-    /// [`LeftOut::unreadable`](crate::git::LeftOut::unreadable).
-    pub unreadable: BTreeSet<Vec<u8>>,
-}
 
 /// Writes the tree a capture of `source` records, from a copy of its index updated with every
 /// change in the working tree but those it leaves out, with every filter driver off, keeping
@@ -29,9 +17,9 @@ pub(in crate::git) struct CapturedTree {
 ///
 /// `scanned` runs once the changed paths are known and before they are staged, where a test
 /// changes the working tree meanwhile.
-pub(in crate::git) fn capture(
-    archive: &Cli,
-    source: &Cli,
+pub(super) fn capture(
+    archive: Cli<'_>,
+    source: Cli<'_>,
     objects: Objects,
     extra_roots: &[ObjectId],
     scanned: &mut dyn FnMut() -> Result<(), Error>,
@@ -280,6 +268,7 @@ mod tests {
 
     use super::*;
     use crate::git::Repo;
+    use crate::git::cli::of;
     use crate::testing;
 
     /// A file under a filter driver that the scan found clean and that changes before the
@@ -299,8 +288,8 @@ mod tests {
         let staged = testing::git(repo.path(), &["rev-parse", "HEAD:secret"])?;
 
         let captured = capture(
-            &private.repo().cli,
-            &git.cli,
+            of(private.repo()),
+            of(&git),
             Objects::Private,
             &[],
             &mut || {
@@ -331,8 +320,8 @@ mod tests {
         let git = Repo::discover(repo.path())?;
         let (_data, private) = testing::private(&git)?;
         capture(
-            &private.repo().cli,
-            &git.cli,
+            of(private.repo()),
+            of(&git),
             Objects::Private,
             &[],
             &mut || Ok(()),
@@ -353,8 +342,8 @@ mod tests {
             return Ok(());
         }
         let captured = capture(
-            &private.repo().cli,
-            &git.cli,
+            of(private.repo()),
+            of(&git),
             Objects::Private,
             &[],
             &mut || Ok(()),

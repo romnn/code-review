@@ -17,7 +17,7 @@ use crate::ids::ObjectId;
 /// invariant, so incremental imports prune subtrees already in `to` instead of walking every
 /// unchanged directory in `from`.
 #[tracing::instrument(name = "archive_import", skip_all, fields(roots = roots.len()))]
-pub(in crate::git) fn import(to: &Cli, from: &Cli, roots: &[ObjectId]) -> Result<(), Error> {
+pub(super) fn import(to: Cli<'_>, from: Cli<'_>, roots: &[ObjectId]) -> Result<(), Error> {
     if roots.is_empty() {
         return Ok(());
     }
@@ -43,7 +43,7 @@ pub(in crate::git) fn import(to: &Cli, from: &Cli, roots: &[ObjectId]) -> Result
 /// Makes everything `roots` reach but a commit's parents present in `to`, whether the roots are
 /// there or not; see [`PrivateRepo::restore`](crate::git::PrivateRepo::restore).
 #[tracing::instrument(name = "archive_restore", skip_all, fields(roots = roots.len()))]
-pub(in crate::git) fn restore(to: &Cli, from: &Cli, roots: &[ObjectId]) -> Result<(), Error> {
+pub(super) fn restore(to: Cli<'_>, from: Cli<'_>, roots: &[ObjectId]) -> Result<(), Error> {
     if roots.is_empty() {
         return Ok(());
     }
@@ -70,8 +70,8 @@ fn deduplicate(oids: &[ObjectId]) -> Vec<ObjectId> {
 ///
 /// Only checks the bare directory layout; any uncertainty returns `false` so callers fall back to
 /// querying `git cat-file`.
-fn is_empty_object_db(cli: &Cli) -> bool {
-    let objects = cli.paths.git_dir.join("objects");
+fn is_empty_object_db(cli: Cli<'_>) -> bool {
+    let objects = cli.place.paths.git_dir.join("objects");
     if objects.join("info/alternates").exists() {
         return false;
     }
@@ -121,7 +121,7 @@ struct ObjectReader {
 }
 
 impl ObjectReader {
-    fn spawn(cli: &Cli) -> Result<Self, Error> {
+    fn spawn(cli: Cli<'_>) -> Result<Self, Error> {
         let mut child = cli
             .command()
             .args(["cat-file", "--batch"])
@@ -202,8 +202,8 @@ impl Drop for ObjectReader {
 /// pruning every subtree or object already present in `to`.
 #[tracing::instrument(name = "missing_closure", skip_all, fields(roots = missing_roots.len()))]
 fn missing_closure(
-    to: &Cli,
-    from: &Cli,
+    to: Cli<'_>,
+    from: Cli<'_>,
     missing_roots: &[ObjectId],
 ) -> Result<Vec<ObjectId>, Error> {
     let Some(first) = missing_roots.first() else {
@@ -349,8 +349,8 @@ fn encode_hex(bytes: &[u8]) -> String {
 /// archive can retain an imported pack indefinitely.
 #[tracing::instrument(name = "copy_pack", skip_all, fields(bytes = input.len()))]
 pub(super) fn copy_pack(
-    from: &Cli,
-    to: &Cli,
+    from: Cli<'_>,
+    to: Cli<'_>,
     options: &[&str],
     input: String,
 ) -> Result<(), Error> {
@@ -413,6 +413,7 @@ mod tests {
 
     use super::*;
     use crate::git::Repo;
+    use crate::git::cli::of;
     use crate::testing;
 
     /// A commit whose message is not UTF-8, as `i18n.commitEncoding` allows, imports into a
@@ -440,7 +441,7 @@ mod tests {
         let second = ObjectId::parse(&testing::git(dir.path(), &["rev-parse", "HEAD"])?)?;
 
         let source = Repo::discover(dir.path())?;
-        let (_, payload) = ObjectReader::spawn(&source.cli)?.read(&second)?;
+        let (_, payload) = ObjectReader::spawn(of(&source))?.read(&second)?;
         assert!(payload.ends_with(message));
         let (_data, private) = testing::private(&source)?;
         private.import(&source, std::slice::from_ref(&first))?;
@@ -505,17 +506,17 @@ mod tests {
 
         let source = Repo::discover(dir.path())?;
         let (_data, private) = testing::private(&source)?;
-        assert!(is_empty_object_db(&private.repo().cli));
+        assert!(is_empty_object_db(of(private.repo())));
 
         // Cold import takes commit 1 completely.
         private.import(&source, std::slice::from_ref(&first))?;
-        assert!(!is_empty_object_db(&private.repo().cli));
+        assert!(!is_empty_object_db(of(private.repo())));
         private.verify(std::slice::from_ref(&first))?;
 
         // Incremental import of commit 2 must prune `keep/` and its blobs completely.
         let delta = missing_closure(
-            &private.repo().cli,
-            &source.cli,
+            of(private.repo()),
+            of(&source),
             std::slice::from_ref(&second),
         )?;
         assert!(delta.contains(&second));
@@ -571,8 +572,8 @@ mod tests {
         let (_data, private) = testing::private(&source)?;
         private.import(&source, std::slice::from_ref(&first))?;
         let delta = missing_closure(
-            &private.repo().cli,
-            &source.cli,
+            of(private.repo()),
+            of(&source),
             std::slice::from_ref(&second),
         )?;
         assert!(delta.contains(&second));

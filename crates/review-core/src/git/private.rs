@@ -6,9 +6,8 @@ use std::sync::Arc;
 
 use super::Repo;
 #[cfg(doc)]
-use super::cli::CloneContext;
-use super::cli::import;
-use super::cli::scratch::SCRATCH;
+use super::operations::CloneContext;
+use super::operations::{Place, SCRATCH};
 use crate::error::Error;
 use crate::ids::ObjectId;
 use crate::store::InUse;
@@ -28,6 +27,17 @@ pub(crate) struct PrivateRepo {
     repo: Repo,
 }
 
+/// The [`Place`] of a private repository, which only a [`PrivateRepo`] can make: what
+/// [`Git`](super::operations::Git) writes to.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct PrivatePlace<'a>(&'a Place);
+
+impl<'a> PrivatePlace<'a> {
+    pub(super) fn get(self) -> &'a Place {
+        self.0
+    }
+}
+
 impl PrivateRepo {
     /// Opens the private repository at `path`, an absolute path, for the reviewed repository
     /// `source`, creating it as a bare repository with `source`'s object format on first use;
@@ -40,16 +50,17 @@ impl PrivateRepo {
     /// configuration cannot be read.
     pub(crate) fn open(path: &Path, source: &Repo) -> Result<Self, Error> {
         refuse_inside(path, source)?;
-        let config = source.cli.shared_config()?;
-        let format = source.cli.object_format()?;
+        let config = source.git.shared_config(&source.place)?;
+        let format = source.git.object_format(&source.place)?;
         let private = Self {
             repo: Repo {
-                cli: Arc::new(source.cli.private(path, config, format)),
+                git: Arc::clone(&source.git),
+                place: Arc::new(source.place.private(path, config, format)),
                 lease: None,
             },
         };
         if !path.join("HEAD").exists() {
-            private.repo.cli.init()?;
+            private.repo.git.init(private.place())?;
         }
         // Replaced whole, since a window may be reading the archive meanwhile.
         let attributes = source.common_dir().join("info/attributes");
@@ -84,6 +95,11 @@ impl PrivateRepo {
         &self.repo
     }
 
+    /// Returns the repository as an operation that writes takes it.
+    pub(super) fn place(&self) -> PrivatePlace<'_> {
+        PrivatePlace(&self.repo.place)
+    }
+
     /// Returns the repository's directory.
     pub(crate) fn path(&self) -> &Path {
         self.repo.git_dir()
@@ -112,7 +128,7 @@ impl PrivateRepo {
     /// Returns [`Error::MissingObject`] when `from` lacks an object, as after a garbage
     /// collection or in a partial clone, and an error when git fails.
     pub(crate) fn import(&self, from: &Repo, roots: &[ObjectId]) -> Result<(), Error> {
-        import::import(&self.repo.cli, &from.cli, roots)
+        self.repo.git.import(self.place(), &from.place, roots)
     }
 
     /// Makes everything `roots` reach but a commit's parents present, as [`Self::import`] does,
@@ -123,7 +139,7 @@ impl PrivateRepo {
     ///
     /// Returns the errors of [`Self::import`].
     pub(crate) fn restore(&self, from: &Repo, roots: &[ObjectId]) -> Result<(), Error> {
-        import::restore(&self.repo.cli, &from.cli, roots)
+        self.repo.git.restore(self.place(), &from.place, roots)
     }
 
     /// Checks that `roots` and everything they reach but a commit's parents are here.
@@ -133,7 +149,7 @@ impl PrivateRepo {
     /// Returns [`Error::MissingObject`] naming an object that is not, and an error when git
     /// fails.
     pub(crate) fn verify(&self, roots: &[ObjectId]) -> Result<(), Error> {
-        self.repo.cli.closure(roots).map(drop)
+        self.repo.git.verify(self.place(), roots)
     }
 }
 

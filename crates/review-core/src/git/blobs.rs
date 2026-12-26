@@ -3,8 +3,6 @@
 use std::collections::HashMap;
 
 use super::Repo;
-use super::cli::blobs::BatchReader;
-use super::cli::check::BatchCheck;
 use crate::error::Error;
 use crate::ids::ObjectId;
 use crate::store::InUse;
@@ -56,7 +54,7 @@ pub struct BlobReader {
 impl BlobReader {
     pub(super) fn open(repo: &Repo) -> Result<Self, Error> {
         Ok(Self {
-            blobs: Box::new(BatchReader::spawn(&repo.cli)?),
+            blobs: repo.git.read_blobs(&repo.place)?,
             lease: repo.lease.clone(),
         })
     }
@@ -138,10 +136,10 @@ impl LazyBatchCheck {
         let sizes = if let Some(sizes) = self.sizes.as_mut() {
             sizes
         } else {
-            let Ok(check) = BatchCheck::spawn(&self.repo.cli) else {
+            let Ok(sizes) = self.repo.git.size_blobs(&self.repo.place) else {
                 return HashMap::new();
             };
-            self.sizes.insert(Box::new(check))
+            self.sizes.insert(sizes)
         };
         if let Ok(sizes) = sizes.blob_sizes(oids) {
             sizes

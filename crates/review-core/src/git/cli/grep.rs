@@ -7,8 +7,8 @@ use crate::error::Error;
 use crate::git::{GrepLine, path_text};
 use crate::ids::ObjectId;
 
-impl Cli {
-    pub(in crate::git) fn grep(
+impl Cli<'_> {
+    pub(super) fn grep(
         &self,
         commit: &ObjectId,
         needle: &str,

@@ -119,7 +119,7 @@ impl Repo {
     /// Returns an error when git cannot run or prints output the engine cannot parse.
     pub fn head(&self) -> Result<Head, Error> {
         // A detached `HEAD` is no symbolic ref.
-        let branch = self.cli.symbolic_ref("HEAD")?.map(|name| {
+        let branch = self.git.symbolic_ref(&self.place, "HEAD")?.map(|name| {
             name.strip_prefix("refs/heads/")
                 .map_or_else(|| name.clone(), str::to_owned)
         });
@@ -135,15 +135,16 @@ impl Repo {
     ///
     /// Returns an error when git cannot run or prints output the engine cannot parse.
     pub fn branch_identity(&self, branch: &str) -> Result<BranchIdentity, Error> {
-        let settings = self
-            .cli
-            .config_matching(r"^(branch\..*\.(remote|merge|pushremote)|remote\.pushdefault)$")?;
+        let settings = self.git.config_matching(
+            &self.place,
+            r"^(branch\..*\.(remote|merge|pushremote)|remote\.pushdefault)$",
+        )?;
         // The last value of a key wins, as in git.
         let value = |key: &str| {
             let mut named = settings.iter().filter(|(name, _)| name == key);
             named.next_back().map(|(_, value)| value.clone())
         };
-        let upstream = match self.cli.upstream(branch)? {
+        let upstream = match self.git.upstream(&self.place, branch)? {
             Some(upstream) => Some(upstream),
             None => match self.default_remote()? {
                 Some(remote) => self.ref_target(&format!("refs/remotes/{remote}/{branch}"))?,
