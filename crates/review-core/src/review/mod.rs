@@ -24,7 +24,6 @@ mod trust;
 
 pub use checkout::{Ancestry, BaseRef, Subject};
 pub use info::{Commit, PullRequest, ReviewInfo};
-pub(crate) use info::{LOG_FORMAT, parse_log};
 pub use live::{Capture, LiveCapture};
 
 use std::path::{Path, PathBuf};
