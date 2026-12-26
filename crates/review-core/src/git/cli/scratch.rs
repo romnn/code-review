@@ -8,7 +8,7 @@
 //! So a command that reads the index runs in a git directory of cr's own: a detached `HEAD`, a
 //! copy of the index and of the shared index it names, copies of the sparse-checkout patterns,
 //! `info/exclude` and `info/attributes`, a private repository's object database as its only
-//! one, and the clone's configuration as the clone reads it (see [`Cli::clone_context`]).
+//! one, and the clone's configuration as the clone reads it (see [`CloneContext`]).
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -16,6 +16,8 @@ use std::process::Command;
 
 use indoc::formatdoc;
 
+#[cfg(doc)]
+use super::CloneContext;
 use super::import::import;
 use super::{Cli, Version};
 use crate::error::Error;
@@ -93,10 +95,11 @@ impl Scratch {
             .git_dir
             .join(SCRATCH)
             .join(crate::random::hex(12));
+        let config = source.shared_config()?;
         let format = archive.object_format()?;
         let shared = archive.paths.git_dir.join("objects");
         let mut scratch = Self {
-            cli: source.private(&dir, format.clone())?,
+            cli: source.private(&dir, config, format.clone()),
             work_tree: work_tree.clone(),
             objects: match objects {
                 Objects::Private => shared.clone(),

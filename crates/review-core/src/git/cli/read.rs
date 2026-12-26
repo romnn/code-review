@@ -82,6 +82,7 @@ impl Cli {
         Ok(self.run_text(["rev-parse", "--is-shallow-repository"])? == "true")
     }
 
+    #[tracing::instrument(name = "git_missing", skip_all, fields(oids = oids.len()))]
     pub(in crate::git) fn missing(&self, oids: &[ObjectId]) -> Result<Vec<ObjectId>, Error> {
         if oids.is_empty() {
             return Ok(Vec::new());

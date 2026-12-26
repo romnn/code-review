@@ -450,7 +450,7 @@ processes left behind.
 - `crates/review-core/src/history.rs` (`History::extended`, `History::is_provisional`,
   `History::version`)
 - `crates/review-core/src/git/private.rs` (`PrivateRepo`, `PrivateRepo::import`)
-- `crates/review-core/src/git/cli/mod.rs` (`Cli::clone_context`, `TRANSPORT_ENV`)
+- `crates/review-core/src/git/cli/mod.rs` (`CloneContext`, `TRANSPORT_ENV`)
 - `crates/review-core/src/git/snapshot.rs` (`PrivateRepo::capture_worktree`),
   `crates/review-core/src/git/cli/scratch.rs` (`Scratch`), `crates/review-core/src/git/ignore.rs`
   (`IgnoreRules`)

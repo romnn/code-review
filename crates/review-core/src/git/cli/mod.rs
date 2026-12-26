@@ -138,8 +138,7 @@ pub(super) struct Cli {
     pub version: Version,
     pub paths: RepoPaths,
     pub policy: CommandPolicy,
-    /// For a private repository, what its commands take of the clone it serves; see
-    /// [`Self::clone_context`].
+    /// For a private repository, what its commands take of the clone it serves.
     pub clone: Option<Arc<CloneContext>>,
 }
 
@@ -199,9 +198,15 @@ impl Cli {
     }
 
     /// The same git, run for the private repository at `path`, which serves this repository and
-    /// has its object format, `format`.
-    pub(in crate::git) fn private(&self, path: &Path, format: String) -> Result<Self, Error> {
-        Ok(Self {
+    /// takes its configuration, `config`, and its object format, `format`.
+    pub(in crate::git) fn private(
+        &self,
+        path: &Path,
+        config: Vec<ConfigEntry>,
+        format: String,
+    ) -> Self {
+        let work_tree = self.paths.work_tree.as_ref();
+        Self {
             version: self.version,
             paths: RepoPaths {
                 work_tree: None,
@@ -209,8 +214,14 @@ impl Cli {
                 common_dir: path.to_path_buf(),
             },
             policy: self.policy.clone(),
-            clone: Some(Arc::new(self.clone_context(format)?)),
-        })
+            clone: Some(Arc::new(CloneContext {
+                config,
+                dir: work_tree.unwrap_or(&self.paths.git_dir).clone(),
+                format,
+                #[cfg(test)]
+                children: None,
+            })),
+        }
     }
 
     /// Creates the private repository this runs for, bare.
@@ -335,15 +346,14 @@ impl Cli {
         command
     }
 
-    /// Returns what a private repository serving this repository takes of it: the
-    /// configuration git reads here, includes and all, but the keys [`UNSHARED_CONFIG`] names,
-    /// with `true` for a key without a value, and the working tree, or the git directory of a
-    /// bare repository.
+    /// Returns the configuration that a private repository serving this repository takes of it:
+    /// the one git reads here, includes and all, but the keys [`UNSHARED_CONFIG`] names, with
+    /// `true` for a key without a value.
     ///
     /// # Errors
     ///
     /// Returns an error when git cannot read the configuration.
-    pub(in crate::git) fn clone_context(&self, format: String) -> Result<CloneContext, Error> {
+    pub(in crate::git) fn shared_config(&self) -> Result<Vec<ConfigEntry>, Error> {
         let output = self.run(["config", "--list", "--includes", "-z"])?;
         // `key NL value NUL`, or `key NUL` for a key without a value.
         let entries = output
@@ -372,14 +382,7 @@ impl Cli {
                     value: value.to_vec(),
                 })
             });
-        let work_tree = self.paths.work_tree.as_ref();
-        Ok(CloneContext {
-            config: entries.collect(),
-            dir: work_tree.unwrap_or(&self.paths.git_dir).clone(),
-            format,
-            #[cfg(test)]
-            children: None,
-        })
+        Ok(entries.collect())
     }
 }
 

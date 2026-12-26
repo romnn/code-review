@@ -2,14 +2,14 @@
 //!
 //! A pull request's commits, and the history a shallow clone lacks to find a merge base, are
 //! fetched into a repository of cr's own whose commands run as the reviewed clone's do (see
-//! [`Cli::clone_context`]), so it reaches remotes as the reviewed repository does.
+//! [`CloneContext`]), so it reaches remotes as the reviewed repository does.
 //! Only the endpoints a review records are imported from it into the review's archive; the
 //! rest of what it fetched goes with it.
 
 use std::path::Path;
 
 #[cfg(doc)]
-use super::cli::Cli;
+use super::cli::CloneContext;
 use super::{PrivateRepo, RefEntry, Repo};
 use crate::error::Error;
 use crate::ids::ObjectId;

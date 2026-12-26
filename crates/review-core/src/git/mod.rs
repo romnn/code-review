@@ -286,7 +286,6 @@ impl Repo {
     }
 
     /// Returns those of `oids` the repository does not have, in their order.
-    #[tracing::instrument(name = "git_missing", skip_all, fields(oids = oids.len()))]
     pub(crate) fn missing(&self, oids: &[ObjectId]) -> Result<Vec<ObjectId>, Error> {
         self.cli.missing(oids)
     }

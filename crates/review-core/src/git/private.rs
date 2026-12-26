@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use super::Repo;
 #[cfg(doc)]
-use super::cli::Cli;
+use super::cli::CloneContext;
 use super::cli::import;
 use super::cli::scratch::SCRATCH;
 use crate::error::Error;
@@ -21,7 +21,7 @@ use crate::store::InUse;
 /// it writes one it finds there, so only a repository that writes none has it as one
 /// ([`FetchRepo::fetch`](super::fetch::FetchRepo::fetch)).
 /// Its commands run in the reviewed clone's directory with the clone's configuration as the
-/// clone read it when the repository was opened (see [`Cli::clone_context`]), and its
+/// clone read it when the repository was opened (see [`CloneContext`]), and its
 /// `info/attributes`, so they see files and run git's diff as the clone does.
 #[derive(Debug, Clone)]
 pub(crate) struct PrivateRepo {
@@ -40,10 +40,11 @@ impl PrivateRepo {
     /// configuration cannot be read.
     pub(crate) fn open(path: &Path, source: &Repo) -> Result<Self, Error> {
         refuse_inside(path, source)?;
+        let config = source.cli.shared_config()?;
         let format = source.cli.object_format()?;
         let private = Self {
             repo: Repo {
-                cli: Arc::new(source.cli.private(path, format)?),
+                cli: Arc::new(source.cli.private(path, config, format)),
                 lease: None,
             },
         };
