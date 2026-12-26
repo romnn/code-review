@@ -53,9 +53,13 @@ processes left behind.
   and external diffs are off.
   The reviewed repository's commands read no index: git reads one even to compare trees or
   look up attributes in a commit, and dates a split index's shared file anew as it does.
-  Objects cross from the reviewed repository only by an explicit list in a pack of their own,
-  never through an alternate, through which git dates an object anew whenever it writes one
-  it finds there.
+  Objects cross into the archive from the reviewed repository only by an explicit list in a pack
+  of their own, never through an alternate, through which git dates an object anew whenever it
+  writes one it finds there.
+  Only the transient repository of a pull request's fetch has the clone as its alternate, so
+  that the remote sends what the clone lacks instead of the whole history.
+  It keeps what it receives as a pack and writes no other object, which dates nothing.
+  Where that fails because the clone lacks some of what its refs reach, everything is fetched.
 - **Private commands see the clone's configuration as the clone does.**
   The clone's effective configuration is read in the clone, includes and conditional includes
   evaluated there, and passed to every command in a private repository as command-scope
@@ -395,7 +399,9 @@ processes left behind.
   pins under `refs/code-review/`: it piled objects into the reviewer's repository on every
   capture, left a temporary index behind when killed, and wrote refs and session files the
   reviewer never asked for.
-- **The reviewed repository as an alternate of a private object database:** git dates an
+- **Copying the clone's history into a fetch's repository** instead of lending it: on 13,809
+  commits of 417 MB it took 10 s, as long as the full fetch from the same disk, against 0.3 s.
+- **The reviewed repository as an alternate of the archive:** git dates an
   object it finds through an alternate anew whenever a command writes one equal to it, so
   every capture would still write to the reviewed repository; reading a split index there
   dates its shared file anew too.

@@ -903,16 +903,39 @@ impl Review {
             .inspect_err(|err| tracing::debug!(%err, "could not read advertised pull request refs"))
             .ok()
             .flatten();
-        if let Some(tips) = advertised
-            && let Some(input) = self.local_pull_request_input(tips, last, admit)?
-        {
-            return Ok(input);
+        if let Some(tips) = advertised {
+            if let Some(input) = self.local_pull_request_input(tips, last, admit)? {
+                return Ok(input);
+            }
+            if self.repo.has_whole_history()? {
+                match self.fetched_pull_request_input(refs, true, admit) {
+                    // The remote answers, so the clone does not have all that its refs reach, as
+                    // a partial or a damaged one, which only git finds out.
+                    Err(
+                        err @ (Error::MissingObject(_)
+                        | Error::NoMergeBase { .. }
+                        | Error::CommandFailed { .. }),
+                    ) => {
+                        tracing::debug!(%err, "the clone's history is not all there");
+                    }
+                    fetched => return fetched,
+                }
+            }
         }
+        self.fetched_pull_request_input(refs, false, admit)
+    }
 
+    /// Fetches the pull request, with what the clone has if `borrow`, and imports its snapshots.
+    fn fetched_pull_request_input(
+        &self,
+        refs: &github::PullRequestRefs,
+        borrow: bool,
+        admit: &impl Fn(&ObjectId, &ObjectId) -> Result<(), Error>,
+    ) -> Result<RevisionInput, Error> {
         let github::FetchedPullRequest {
             tips: github::PullRequestTips { head, target },
             repo: fetched,
-        } = refs.fetch(&self.repo, &self.archive.scratch())?;
+        } = refs.fetch(&self.repo, &self.archive.scratch(), borrow)?;
         let merge_bases = fetched.repo().merge_bases(&target, &head)?;
         let input = snapshot_input(target, head, merge_bases)?;
         admit(&input.base, &input.head)?;
@@ -941,7 +964,7 @@ impl Review {
         }
 
         // A shallow or grafted graph can give a different merge base from the remote's graph.
-        if self.repo.is_shallow()? || self.repo.common_dir().join("info/grafts").exists() {
+        if !self.repo.has_whole_history()? {
             return Ok(None);
         }
         let merge_bases = match self.repo.merge_bases(&target, &head) {

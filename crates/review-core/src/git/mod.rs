@@ -176,9 +176,11 @@ const CONFIG_ENV: [&str; 6] = [
 /// Keys of the clone's configuration, by name, or by section for a name ending in `.`, that a
 /// private repository's commands never take: those that describe the clone's own repository,
 /// the includes already read, the hooks configuration defines, which `core.hooksPath` does not
-/// turn off, the filter drivers, which no command cr runs may start, and the setting
-/// `core.fsync` replaced, which has git warn on every command.
-const UNSHARED_CONFIG: [&str; 9] = [
+/// turn off, the filter drivers and the command that lists the refs of a borrowed repository,
+/// which no command cr runs may start, and the setting `core.fsync` replaced, which has git warn
+/// on every command.
+const UNSHARED_CONFIG: [&str; 10] = [
+    "core.alternaterefscommand",
     "core.bare",
     "core.fsyncobjectfiles",
     "core.repositoryformatversion",
@@ -832,6 +834,12 @@ impl Repo {
     /// Returns an error when git cannot run.
     pub fn is_shallow(&self) -> Result<bool, Error> {
         Ok(self.run_text(["rev-parse", "--is-shallow-repository"])? == "true")
+    }
+
+    /// Whether the repository has the history of its commits as they were made, neither cut
+    /// short nor grafted.
+    pub(crate) fn has_whole_history(&self) -> Result<bool, Error> {
+        Ok(!self.is_shallow()? && !self.common_dir().join("info/grafts").exists())
     }
 
     /// Returns those of `oids` the repository does not have, in their order.

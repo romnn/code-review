@@ -59,8 +59,8 @@ the work has landed.
   If both tips match the last recording, its pinned snapshots can be reused. Otherwise a full,
   ungrafted clone can supply the objects for those exact tips and their merge base.
   When those objects are unavailable locally, a fetch goes into a transient repository of cr's
-  own that reads the clone's
-  configuration as the clone reads it, running in the checkout, with explicit refspecs, `--no-write-fetch-head --refmap=`, and no tags,
+  own that knows the history a whole clone has, so that only the rest is sent, and reads the
+  clone's configuration as the clone reads it, running in the checkout, with explicit refspecs, `--no-write-fetch-head --refmap=`, and no tags,
   submodules or maintenance; its ends are imported into the review's archive and the rest of
   what it fetched goes with it
   ([ADR 4](0004-a-working-tree-review-follows-the-disk-and-records-what-is-marked.md)).

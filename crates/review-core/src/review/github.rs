@@ -467,11 +467,20 @@ impl PullRequestRefs {
             .map(|(head, target)| PullRequestTips { head, target }))
     }
 
-    /// Fetches both sides into a transient repository under `root`.
+    /// Fetches both sides into a transient repository under `root`, which borrows what `repo`
+    /// has if `borrow`, so that the remote sends only the rest.
     ///
     /// The returned tips come from the fetch, which may have seen refs move since discovery.
-    pub(crate) fn fetch(&self, repo: &Repo, root: &Path) -> Result<FetchedPullRequest, Error> {
+    pub(crate) fn fetch(
+        &self,
+        repo: &Repo,
+        root: &Path,
+        borrow: bool,
+    ) -> Result<FetchedPullRequest, Error> {
         let fetched = FetchRepo::new(root, repo)?;
+        if borrow {
+            fetched.borrow(repo)?;
+        }
         let target = match &self.base {
             PullRequestBase::Branch(branch) => branch.as_str(),
             PullRequestBase::Commit(commit) => commit.as_str(),
@@ -647,13 +656,85 @@ mod tests {
         assert_eq!(listed.head.as_str(), head);
         assert_eq!(listed.target.as_str(), target);
         {
-            let fetched = refs.fetch(&repo, scratch.path())?;
+            let fetched = refs.fetch(&repo, scratch.path(), true)?;
             assert_eq!(fetched.tips.head.as_str(), head);
             assert_eq!(fetched.tips.target.as_str(), target);
             assert_eq!(state()?, before);
             assert!(!clone.path().join(".git/FETCH_HEAD").exists());
         }
         assert_eq!(std::fs::read_dir(scratch.path())?.count(), 0);
+        Ok(())
+    }
+
+    /// A fetch that borrows what the clone has takes only the rest, runs none of the clone's
+    /// commands and dates none of its files anew, not even the one object it has already of what
+    /// the pull request adds, whatever the clone sets for its own fetches.
+    #[test]
+    fn a_borrowing_fetch_takes_only_what_the_clone_lacks() -> color_eyre::eyre::Result<()> {
+        use crate::testing::git;
+
+        let forge = crate::testing::committed(&[("a.txt", "a\n")])?;
+        let clone = tempfile::tempdir()?;
+        let url = format!("file://{}", forge.path().display());
+        git(clone.path(), &["clone", "--quiet", &url, "."])?;
+        std::fs::write(forge.path().join("a.txt"), "b\n")?;
+        let commit = ["commit", "--quiet", "--all", "--no-verify", "-m", "head"];
+        git(forge.path(), &commit)?;
+        git(forge.path(), &["update-ref", "refs/pull/7/head", "HEAD"])?;
+        git(forge.path(), &["reset", "--quiet", "--hard", "HEAD~1"])?;
+
+        std::fs::write(clone.path().join("b.txt"), "b\n")?;
+        git(clone.path(), &["hash-object", "-w", "b.txt"])?;
+        git(clone.path(), &["config", "transfer.unpackLimit", "1000"])?;
+        git(clone.path(), &["config", "fetch.unpackLimit", "1000"])?;
+        let ran = clone.path().join("ran");
+        let command = format!("touch '{}'; echo", ran.display());
+        git(
+            clone.path(),
+            &["config", "core.alternateRefsCommand", &command],
+        )?;
+        let long_ago =
+            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        let mut files = vec![clone.path().join(".git")];
+        let mut index = 0;
+        while let Some(path) = files.get(index).cloned() {
+            if path.is_dir() {
+                files.extend(crate::store::entries(&path)?);
+            }
+            index += 1;
+        }
+        files.retain(|path| path.is_file());
+        for path in &files {
+            let mut permissions = path.metadata()?.permissions();
+            #[expect(clippy::permissions_set_readonly_false, reason = "a test's own files")]
+            permissions.set_readonly(false);
+            std::fs::set_permissions(path, permissions)?;
+            std::fs::File::options()
+                .write(true)
+                .open(path)?
+                .set_modified(long_ago)?;
+        }
+
+        let repo = Repo::discover(clone.path())?;
+        let refs = PullRequestRefs {
+            remote: "origin".to_owned(),
+            head: "refs/pull/7/head".to_owned(),
+            base: PullRequestBase::Branch("refs/heads/main".to_owned()),
+        };
+        let scratch = tempfile::tempdir()?;
+        let fetched = refs.fetch(&repo, scratch.path(), true)?;
+        let PullRequestTips { head, target } = &fetched.tips;
+        let fetched = fetched.repo.repo();
+        assert_eq!(
+            fetched.merge_bases(target, head)?,
+            std::slice::from_ref(target)
+        );
+        let count = git(fetched.git_dir(), &["count-objects", "-v"])?;
+        assert!(count.contains("in-pack: 3\n"), "{count}");
+        assert!(!ran.exists());
+        for path in &files {
+            assert_eq!(path.metadata()?.modified()?, long_ago, "{}", path.display());
+        }
         Ok(())
     }
 

@@ -60,9 +60,19 @@ impl FetchRepo {
         self.private.repo()
     }
 
+    /// Makes what `source` has known here, so that a fetch asks the remote only for the rest.
+    ///
+    /// Git dates an object of `source` anew when it writes one equal to it here, so a fetch
+    /// keeps what it receives as a pack, and nothing else may be written here.
+    pub(crate) fn borrow(&self, source: &Repo) -> Result<(), Error> {
+        let alternates = self.private.objects().join("info/alternates");
+        let line = format!("{}\n", source.common_dir().join("objects").display());
+        std::fs::write(&alternates, line).map_err(|err| Error::io("write", &alternates, err))
+    }
+
     /// Fetches exactly `refspecs` from `remote`, a remote of the reviewed repository or a URL:
-    /// no tags, no `FETCH_HEAD`, no submodules, and an empty `--refmap`, so only the refspecs'
-    /// own destinations move.
+    /// no tags, no `FETCH_HEAD`, no submodules, every object whatever a partial clone filters,
+    /// and an empty `--refmap`, so only the refspecs' own destinations move.
     ///
     /// It reaches the remote over the transports the user allows, and as
     /// [`Repo::forbid_prompts`] has it.
@@ -73,11 +83,17 @@ impl FetchRepo {
         options: &[&str],
     ) -> Result<(), Error> {
         let mut args: Vec<String> = [
+            "-c",
+            "fetch.unpackLimit=1",
+            "-c",
+            "transfer.unpackLimit=1",
             "fetch",
             "--quiet",
             "--no-tags",
             "--no-write-fetch-head",
             "--no-recurse-submodules",
+            "--no-write-commit-graph",
+            "--no-filter",
             "--refmap=",
         ]
         .into_iter()
