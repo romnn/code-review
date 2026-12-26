@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use git2::{ErrorCode, Index, IndexEntry, IndexTime, Oid, Repository};
 
+use super::endings::Endings;
 use super::failed;
 use crate::error::Error;
 
@@ -62,9 +63,25 @@ impl<'a> Files<'a> {
             })
     }
 
-    /// Writes what is on disk at `path` into the objects of the repository, and returns its entry
-    /// of the index, or `None` when nothing is there.
-    pub(super) fn stage(&self, path: &[u8]) -> Result<Option<IndexEntry>, Unreadable> {
+    /// The text of the file of rules at `path`, such as a `.gitattributes`, or `None` where git would
+    /// read none on disk: there is no file, or a link leads to it.
+    pub(super) fn rules(&self, path: &[u8]) -> Result<Option<Vec<u8>>, Error> {
+        let at = self.at(path);
+        let is_file = || at.symlink_metadata().is_ok_and(|file| file.is_file());
+        if self.in_folders(path) && is_file() {
+            read_rules(&at)
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Writes what is on disk at `path` into the objects of the repository, with its line `endings`
+    /// changed, and returns its entry of the index, or `None` when nothing is there.
+    pub(super) fn stage(
+        &self,
+        path: &[u8],
+        endings: Endings,
+    ) -> Result<Option<IndexEntry>, Unreadable> {
         // A link that took the place of a folder may lead out of the checkout.
         if !self.in_folders(path) {
             return Err(Unreadable);
@@ -88,13 +105,13 @@ impl<'a> Files<'a> {
             (GITLINK, Ok(commit_of(&at)?.ok_or(Unreadable)?))
         } else if kind.is_file() {
             let mode = self.mode(path, &metadata);
-            let id = if mode == SYMLINK {
-                let target = std::fs::read(&at).map_err(|_| Unreadable)?;
-                self.memory.blob(&target)
+            let bytes = std::fs::read(&at).map_err(|_| Unreadable)?;
+            let bytes = if mode == SYMLINK {
+                bytes
             } else {
-                self.memory.blob_path(&at)
+                endings.clean(bytes, || self.staged(path))
             };
-            (mode, id)
+            (mode, self.memory.blob(&bytes))
         } else {
             return Err(Unreadable);
         };
@@ -114,6 +131,13 @@ impl<'a> Files<'a> {
         }))
     }
 
+    /// The contents `path` is staged with.
+    fn staged(&self, path: &[u8]) -> Option<Vec<u8>> {
+        let entry = self.index.get_path(&os_path(path), 0)?;
+        let blob = self.memory.find_blob(entry.id).ok()?;
+        Some(blob.content().to_vec())
+    }
+
     /// The mode of the file at `path`, or the one it is staged with where the file system cannot
     /// tell.
     fn mode(&self, path: &[u8], metadata: &std::fs::Metadata) -> u32 {
@@ -128,6 +152,31 @@ impl<'a> Files<'a> {
             staged == Some(EXECUTABLE)
         };
         if executable { EXECUTABLE } else { FILE }
+    }
+}
+
+/// Reads a file of rules for git, without a byte order mark, or `None` where git goes on without
+/// it: there is none, or the user may not read it.
+pub(super) fn read_rules(file: &Path) -> Result<Option<Vec<u8>>, Error> {
+    match std::fs::read(file) {
+        Ok(mut text) => {
+            if text.starts_with(b"\xef\xbb\xbf") {
+                text.drain(..3);
+            }
+            Ok(Some(text))
+        }
+        Err(err)
+            if matches!(
+                err.kind(),
+                std::io::ErrorKind::PermissionDenied
+                    | std::io::ErrorKind::NotFound
+                    | std::io::ErrorKind::NotADirectory
+                    | std::io::ErrorKind::IsADirectory
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(err) => Err(Error::io("read", file, err)),
     }
 }
 

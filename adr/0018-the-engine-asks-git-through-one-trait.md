@@ -40,6 +40,11 @@ libgit2 does not do these itself:
   not look into and files that cannot be read.
 - **Ignoring files** (`excludes.rs`). libgit2 drops a rule that takes back one of another file, such
   as `!x.log` in a folder's `.gitignore`, and so hides files git shows.
+- **Reading attributes and changing line endings** (`attributes.rs`, `endings.rs`). libgit2 reads a
+  `.gitattributes` otherwise than git, such as a pattern in quotes, and has the staged one hold
+  beside the one on disk, so a changed file could look unchanged. Checking the files for what libgit2
+  gets wrong was tried and rejected: the check has to foresee every difference, and each one it
+  misses hides a change.
 - **Reaching a remote over ssh, and asking for a login** (`ssh.rs`, `login.rs`). The user's `ssh` and
   credential helpers run as git runs them, with the variables and without the prompts the engine
   sets for every command. libgit2's own ssh reads no `~/.ssh/config`.

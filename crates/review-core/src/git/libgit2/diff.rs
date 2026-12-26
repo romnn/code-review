@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use git2::{Delta, DiffDelta, DiffFindOptions, DiffFormat, DiffOptions, Oid, Repository};
 
 use super::objects::root_tree;
+use super::settings::setting;
 use super::{Libgit2, failed, object_id, open, refused};
 use crate::error::Error;
 use crate::git::diff_tree::FileMode;
@@ -59,12 +60,7 @@ fn rename_limit(place: &Place, renames: DiffRenames) -> Result<Option<usize>, Er
         DiffRenames::None => Ok(None),
         DiffRenames::Fixed => Ok(Some(RENAME_LIMIT)),
         DiffRenames::Configured => {
-            let key = "diff.renamelimit";
-            let set = match &place.clone {
-                Some(clone) => clone.setting(key),
-                None => Libgit2::config_value_at(place, key)?,
-            };
-            let limit = set
+            let limit = setting(place, "diff.renamelimit")?
                 .and_then(|limit| limit.parse().ok())
                 .unwrap_or(RENAME_LIMIT);
             // Git takes zero for no limit.

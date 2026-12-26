@@ -1,14 +1,42 @@
-//! Attributes as a commit's `.gitattributes` files set them.
+//! The attributes that git's files set for a path.
+//!
+//! libgit2 reads them too, but not as git does: it knows no pattern in quotes, has the rules of a
+//! `.gitattributes` on disk and of the staged one hold at once, and takes some lines that git
+//! passes over.
+//! An attribute can make a change disappear, so the engine reads them itself, and asks libgit2 for
+//! nothing that would read them.
 
+use std::collections::HashMap;
 use std::path::Path;
 
-use git2::{AttrCheckFlags, AttrValue, Index, Repository};
+use git2::{Config, Index, ObjectType, Repository, Tree};
+use regex::bytes::RegexSet;
 
+use super::endings::Endings;
+use super::files::{Files, os_path, read_rules};
 use super::objects::root_tree;
-use super::{Libgit2, failed, object_id, open, present, refused};
+use super::pattern::matcher;
+use super::settings::{directory, setting, users_file};
+use super::{Libgit2, failed, found, object_id, open, present, refused};
 use crate::error::Error;
 use crate::git::operations::{AttributeValue, PathAttribute, Place};
 use crate::ids::ObjectId;
+
+const WHAT: &str = "look up attributes";
+
+/// The file with the rules for all users.
+///
+/// Git has it below where it is installed, which only git itself knows.
+const FOR_ALL_USERS: &str = "/etc/gitattributes";
+
+/// What git has set before it reads any file.
+const BUILT_IN: &[u8] = b"[attr]binary -diff -merge -text";
+
+/// A line this long is none to git.
+const TOO_LONG: usize = 2048;
+
+/// What stands between the words of a line.
+const BLANKS: [u8; 4] = *b" \t\r\n";
 
 impl Libgit2 {
     pub(super) fn attributes_at(
@@ -17,72 +45,363 @@ impl Libgit2 {
         paths: &[&str],
         names: &[&str],
     ) -> Result<Vec<PathAttribute>, Error> {
-        let repo = with_index_of(place, commit)?;
-        let mut attributes = Vec::with_capacity(paths.len() * names.len());
+        let repo = open(place)?;
+        let tree = root_tree(&repo, commit)?;
+        let mut attributes = Attributes::open(place, &repo, Source::Commit(&tree))?;
+        let mut values = Vec::with_capacity(paths.len() * names.len());
         for &path in paths {
-            for &name in names {
-                attributes.push(PathAttribute {
-                    path: path.to_owned(),
-                    name: name.to_owned(),
-                    value: attribute(&repo, path.as_ref(), name, AttrCheckFlags::INDEX_ONLY)?,
-                });
+            let found = attributes.of(path.as_bytes())?;
+            values.extend(names.iter().map(|&name| PathAttribute {
+                path: path.to_owned(),
+                name: name.to_owned(),
+                value: found.get(name).clone(),
+            }));
+        }
+        Ok(values)
+    }
+}
+
+/// Where the `.gitattributes` of each folder is read.
+#[derive(Clone, Copy)]
+pub(super) enum Source<'a> {
+    Commit(&'a Tree<'a>),
+    Index(&'a Index),
+    /// On disk, and in the index where there is none.
+    WorkTree(&'a Files<'a>, &'a Index),
+}
+
+/// An attribute with its value, as one word of a line sets it.
+struct Setting {
+    name: String,
+    value: AttributeValue,
+}
+
+/// The rules of one file, which hold below a folder.
+struct Rules {
+    /// How many bytes of a path name the folder.
+    below: usize,
+    patterns: RegexSet,
+    /// What each pattern sets, in the order of the file.
+    settings: Vec<Vec<Setting>>,
+}
+
+/// The attributes of the files of one source, read once.
+pub(super) struct Attributes<'a> {
+    repo: &'a Repository,
+    source: Source<'a>,
+    ignore_case: bool,
+    /// Whether `core.autocrlf` is on.
+    autocrlf: bool,
+    /// The rules for all users and the user's own, which any in the source outrank.
+    outranked: Vec<Rules>,
+    /// The rules of the folders asked for so far, by their paths, which end in `/`.
+    folders: HashMap<Vec<u8>, Option<Rules>>,
+    /// The rules of this clone alone, which outrank all others.
+    own: Option<Rules>,
+    /// What else an attribute sets when it is set, by its name.
+    macros: HashMap<String, Vec<Setting>>,
+}
+
+impl<'a> Attributes<'a> {
+    /// Reads the attributes of `source` in `repo`, the repository at `place`.
+    pub(super) fn open(
+        place: &Place,
+        repo: &'a Repository,
+        source: Source<'a>,
+    ) -> Result<Self, Error> {
+        if setting(place, "attr.tree")?.is_some() {
+            return Err(refused(
+                WHAT,
+                "libgit2 does not know `attr.tree`".to_owned(),
+            ));
+        }
+        let is_on = |value: Option<String>| match value {
+            Some(value) => Config::parse_bool(value).map_err(failed(WHAT)),
+            None => Ok(false),
+        };
+        let autocrlf = setting(place, "core.autocrlf")?;
+        let is_input = |value: &String| value.eq_ignore_ascii_case("input");
+        let mut attributes = Self {
+            repo,
+            source,
+            ignore_case: is_on(setting(place, "core.ignorecase")?)?,
+            autocrlf: autocrlf.as_ref().is_some_and(is_input) || is_on(autocrlf)?,
+            outranked: Vec::new(),
+            folders: HashMap::new(),
+            own: None,
+            macros: HashMap::new(),
+        };
+        // From the weakest to the strongest, since the last definition of a macro is the one.
+        attributes.rules(BUILT_IN, 0)?;
+        let users = match setting(place, "core.attributesfile")? {
+            Some(file) => Some(match file.strip_prefix("~/") {
+                Some(file) => std::env::home_dir().unwrap_or_default().join(file),
+                None => directory(place).join(file),
+            }),
+            None => users_file("attributes"),
+        };
+        for file in [Some(Path::new(FOR_ALL_USERS)), users.as_deref()] {
+            if let Some(text) = file.map(read_rules).transpose()?.flatten() {
+                let rules = attributes.rules(&text, 0)?;
+                attributes.outranked.push(rules);
             }
+        }
+        attributes.enter(b"")?;
+        if let Some(text) = read_rules(&repo.commondir().join("info/attributes"))? {
+            attributes.own = Some(attributes.rules(&text, 0)?);
         }
         Ok(attributes)
     }
-}
 
-/// The name of the files that hold attributes.
-pub(super) const ATTRIBUTES: &[u8] = b".gitattributes";
-
-/// Refuses attributes, the `text` of `file`, with a pattern in quotes, which libgit2 takes for
-/// another one: a change could count as none, or as one of a generated file.
-pub(super) fn refuse_quotes(text: &[u8], file: &str) -> Result<(), Error> {
-    let mut lines = text.split(|&byte| byte == b'\n');
-    if lines.any(|line| line.trim_ascii_start().starts_with(b"\"")) {
-        let why = format!("libgit2 does not know the pattern in quotes in {file}");
-        return Err(refused("look up attributes", why));
+    /// The attributes of the file at `path`.
+    pub(super) fn of(&mut self, path: &[u8]) -> Result<Found<'_>, Error> {
+        let slashes = path.iter().enumerate().filter(|&(_, &byte)| byte == b'/');
+        let mut folders = vec![&b""[..]];
+        folders.extend(slashes.filter_map(|(at, _)| path.get(..=at)));
+        for folder in &folders {
+            self.enter(folder)?;
+        }
+        let folders = folders.iter().rev();
+        let folders = folders.filter_map(|&folder| self.folders.get(folder)?.as_ref());
+        let mut found = Found(HashMap::new());
+        for rules in self
+            .own
+            .iter()
+            .chain(folders)
+            .chain(self.outranked.iter().rev())
+        {
+            let matches = rules
+                .patterns
+                .matches(path.get(rules.below..).unwrap_or_default());
+            for settings in matches.iter().rev().filter_map(|at| rules.settings.get(at)) {
+                found.add(settings, &self.macros);
+            }
+        }
+        Ok(found)
     }
-    Ok(())
+
+    /// Which line endings of the file at `path` become LF.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for a file that git would convert in another way as well.
+    pub(super) fn endings(&mut self, path: &[u8]) -> Result<Endings, Error> {
+        let autocrlf = self.autocrlf;
+        let found = self.of(path)?;
+        for name in ["working-tree-encoding", "ident"] {
+            if found.has(name) {
+                let path = String::from_utf8_lossy(path);
+                let why = format!("libgit2 does not know the `{name}` attribute of {path}");
+                return Err(refused("read a file", why));
+            }
+        }
+        let [text, crlf, eol] = ["text", "crlf", "eol"].map(|name| found.get(name));
+        Ok(Endings::of(text, crlf, eol, autocrlf))
+    }
+
+    /// Reads the rules of `folder`, unless they are.
+    fn enter(&mut self, folder: &[u8]) -> Result<(), Error> {
+        if !self.folders.contains_key(folder) {
+            let rules = match self.text_in(folder)? {
+                Some(text) => Some(self.rules(&text, folder.len())?),
+                None => None,
+            };
+            self.folders.insert(folder.to_vec(), rules);
+        }
+        Ok(())
+    }
+
+    /// The text of the `.gitattributes` in `folder`, if it has one.
+    fn text_in(&self, folder: &[u8]) -> Result<Option<Vec<u8>>, Error> {
+        let file = [folder, b".gitattributes"].concat();
+        let id = match self.source {
+            Source::Commit(tree) => {
+                let entry = found(tree.get_path(&os_path(&file)), WHAT)?;
+                let blob = entry.filter(|entry| entry.kind() == Some(ObjectType::Blob));
+                blob.map(|entry| entry.id())
+            }
+            Source::Index(index) => index.get_path(&os_path(&file), 0).map(|entry| entry.id),
+            Source::WorkTree(files, index) => {
+                if let Some(text) = files.rules(&file)? {
+                    return Ok(Some(text));
+                }
+                index.get_path(&os_path(&file), 0).map(|entry| entry.id)
+            }
+        };
+        let Some(id) = id else {
+            return Ok(None);
+        };
+        let blob = present(self.repo.find_blob(id), &object_id(id)?, WHAT)?;
+        // Git reads a blob up to a NUL.
+        let text = blob.content().split(|&byte| byte == 0).next();
+        Ok(text.map(<[u8]>::to_vec))
+    }
+
+    /// Reads the rules in `text`, which hold below a folder whose name has `below` bytes, and takes
+    /// in the macros it defines, which only files that hold everywhere can.
+    fn rules(&mut self, text: &[u8], below: usize) -> Result<Rules, Error> {
+        let (mut patterns, mut settings) = (Vec::new(), Vec::new());
+        for line in text.split(|&byte| byte == b'\n') {
+            let Some(line) = Line::of(line) else {
+                continue;
+            };
+            match line.pattern.strip_prefix(b"[attr]") {
+                Some(name) if !name.is_empty() => {
+                    if below == 0
+                        && let Some(name) = attribute_name(name)
+                    {
+                        self.macros.insert(name, line.settings);
+                    }
+                }
+                _ => {
+                    patterns.push(line.pattern);
+                    settings.push(line.settings);
+                }
+            }
+        }
+        Ok(Rules {
+            below,
+            patterns: matcher(&patterns, self.ignore_case)?,
+            settings,
+        })
+    }
 }
 
-/// The repository at `place` with the files of `commit` for its index, in memory: libgit2 looks
-/// attributes up in an index, and not in a commit.
-pub(super) fn with_index_of(place: &Place, commit: &ObjectId) -> Result<Repository, Error> {
-    let what = "look up attributes";
-    let repo = open(place)?;
-    let mut index = Index::new().map_err(failed(what))?;
-    index
-        .read_tree(&root_tree(&repo, commit)?)
-        .map_err(failed(what))?;
-    for entry in index.iter() {
-        if entry.path == ATTRIBUTES || entry.path.ends_with(b"/.gitattributes") {
-            let id = object_id(entry.id)?;
-            let blob = present(repo.find_blob(entry.id), &id, what)?;
-            refuse_quotes(blob.content(), &String::from_utf8_lossy(&entry.path))?;
+/// The attributes of one path, by name, that a rule decides.
+pub(super) struct Found<'a>(HashMap<&'a str, &'a AttributeValue>);
+
+impl<'a> Found<'a> {
+    pub(super) fn get(&self, name: &str) -> &'a AttributeValue {
+        self.0
+            .get(name)
+            .copied()
+            .unwrap_or(&AttributeValue::Unspecified)
+    }
+
+    /// Whether the attribute `name` is set, to whatever value.
+    pub(super) fn has(&self, name: &str) -> bool {
+        !matches!(
+            self.get(name),
+            AttributeValue::Unspecified | AttributeValue::Unset
+        )
+    }
+
+    /// Adds the `settings` of a weaker rule: of those of one rule, the last is the strongest, and a
+    /// macro's come right after it.
+    fn add(&mut self, settings: &'a [Setting], macros: &'a HashMap<String, Vec<Setting>>) {
+        for Setting { name, value } in settings.iter().rev() {
+            if self.0.contains_key(name.as_str()) {
+                continue;
+            }
+            self.0.insert(name, value);
+            if *value == AttributeValue::Set
+                && let Some(settings) = macros.get(name)
+            {
+                self.add(settings, macros);
+            }
         }
     }
-    repo.set_index(&mut index).map_err(failed(what))?;
-    Ok(repo)
 }
 
-/// The value of the attribute `name` of `path`, looked up where `flags` say.
-pub(super) fn attribute(
-    repo: &Repository,
-    path: &Path,
-    name: &str,
-    flags: AttrCheckFlags,
-) -> Result<AttributeValue, Error> {
-    let value = repo
-        .get_attr_bytes(path, name, flags)
-        .map_err(failed("look up attributes"))?;
-    Ok(match AttrValue::from_bytes(value) {
-        AttrValue::True => AttributeValue::Set,
-        AttrValue::False => AttributeValue::Unset,
-        AttrValue::Unspecified => AttributeValue::Unspecified,
-        AttrValue::String(text) => AttributeValue::Text(text.to_owned()),
-        AttrValue::Bytes(bytes) => {
-            AttributeValue::Text(String::from_utf8_lossy(bytes).into_owned())
+/// A line that sets attributes.
+struct Line {
+    /// The pattern of the paths it is for, or `[attr]` and the name of the macro it defines.
+    pattern: Vec<u8>,
+    settings: Vec<Setting>,
+}
+
+impl Line {
+    /// Reads `line`, or `None` when it sets nothing: for a comment, for a pattern that no file can
+    /// match, and for a line with a mistake, which git passes over as a whole.
+    fn of(line: &[u8]) -> Option<Self> {
+        // Git reads a line up to a NUL.
+        let line = line.split(|&byte| byte == 0).next()?;
+        let start = line.iter().position(|byte| !BLANKS.contains(byte))?;
+        let text = line.get(start..)?;
+        if line.len() >= TOO_LONG || text.starts_with(b"#") {
+            return None;
         }
-    })
+        let (pattern, rest) = quoted(text).unwrap_or_else(|| {
+            let end = text.iter().position(|byte| BLANKS.contains(byte));
+            let (pattern, rest) = text.split_at(end.unwrap_or(text.len()));
+            (pattern.to_vec(), rest)
+        });
+        if pattern.starts_with(b"!") || pattern.ends_with(b"/") {
+            return None;
+        }
+        let words = rest.split(|byte| BLANKS.contains(byte));
+        let settings = words.filter(|word| !word.is_empty()).map(Setting::of);
+        Some(Self {
+            pattern,
+            settings: settings.collect::<Option<_>>()?,
+        })
+    }
+}
+
+impl Setting {
+    /// Reads one word of a line, such as `text`, `-text`, `!text` or `eol=lf`, or `None` for a
+    /// mistake.
+    fn of(word: &[u8]) -> Option<Self> {
+        let mut parts = word.splitn(2, |&byte| byte == b'=');
+        let (name, value) = (parts.next()?, parts.next());
+        let (name, value) = match (name.split_first()?, value) {
+            ((b'-', name), _) => (name, AttributeValue::Unset),
+            ((b'!', name), _) => (name, AttributeValue::Unspecified),
+            (_, None) => (name, AttributeValue::Set),
+            (_, Some(value)) => {
+                let value = String::from_utf8_lossy(value).into_owned();
+                (name, AttributeValue::Text(value))
+            }
+        };
+        Some(Self {
+            name: attribute_name(name)?,
+            value,
+        })
+    }
+}
+
+/// `name` if an attribute can have it.
+fn attribute_name(name: &[u8]) -> Option<String> {
+    let is_known = |byte: &u8| byte.is_ascii_alphanumeric() || b"-._".contains(byte);
+    let is_name = !name.is_empty() && name.iter().all(is_known);
+    let is_reserved = name.starts_with(b"-") || name.starts_with(b"builtin_");
+    (is_name && !is_reserved).then(|| String::from_utf8_lossy(name).into_owned())
+}
+
+/// The text in the quotes that `line` starts with, written as in C, and what follows them, or
+/// `None` when it starts with none that git knows.
+fn quoted(line: &[u8]) -> Option<(Vec<u8>, &[u8])> {
+    let mut rest = line.strip_prefix(b"\"")?;
+    let mut text = Vec::new();
+    loop {
+        let (&byte, next) = rest.split_first()?;
+        rest = next;
+        if byte == b'"' {
+            return Some((text, rest));
+        }
+        if byte != b'\\' {
+            text.push(byte);
+            continue;
+        }
+        let (&escape, next) = rest.split_first()?;
+        rest = next;
+        text.push(match escape {
+            b'a' => 0x07,
+            b'b' => 0x08,
+            b't' => b'\t',
+            b'n' => b'\n',
+            b'v' => 0x0b,
+            b'f' => 0x0c,
+            b'r' => b'\r',
+            b'"' | b'\\' => escape,
+            b'0'..=b'3' => {
+                let (digits, next) = rest.split_at_checked(2)?;
+                rest = next;
+                digits.iter().try_fold(escape - b'0', |number, digit| {
+                    matches!(digit, b'0'..=b'7').then(|| number * 8 + (digit - b'0'))
+                })?
+            }
+            _ => return None,
+        });
+    }
 }

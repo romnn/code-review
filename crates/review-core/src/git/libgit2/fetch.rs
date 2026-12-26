@@ -183,17 +183,8 @@ impl<'repo> Target<'repo> {
             None if url.contains("://") => None,
             path => Some(path.unwrap_or(&url)),
         };
-        // A relative one is relative to the clone.
-        let from = match &place.clone {
-            Some(clone) => &clone.dir,
-            None => place
-                .paths
-                .work_tree
-                .as_ref()
-                .unwrap_or(&place.paths.git_dir),
-        };
         if let Some(folder) = path
-            .map(|path| from.join(path))
+            .map(|path| settings::directory(place).join(path))
             .filter(|path| path.is_dir())
         {
             settings::allow_transport(repo, &place.policy, "file")?;

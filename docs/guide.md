@@ -105,12 +105,13 @@ the same as with git, and refuses with the reason what libgit2 cannot read as gi
 - a split or sparse index, but not a plain sparse checkout
 - SHA-256 repositories
 - changed files with a `working-tree-encoding` or an `ident` attribute
-- patterns in quotes in `.gitattributes`
+- attributes from a tree that `attr.tree` names
 - settings under `includeIf "hasconfig:…"`, and those the environment holds, in `GIT_CONFIG_GLOBAL`,
   `GIT_CONFIG_COUNT` and the like
 - a shallow clone whose server gives out no single commits, which GitHub and GitLab do
 
-A shallow clone without the merge base downloads the whole history, not 200 commits at a time.
+Attributes for all users are read from `/etc/gitattributes` only, wherever your git has them. A shallow
+clone without the merge base downloads the whole history, not 200 commits at a time.
 
 A remote with an ssh address is still reached with your `ssh`, and a pull request with `gh`. This
 build is tested on Linux.

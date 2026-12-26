@@ -1,7 +1,6 @@
 //! That libgit2 answers as the installed git does, question by question.
 
 use std::cell::RefCell;
-#[cfg(unix)]
 use std::collections::BTreeSet;
 use std::fmt::Debug;
 use std::path::{Path, PathBuf};
@@ -14,8 +13,8 @@ use strum::IntoEnumIterator as _;
 
 use crate::error::Error;
 #[cfg(unix)]
-use crate::git::operations::{CapturedTree, Objects};
-use crate::git::operations::{Git, Place};
+use crate::git::operations::CapturedTree;
+use crate::git::operations::{Git, Objects, Place};
 use crate::git::{DiffRenames, PrivateRepo, Repo, cli};
 use crate::ids::ObjectId;
 use crate::testing::git;
@@ -586,6 +585,206 @@ fn taken(folder: &Path, source: &Repo) -> eyre::Result<(Vec<CapturedTree>, BTree
     let folders = ["build/", "deep/", "x/any/", "x/", "src/"];
     let ignored = rules.ignored(&mut UNTRACKED.into_iter().chain(folders))?;
     Ok((trees, ignored.into_iter().collect()))
+}
+
+/// A `.gitattributes` with rules that are easy to misread.
+const ATTRIBUTES: &str = indoc! {r#"
+    [attr]mine text -diff other
+    [attr]other eol=lf mine
+    [attr]binary merge=union
+    *.txt text
+    "a b.txt" -text
+    "\303\274.txt" diff=quoted
+    "open.txt text=no
+    \#h.txt diff
+    #h.txt -diff
+    !b.txt -text
+    *.md text #note
+    *.rs mine -text
+    *.go -text mine
+    *.png binary
+    *.jpg binary text
+    sub/ -text
+    sub/** eol=crlf
+    **/c.txt !text
+    x.txt builtin_a text=no
+    y.txt --text
+    z.txt -text=auto =
+    *.LOCK [a]=b
+    [C-D].txt merge
+    \C.txt merge=no
+"#};
+
+/// Attributes are read as git reads them: quotes, macros, mistakes and which file outranks which.
+#[test]
+fn what_attributes_say() -> eyre::Result<()> {
+    let folder = tempfile::tempdir()?;
+    let path = folder.path();
+    git(path, &["init", "-q"])?;
+    std::fs::create_dir_all(path.join("sub/deep"))?;
+    std::fs::write(path.join(".gitattributes"), ATTRIBUTES)?;
+    let nested = [
+        "\u{feff}*.txt -diff\n",
+        "[attr]nested text\n",
+        "*.rs nested !text\n",
+    ];
+    std::fs::write(path.join("sub/.gitattributes"), nested.concat())?;
+    std::fs::write(
+        path.join("sub/deep/.gitattributes"),
+        "a.txt eol=x\n\0\na.txt eol=y\n",
+    )?;
+    git(path, &["add", "-A"])?;
+    git(path, &["commit", "-q", "-m", "attributes"])?;
+    // The files on disk say nothing of a commit's attributes.
+    std::fs::write(path.join(".gitattributes"), "* -text -diff -merge -eol\n")?;
+    std::fs::create_dir_all(path.join(".git/info"))?;
+    std::fs::write(
+        path.join(".git/info/attributes"),
+        indoc! {"
+            /d.txt mine
+            [attr]mine eol=own
+        "},
+    )?;
+    std::fs::write(
+        path.join("users"),
+        indoc! {"
+            *.none text
+            *.txt text=weak merge=weak
+        "},
+    )?;
+    git(path, &["config", "core.attributesFile", "users"])?;
+    let commit = id(path, "HEAD")?;
+
+    let names = [
+        "a.txt",
+        "a b.txt",
+        "b.txt",
+        "c.txt",
+        "C.txt",
+        "d.txt",
+        "x.txt",
+        "y.txt",
+        "z.txt",
+        "ü.txt",
+        "#h.txt",
+        "open.txt",
+        r#""open.txt"#,
+        "!b.txt",
+        "a.md",
+        "a.rs",
+        "a.go",
+        "a.png",
+        "a.jpg",
+        "a.none",
+        "a.LOCK",
+    ];
+    let folders = ["", "sub/", "sub/deep/"];
+    let paths: Vec<String> = folders
+        .iter()
+        .flat_map(|folder| names.iter().map(move |name| format!("{folder}{name}")))
+        .collect();
+    let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+    let attributes = [
+        "text", "eol", "crlf", "diff", "merge", "binary", "mine", "other", "nested",
+    ];
+    for ignore_case in ["false", "true"] {
+        git(path, &["config", "core.ignoreCase", ignore_case])?;
+        Both::asked(path, |both| {
+            both.alike(ignore_case, |git, place| {
+                let found = git.attributes(place, &commit, &paths, &attributes)?;
+                let found = found.into_iter();
+                let found = found.map(|found| (found.path, found.name, found.value));
+                Ok(found
+                    .map(|found| format!("{found:?}"))
+                    .collect::<BTreeSet<_>>())
+            });
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+/// A capture changes the line endings of a file as git does, whatever is staged, on disk, set as an
+/// attribute and set in the configuration.
+#[test]
+fn how_line_endings_change() -> eyre::Result<()> {
+    let folder = tempfile::tempdir()?;
+    let path = folder.path().join("checkout");
+    std::fs::create_dir(&path)?;
+    git(&path, &["init", "-q"])?;
+    let contents = [
+        vec![""],
+        vec!["one\n", "two\n"],
+        vec!["one\r\n", "two\r\n"],
+        vec!["one\r\n", "two\n"],
+        vec!["one\r", "two\r\n"],
+        vec!["one\r", "\r\n"],
+        vec!["a\0b\r\n"],
+        vec!["\u{b}\r\n"],
+        vec!["\u{b}\n"],
+        vec!["\u{8}\t\u{c}\u{1b}\r\n"],
+        vec!["one\r\n", "\u{1a}"],
+        vec!["\u{1a}\r\n", "\u{1a}"],
+        vec!["ü\u{7f}\r\n"],
+        [vec!["x"; 128], vec!["\u{1}\r\n"]].concat(),
+        [vec!["x"; 127], vec!["\u{1}\r\n"]].concat(),
+    ];
+    let contents = contents.map(|parts| parts.concat());
+    let attributes = [
+        "text",
+        "-text",
+        "text=auto",
+        "text=input",
+        "text=other",
+        "eol=lf",
+        "eol=crlf",
+        "eol=other",
+        "text=auto eol=crlf",
+        "-text eol=lf",
+        "crlf",
+        "-crlf",
+        "crlf=input",
+        "crlf=auto",
+        "text=other crlf",
+        "binary",
+        "binary text",
+        "diff",
+    ];
+    // A folder for each attribute has a file for each two contents, the staged and the new.
+    let mut rules = String::new();
+    let mut files = Vec::new();
+    for (folder, attribute) in attributes.iter().enumerate() {
+        rules.push_str(&["/", &folder.to_string(), "/* ", attribute, "\n"].concat());
+        std::fs::create_dir(path.join(folder.to_string()))?;
+        for (from, staged) in contents.iter().enumerate() {
+            for (to, new) in contents.iter().enumerate().filter(|&(to, _)| to != from) {
+                let file = path.join(format!("{folder}/{from}-{to}"));
+                std::fs::write(&file, staged)?;
+                files.push((file, new));
+            }
+        }
+    }
+    git(&path, &["-c", "core.autocrlf=false", "add", "-A"])?;
+    git(&path, &["commit", "-q", "-m", "one"])?;
+    std::fs::create_dir_all(path.join(".git/info"))?;
+    std::fs::write(path.join(".git/info/attributes"), rules)?;
+    for (file, new) in files {
+        std::fs::write(file, new)?;
+    }
+    for autocrlf in ["false", "true", "input"] {
+        git(&path, &["config", "core.autocrlf", autocrlf])?;
+        let [git, libgit2] = sources(&path)?.map(|(name, source)| {
+            let private =
+                PrivateRepo::open(&folder.path().join([name, autocrlf].concat()), &source)?;
+            let place = private.place();
+            let captured = source
+                .git
+                .capture(place, &source.place, Objects::Private, &[])?;
+            Ok::<_, eyre::Report>(captured.tree)
+        });
+        assert_eq!(git?, libgit2?, "core.autocrlf={autocrlf}");
+    }
+    Ok(())
 }
 
 /// A private repository made by either holds the same objects, and packs them into a pack that is

@@ -302,7 +302,7 @@ pub(super) struct PathAttribute {
 }
 
 /// What an attribute is set to.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum AttributeValue {
     Set,
     Unset,

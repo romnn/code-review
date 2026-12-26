@@ -415,8 +415,7 @@ fn a_partial_clone_reports_the_object_it_lacks() -> eyre::Result<()> {
 
 /// What libgit2 cannot read as git does it refuses, with the reason, and records nothing: an
 /// index split or sparse, SHA-256 objects, a file git would convert from another encoding or for
-/// its `ident` attribute, a pattern in quotes in `.gitattributes`, and settings that a remote's URL
-/// includes or the environment holds.
+/// its `ident` attribute, and settings that a remote's URL includes or the environment holds.
 #[cfg(feature = "libgit2")]
 #[gtest]
 fn what_libgit2_cannot_read_is_refused() -> eyre::Result<()> {
@@ -461,15 +460,6 @@ fn what_libgit2_cannot_read_is_refused() -> eyre::Result<()> {
         test.write("version.id", "$Identifier: 1 $\n")
     })?;
     expect_that!(marked, contains_substring("version.id"));
-    let quoted = refused(&|test| {
-        let attributes = ["* text\n", "\"a b.txt\" -text\n"].concat();
-        test.write(".gitattributes", &attributes)?;
-        test.write("a b.txt", "one\n")?;
-        test.commit("text")?;
-        // To git, the second rule makes this a change.
-        test.write("a b.txt", "one\r\n")
-    })?;
-    expect_that!(quoted, contains_substring(".gitattributes"));
     let test = TestRepo::new()?;
     let mut elsewhere = Repo::discover(test.path())?;
     elsewhere.set_command_env([("GIT_CONFIG_COUNT", "0")]);

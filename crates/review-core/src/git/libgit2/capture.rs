@@ -7,9 +7,9 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use git2::{AttrCheckFlags, Index, IndexEntryExtendedFlag, Odb, Repository};
+use git2::{Index, IndexEntryExtendedFlag, Odb, Repository};
 
-use super::attributes::{ATTRIBUTES, attribute, refuse_quotes, with_index_of};
+use super::attributes::{Attributes, Source};
 use super::excludes::{Excludes, Judge};
 use super::files::{Files, GITLINK, Unreadable, os_path};
 use super::import::{closure, import};
@@ -18,7 +18,7 @@ use super::scan::{Changed, Tracked, changed};
 use super::{Libgit2, failed, object_id, open, refused};
 use crate::error::Error;
 use crate::git::Busy;
-use crate::git::operations::{AttributeValue, CapturedTree, Objects, Place};
+use crate::git::operations::{CapturedTree, Objects, Place};
 use crate::ids::ObjectId;
 
 /// How many entries of an in-memory object database are asked before those on disk.
@@ -59,14 +59,21 @@ impl Libgit2 {
         memory.set_odb(&odb).map_err(failed(what))?;
 
         let files = Files::new(&memory, &staged, work_tree)?;
+        let on_disk = Source::WorkTree(&files, &staged);
+        let mut on_disk = Attributes::open(source, &clone, on_disk)?;
         let Changed {
             paths,
             deleted,
             mut unreadable,
-        } = changed(&clone, &files, &staged)?;
-        let committed = head.as_ref().map(|head| with_index_of(source, head));
-        refuse_unknown_attributes(&clone, &staged, &files, &paths)?;
-        let filtered = filtered(&clone, committed.transpose()?.as_ref(), &paths)?;
+        } = changed(&clone, &files, &staged, &mut on_disk)?;
+        let mut views = vec![on_disk];
+        views.push(Attributes::open(source, &clone, Source::Index(&staged))?);
+        let committed = head.as_ref().map(|head| root_tree(&clone, head));
+        let committed = committed.transpose()?;
+        if let Some(tree) = &committed {
+            views.push(Attributes::open(source, &clone, Source::Commit(tree))?);
+        }
+        let filtered = filtered(&mut views, &paths)?;
 
         // The copy of the index that takes the changes.
         let what = "stage the changes";
@@ -77,21 +84,29 @@ impl Libgit2 {
                 index.add(&entry).map_err(failed(what))?;
             }
         }
-        // Deletions first, since a file may have taken the place of a folder.
+        // Deletions first, since a file may have taken the place of a folder, and a deleted
+        // `.gitattributes` holds no longer.
         for path in deleted.iter().filter(|path| !filtered.contains(*path)) {
             remove(&mut index, path)?;
         }
-        for path in paths.iter().filter(|path| !filtered.contains(*path)) {
-            if deleted.contains(path) {
+        let mut taken = Vec::new();
+        let mut attributes = Attributes::open(source, &clone, Source::WorkTree(&files, &index))?;
+        for path in paths.difference(&deleted) {
+            if filtered.contains(path) {
                 continue;
             }
-            match files.stage(path) {
-                Ok(Some(entry)) => index.add(&entry).map_err(failed(what))?,
-                // Gone since the scan.
-                Ok(None) => remove(&mut index, path)?,
+            match files.stage(path, attributes.endings(path)?) {
+                Ok(entry) => taken.push((path, entry)),
                 Err(Unreadable) => {
                     unreadable.insert(path.clone());
                 }
+            }
+        }
+        for (path, entry) in taken {
+            match entry {
+                Some(entry) => index.add(&entry).map_err(failed(what))?,
+                // Gone since the scan.
+                None => remove(&mut index, path)?,
             }
         }
         let tree = index
@@ -163,80 +178,16 @@ fn bring(odb: &Odb<'_>, from: &Repository, roots: &[ObjectId]) -> Result<(), Err
     Ok(())
 }
 
-/// Refuses attributes that libgit2 would read otherwise than git, in the files that hold those of
-/// `paths` on disk and in `index`.
-fn refuse_unknown_attributes(
-    clone: &Repository,
-    index: &Index,
-    files: &Files<'_>,
-    paths: &BTreeSet<Vec<u8>>,
-) -> Result<(), Error> {
-    let what = "look up attributes";
-    let mut config = clone.config().map_err(failed(what))?;
-    let config = config.snapshot().map_err(failed(what))?;
-    let everywhere = [
-        Some(clone.commondir().join("info/attributes")),
-        config.get_path("core.attributesfile").ok(),
-    ];
-    let mut folders = BTreeSet::from([&b""[..]]);
-    for path in paths {
-        let slashes = path.iter().enumerate().filter(|&(_, &byte)| byte == b'/');
-        folders.extend(slashes.filter_map(|(at, _)| path.get(..=at)));
-    }
-    let named = folders
-        .into_iter()
-        .map(|folder| [folder, ATTRIBUTES].concat());
-    let (mut on_disk, mut staged) = (Vec::from_iter(everywhere.into_iter().flatten()), Vec::new());
-    for file in named {
-        on_disk.push(files.at(&file));
-        staged.extend(index.get_path(&os_path(&file), 0));
-    }
-    for file in on_disk {
-        // One that cannot be read holds no attributes for libgit2 either.
-        if let Ok(text) = std::fs::read(&file) {
-            refuse_quotes(&text, &file.display().to_string())?;
-        }
-    }
-    for entry in staged {
-        let blob = clone.find_blob(entry.id).map_err(failed(what))?;
-        refuse_quotes(blob.content(), &String::from_utf8_lossy(&entry.path))?;
-    }
-    Ok(())
-}
-
-/// Returns those of `paths` whose `filter` attribute is set in the working tree's, the index's
-/// or `head`'s attributes.
-///
-/// # Errors
-///
-/// Returns an error for a path that git would convert in a way that libgit2 does not know of or
-/// gets wrong: from another encoding, or for its `ident` attribute.
+/// Returns those of `paths` whose `filter` attribute is set in any of `views`.
 fn filtered(
-    clone: &Repository,
-    head: Option<&Repository>,
+    views: &mut [Attributes<'_>],
     paths: &BTreeSet<Vec<u8>>,
 ) -> Result<BTreeSet<Vec<u8>>, Error> {
-    let is_set = |repo: &Repository, path: &[u8], name: &str, flags: AttrCheckFlags| {
-        attribute(repo, &os_path(path), name, flags)
-            .map(|value| !matches!(value, AttributeValue::Unspecified | AttributeValue::Unset))
-    };
-    let mut places = vec![
-        (clone, AttrCheckFlags::FILE_THEN_INDEX),
-        (clone, AttrCheckFlags::INDEX_ONLY),
-    ];
-    places.extend(head.map(|head| (head, AttrCheckFlags::INDEX_ONLY)));
     let mut filtered = BTreeSet::new();
     for path in paths {
-        for &(repo, flags) in &places {
-            if is_set(repo, path, "filter", flags)? {
+        for attributes in &mut *views {
+            if attributes.of(path)?.has("filter") {
                 filtered.insert(path.clone());
-            }
-        }
-        for name in ["working-tree-encoding", "ident"] {
-            if is_set(clone, path, name, AttrCheckFlags::FILE_THEN_INDEX)? {
-                let path = String::from_utf8_lossy(path);
-                let why = format!("libgit2 does not know the `{name}` attribute of {path}");
-                return Err(refused("read a file", why));
             }
         }
     }

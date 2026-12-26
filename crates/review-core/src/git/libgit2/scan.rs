@@ -9,6 +9,7 @@ use std::time::UNIX_EPOCH;
 
 use git2::{Index, IndexEntry, IndexEntryExtendedFlag, IndexEntryFlag, IndexTime, Repository};
 
+use super::attributes::Attributes;
 use super::excludes::{Excludes, Rules, ignores};
 use super::failed;
 #[cfg(unix)]
@@ -72,9 +73,11 @@ pub(super) fn changed(
     clone: &Repository,
     files: &Files<'_>,
     index: &Index,
+    attributes: &mut Attributes<'_>,
 ) -> Result<Changed, Error> {
     let mut scan = Scan {
         files,
+        attributes,
         tracked: Tracked::of(index),
         excludes: Excludes::of(clone, &files.at(b""))?,
         folders: HashMap::new(),
@@ -87,15 +90,16 @@ pub(super) fn changed(
         .and_then(|path| path.metadata().ok())
         .and_then(|index| Stamp::of(&index));
     for entry in index.iter() {
-        scan.compare(&entry, written, sparse);
+        scan.compare(&entry, written, sparse)?;
     }
     let mut stack = scan.excludes.at_root()?;
     scan.untracked(&mut Vec::new(), &mut stack)?;
     Ok(scan.changed)
 }
 
-struct Scan<'a> {
+struct Scan<'a, 'source> {
     files: &'a Files<'a>,
+    attributes: &'a mut Attributes<'source>,
     tracked: Tracked,
     excludes: Excludes,
     /// Whether each folder a tracked file is in is one, all the way up, and not a link to one.
@@ -103,9 +107,14 @@ struct Scan<'a> {
     changed: Changed,
 }
 
-impl Scan<'_> {
+impl Scan<'_, '_> {
     /// Compares a tracked file with its `entry` in the index, `written` then.
-    fn compare(&mut self, entry: &IndexEntry, written: Option<Stamp>, sparse: bool) {
+    fn compare(
+        &mut self,
+        entry: &IndexEntry,
+        written: Option<Stamp>,
+        sparse: bool,
+    ) -> Result<(), Error> {
         let path = &entry.path;
         let at = self.files.at(path);
         let on_disk = at.symlink_metadata();
@@ -115,7 +124,7 @@ impl Scan<'_> {
         let skipped = entry.flags_extended & IndexEntryExtendedFlag::SKIP_WORKTREE.bits() != 0
             && !(sparse && on_disk.is_ok());
         if assumed || skipped {
-            return;
+            return Ok(());
         }
         let metadata = match on_disk {
             Ok(metadata) if self.in_folders(path) => metadata,
@@ -126,27 +135,27 @@ impl Scan<'_> {
                 ) =>
             {
                 self.changed.unreadable.insert(path.clone());
-                return;
+                return Ok(());
             }
             // Gone, or beyond a link that took the place of its folder.
             _ => {
                 self.changed.deleted.insert(path.clone());
                 self.changed.paths.insert(path.clone());
-                return;
+                return Ok(());
             }
         };
         if metadata.is_dir() {
             match commit_of(&at) {
-                Ok(Some(commit)) if commit == entry.id => return,
+                Ok(Some(commit)) if commit == entry.id => return Ok(()),
                 // A submodule that is not checked out is as the index has it.
-                Ok(None) if entry.mode == GITLINK => return,
+                Ok(None) if entry.mode == GITLINK => return Ok(()),
                 Ok(None) => {
                     self.changed.deleted.insert(path.clone());
                 }
                 Ok(Some(_)) => {}
                 Err(Unreadable) => {
                     self.changed.unreadable.insert(path.clone());
-                    return;
+                    return Ok(());
                 }
             }
         } else if is_as_staged(entry, &metadata) {
@@ -154,15 +163,17 @@ impl Scan<'_> {
             // clock, which only its contents tell.
             let late = Stamp::of(&metadata) >= written;
             if !late {
-                return;
+                return Ok(());
             }
-            if let Ok(Some(now)) = self.files.stage(path)
+            let endings = self.attributes.endings(path)?;
+            if let Ok(Some(now)) = self.files.stage(path, endings)
                 && (now.mode, now.id) == (entry.mode, entry.id)
             {
-                return;
+                return Ok(());
             }
         }
         self.changed.paths.insert(path.clone());
+        Ok(())
     }
 
     /// Whether every path above `path` is a folder.
