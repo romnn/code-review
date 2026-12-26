@@ -550,7 +550,11 @@ fn edited(path: &Path) -> eyre::Result<()> {
     for file in UNTRACKED {
         write(file, &["one\r\n", "two\n"].concat())?;
     }
-    git(path, &["add", "--intent-to-add", "announced.big"])?;
+    // By force, since a rule for upper case letters takes any where case is ignored.
+    git(
+        path,
+        &["add", "--force", "--intent-to-add", "announced.big"],
+    )?;
     // What is tracked changes its contents, its mode and its kind.
     write("same.rs", "edited\n")?;
     std::fs::set_permissions(path.join("binary"), std::fs::Permissions::from_mode(0o755))?;
@@ -583,7 +587,7 @@ fn edited(path: &Path) -> eyre::Result<()> {
 }
 
 /// A capture takes the same files either way, whether it keeps the objects or not, and the same
-/// files count as ignored.
+/// files count as ignored, with the case of names ignored, as on macOS and Windows, and without.
 #[cfg(unix)]
 #[test]
 fn what_a_capture_takes() -> eyre::Result<()> {
@@ -592,9 +596,13 @@ fn what_a_capture_takes() -> eyre::Result<()> {
     std::fs::create_dir(&path)?;
     awkward(&path)?;
     edited(&path)?;
-    let [git, libgit2] =
-        sources(&path)?.map(|(name, source)| taken(&folder.path().join(name), &source));
-    assert_eq!(git?, libgit2?);
+    for ignore_case in ["false", "true"] {
+        git(&path, &["config", "core.ignoreCase", ignore_case])?;
+        let archives = folder.path().join(ignore_case);
+        let [git, libgit2] =
+            sources(&path)?.map(|(name, source)| taken(&archives.join(name), &source));
+        assert_eq!(git?, libgit2?, "core.ignoreCase={ignore_case}");
+    }
     Ok(())
 }
 
