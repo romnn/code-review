@@ -416,7 +416,8 @@ impl Cli<'_> {
     }
 
     pub(super) fn upstream(&self, branch: &str) -> Result<Option<ObjectId>, Error> {
-        self.object_at(&format!("refs/heads/{branch}@{{upstream}}"))
+        // Git takes only a branch's short name there.
+        self.object_at(&format!("{branch}@{{upstream}}"))
     }
 
     pub(super) fn advertised_refs(

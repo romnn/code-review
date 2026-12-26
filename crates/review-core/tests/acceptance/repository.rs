@@ -507,6 +507,24 @@ mod pull_requests {
         Ok(())
     }
 
+    /// The upstream of a branch is the one it is set to follow, whatever its name and remote are.
+    #[gtest]
+    fn a_branch_has_the_upstream_it_follows() -> eyre::Result<()> {
+        let test = feature_repo()?;
+        let followed = test.git(&["rev-parse", "main"])?;
+        test.git(&["remote", "add", "fork", "https://example.com/fork.git"])?;
+        test.git(&["update-ref", "refs/remotes/fork/topic", &followed])?;
+        test.git(&["config", "branch.feature.remote", "fork"])?;
+        test.git(&["config", "branch.feature.merge", "refs/heads/topic"])?;
+        let repo = Repo::discover(test.path())?;
+        let upstream = repo.branch_identity("feature")?.upstream;
+        expect_that!(
+            upstream.as_ref().map(review_core::ObjectId::as_str),
+            some(eq(followed.as_str()))
+        );
+        Ok(())
+    }
+
     /// A local branch that tracks a remote branch of another name, such as `review-topic`
     /// tracking `topic`, has the pull request of `topic`, whatever `gh` reports as its head.
     #[gtest]
