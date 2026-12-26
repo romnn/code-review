@@ -9,7 +9,7 @@ use super::objects::names_nothing;
 use super::{failed, refused};
 use crate::error::Error;
 use crate::git::operations::Place;
-use crate::git::policy::{COMMAND_ENV, CommandPolicy};
+use crate::git::policy::CommandPolicy;
 
 /// Variables that have git read other settings than those of its usual files, which libgit2
 /// reads.
@@ -56,9 +56,10 @@ pub(super) fn setting(
     match config.get_entry(key) {
         // A key alone stands for true.
         Ok(entry) if !entry.has_value() => Ok(Some("true".to_owned())),
-        Ok(entry) => Ok(Some(
-            String::from_utf8_lossy(entry.value_bytes()).into_owned(),
-        )),
+        Ok(entry) => match entry.value() {
+            Ok(value) => Ok(Some(value.to_owned())),
+            Err(err) => Err(failed(what)(err)),
+        },
         Err(err) if names_nothing(&err) => Ok(None),
         Err(err) => Err(failed(what)(err)),
     }
@@ -104,8 +105,8 @@ pub(super) fn users_file(
 /// Has `command`, a program that git would start to reach a remote, run as git would run it at
 /// `place`.
 pub(super) fn prepare(command: &mut Command, place: &Place) {
-    command.current_dir(directory(place)).envs(COMMAND_ENV);
-    place.policy.apply_env(command);
+    command.current_dir(directory(place));
+    place.policy.set_env(command, place.clone.is_some());
     place.policy.prepare_remote(command);
 }
 

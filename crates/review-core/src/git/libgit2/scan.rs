@@ -75,16 +75,21 @@ pub(super) fn changed(
     index: &Index,
     attributes: &mut Attributes<'_>,
 ) -> Result<Changed, Error> {
+    let config = clone.config().map_err(failed("read the configuration"))?;
+    let sparse = config.get_bool("core.sparsecheckout").unwrap_or(false);
+    let checks_place = !config
+        .get_string("core.checkstat")
+        .is_ok_and(|set| set == "minimal");
     let mut scan = Scan {
         files,
         attributes,
+        checks_change: checks_place && config.get_bool("core.trustctime").unwrap_or(true),
+        checks_place,
         tracked: Tracked::of(index),
         excludes: Excludes::of(place, clone, index, &files.at(b""))?,
         folders: HashMap::new(),
         changed: Changed::default(),
     };
-    let config = clone.config().map_err(failed("read the configuration"))?;
-    let sparse = config.get_bool("core.sparsecheckout").unwrap_or(false);
     let written = index
         .path()
         .and_then(|path| path.metadata().ok())
@@ -100,6 +105,10 @@ pub(super) fn changed(
 struct Scan<'a, 'source> {
     files: &'a Files<'a>,
     attributes: &'a mut Attributes<'source>,
+    /// Whether it counts when a file was last changed in any way, its permissions included.
+    checks_change: bool,
+    /// Whether it counts where on the disk a file is.
+    checks_place: bool,
     tracked: Tracked,
     excludes: Excludes,
     /// Whether each folder a tracked file is in is one, all the way up, and not a link to one.
@@ -119,11 +128,7 @@ impl Scan<'_, '_> {
         let at = self.files.at(path);
         let on_disk = at.symlink_metadata();
         let assumed = entry.flags & IndexEntryFlag::VALID.bits() != 0;
-        // A sparse checkout leaves such files out, and git takes one that is there all the same
-        // for any other.
-        let skipped = entry.flags_extended & IndexEntryExtendedFlag::SKIP_WORKTREE.bits() != 0
-            && !(sparse && on_disk.is_ok());
-        if assumed || skipped {
+        if assumed || is_left_out(entry, sparse, on_disk.is_ok()) {
             return Ok(());
         }
         let metadata = match on_disk {
@@ -158,7 +163,9 @@ impl Scan<'_, '_> {
                     return Ok(());
                 }
             }
-        } else if self.files.mode(path, &metadata) == entry.mode && is_as_staged(entry, &metadata) {
+        } else if self.files.mode(path, &metadata) == entry.mode
+            && self.looks_as_staged(entry, &metadata)
+        {
             // A file written as late as the index may have changed since within one tick of the
             // clock, which only its contents tell.
             let late = Stamp::of(&metadata) >= written;
@@ -174,6 +181,33 @@ impl Scan<'_, '_> {
         }
         self.changed.paths.insert(path.clone());
         Ok(())
+    }
+
+    /// Whether a file has the size, dates and place on disk that `entry` was staged with, as far as
+    /// they count, so its contents need no look.
+    fn looks_as_staged(&self, entry: &IndexEntry, metadata: &std::fs::Metadata) -> bool {
+        // The index holds the low 32 bits of each number.
+        let low = |number: u64| number & u64::from(u32::MAX);
+        let staged = |time: IndexTime| {
+            (
+                u64::from(time.seconds().cast_unsigned()),
+                time.nanoseconds(),
+            )
+        };
+        let modified = Stamp::of(metadata).map(|Stamp(seconds, rest)| (low(seconds), rest));
+        let in_place = cfg_select! {
+            unix => {{
+                use std::os::unix::fs::MetadataExt as _;
+                let seconds = low(metadata.ctime().cast_unsigned());
+                let changed = (seconds, u32::try_from(metadata.ctime_nsec()).unwrap_or(0));
+                (!self.checks_change || staged(entry.ctime) == changed)
+                    && (!self.checks_place || u64::from(entry.ino) == low(metadata.ino()))
+            }}
+            _ => true,
+        };
+        modified == Some(staged(entry.mtime))
+            && u64::from(entry.file_size) == low(metadata.len())
+            && in_place
     }
 
     /// Whether every path above `path` is a folder.
@@ -254,6 +288,13 @@ impl Scan<'_, '_> {
     }
 }
 
+/// Whether a checkout, `sparse` or not, leaves out the file of `entry`: git takes one that
+/// `is_there` in a sparse checkout all the same for any other.
+pub(super) fn is_left_out(entry: &IndexEntry, sparse: bool, is_there: bool) -> bool {
+    let skipped = entry.flags_extended & IndexEntryExtendedFlag::SKIP_WORKTREE.bits() != 0;
+    skipped && !(sparse && is_there)
+}
+
 /// Whether the folder at `path` is the working tree of another repository.
 fn is_repository(path: &Path) -> bool {
     let git = path.join(".git");
@@ -269,30 +310,4 @@ impl Stamp {
         let since = metadata.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
         Some(Self(since.as_secs(), since.subsec_nanos()))
     }
-}
-
-/// Whether a file has the size, dates and place on disk that `entry` was staged with, so its
-/// contents need no look.
-fn is_as_staged(entry: &IndexEntry, metadata: &std::fs::Metadata) -> bool {
-    // The index holds the low 32 bits of each number.
-    let low = |number: u64| number & u64::from(u32::MAX);
-    let staged = |time: IndexTime| {
-        (
-            u64::from(time.seconds().cast_unsigned()),
-            time.nanoseconds(),
-        )
-    };
-    let modified = Stamp::of(metadata).map(|Stamp(seconds, rest)| (low(seconds), rest));
-    let in_place = cfg_select! {
-        unix => {{
-            use std::os::unix::fs::MetadataExt as _;
-            let changed = low(metadata.ctime().cast_unsigned());
-            staged(entry.ctime) == (changed, u32::try_from(metadata.ctime_nsec()).unwrap_or(0))
-                && u64::from(entry.ino) == low(metadata.ino())
-        }}
-        _ => true,
-    };
-    modified == Some(staged(entry.mtime))
-        && u64::from(entry.file_size) == low(metadata.len())
-        && in_place
 }

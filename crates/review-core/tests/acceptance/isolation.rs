@@ -425,6 +425,13 @@ fn a_missing_reflog_is_not_made() -> eyre::Result<()> {
     expect_true!(repo.resolve_commit("v1@{1}").is_err());
     expect_true!(repo.resolve_commit("HEAD@{0}").is_ok());
     expect_that!(files(&test.path().join(".git"))?, eq(&before));
+    // `HEAD` has a reflog of its own, apart from the branch's.
+    std::fs::remove_file(test.path().join(".git/logs/HEAD"))?;
+    let before = files(&test.path().join(".git"))?;
+    for name in ["HEAD@{1}", "@{-1}"] {
+        expect_true!(repo.resolve_commit(name).is_err(), "{name}");
+    }
+    expect_that!(files(&test.path().join(".git"))?, eq(&before));
     Ok(())
 }
 

@@ -31,7 +31,7 @@ const FOR_ALL_USERS: &str = "/etc/gitattributes";
 /// What git has set before it reads any file.
 const BUILT_IN: &[u8] = b"[attr]binary -diff -merge -text";
 
-/// A line this long is none to git, or, to an older one, like any other.
+/// A line this long is none to git, and more than one to an older git.
 const TOO_LONG: usize = 2048;
 
 /// What stands between the words of a line.
@@ -249,14 +249,14 @@ impl<'a> Attributes<'a> {
     fn rules(&mut self, text: &[u8], below: usize) -> Result<Rules, Error> {
         let (mut patterns, mut settings) = (Vec::new(), Vec::new());
         for line in text.split(|&byte| byte == b'\n') {
-            let length = line.len();
-            let Some(line) = Line::of(line) else {
-                continue;
-            };
-            if length >= TOO_LONG {
+            if line.len() >= TOO_LONG {
+                let length = line.len();
                 let why = format!("libgit2 does not know a line of attributes with {length} bytes");
                 return Err(refused(WHAT, why));
             }
+            let Some(line) = Line::of(line) else {
+                continue;
+            };
             match line.pattern.strip_prefix(b"[attr]") {
                 Some(name) if !name.is_empty() => {
                     let mut words = name.split(|byte| BLANKS.contains(byte));

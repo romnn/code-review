@@ -108,6 +108,7 @@ fn awkward(path: &Path) -> eyre::Result<()> {
     )?;
     write("src/deep/.gitattributes", "*.rs !diff linguist-generated\n")?;
     write("sparse/.gitignore", "!kept.log\n")?;
+    write("linked/.gitignore", "*.dat\n")?;
     write("Cargo.lock", "needle\n")?;
     run(&["add", "-A"])?;
     run(&[
@@ -473,7 +474,7 @@ fn sources(path: &Path) -> eyre::Result<[(&'static str, Repo); 2]> {
 
 /// Files of the [`edited`] checkout that no index tracks.
 #[cfg(unix)]
-const UNTRACKED: [&str; 20] = [
+const UNTRACKED: [&str; 21] = [
     "a.log",
     "new.rs",
     "new.{rs,go}",
@@ -494,6 +495,7 @@ const UNTRACKED: [&str; 20] = [
     "-dash",
     "sparse/kept.log",
     "src/around.rs",
+    "linked/new.dat",
 ];
 
 /// Edits the [`awkward`] repository at `path`: files that rules ignore or take back, and changes of
@@ -559,12 +561,14 @@ fn edited(path: &Path) -> eyre::Result<()> {
         &path.join("src"),
         &["commit", "-q", "--allow-empty", "-m", "one"],
     )?;
-    // The rules of a file that a sparse checkout leaves out hold all the same.
-    git(
-        path,
-        &["update-index", "--skip-worktree", "sparse/.gitignore"],
-    )?;
-    std::fs::remove_file(path.join("sparse/.gitignore"))?;
+    // The rules of a file that a sparse checkout leaves out hold all the same, but not where a link
+    // is in its place, which git does not follow.
+    git(path, &["config", "core.sparseCheckout", "true"])?;
+    for file in ["sparse/.gitignore", "linked/.gitignore"] {
+        git(path, &["update-index", "--skip-worktree", file])?;
+        std::fs::remove_file(path.join(file))?;
+    }
+    symlink("nowhere", path.join("linked/.gitignore"))?;
     Ok(())
 }
 

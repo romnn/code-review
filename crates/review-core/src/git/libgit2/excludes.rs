@@ -6,12 +6,12 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use git2::{Index, IndexEntryExtendedFlag, Repository};
+use git2::{Index, Repository};
 use regex::bytes::RegexSet;
 
 use super::files::{os_path, read_rules, without_mark};
 use super::pattern::matcher;
-use super::scan::Tracked;
+use super::scan::{Tracked, is_left_out};
 use super::settings::users_file;
 use super::{failed, refused};
 use crate::error::Error;
@@ -69,10 +69,13 @@ impl Excludes {
                 excludes.everywhere.push(excludes.rules(&text, 0)?);
             }
         }
+        let sparse = config.get_bool("core.sparsecheckout").unwrap_or(false);
         for entry in index.iter() {
-            let skipped = entry.flags_extended & IndexEntryExtendedFlag::SKIP_WORKTREE.bits() != 0;
-            let folder = entry.path.strip_suffix(b".gitignore").filter(|_| skipped);
-            if let Some(folder) = folder.filter(|path| path.is_empty() || path.ends_with(b"/")) {
+            let folder = entry.path.strip_suffix(b".gitignore");
+            let on_disk = || work_tree.join(os_path(&entry.path)).symlink_metadata();
+            if let Some(folder) = folder.filter(|path| path.is_empty() || path.ends_with(b"/"))
+                && is_left_out(&entry, sparse, on_disk().is_ok())
+            {
                 let blob = clone.find_blob(entry.id).map_err(failed(what))?;
                 let rules = excludes.rules(without_mark(blob.content()), folder.len())?;
                 excludes.left_out.insert(folder.to_vec(), rules);

@@ -59,7 +59,7 @@ impl Libgit2 {
                 let proxy = proxy(&repo, remote)?;
                 let connection = connection
                     .connect_auth(Direction::Fetch, Some(callbacks), Some(proxy))
-                    .map_err(failed(what))?;
+                    .map_err(unreachable)?;
                 for head in connection.list().map_err(failed(what))? {
                     if refs.contains(&head.name()) {
                         advertise(head.name(), head.oid())?;
@@ -110,7 +110,7 @@ impl Libgit2 {
         // Without a message of its own, a reflog would get the URL, with any password in it.
         connection
             .fetch(refspecs, Some(&mut options), Some("fetch"))
-            .map_err(failed(what))
+            .map_err(unreachable)
     }
 
     pub(super) fn seed_into(place: &Place, source: &Place, tips: &[ObjectId]) -> Result<(), Error> {
@@ -289,6 +289,16 @@ fn know_commits_of(repo: &Repository, source: &Repository) -> Result<(), Error> 
     std::fs::write(&path, packed).map_err(|err| Error::io("write", &path, err))
 }
 
+/// Reports why a remote cannot be reached, but without the URL of a proxy that libgit2 cannot use,
+/// which may hold a password.
+fn unreachable(err: git2::Error) -> Error {
+    if err.message().starts_with("invalid URL") {
+        let why = "libgit2 cannot use the proxy: it knows only http and https ones";
+        return refused("reach a remote", why.to_owned());
+    }
+    failed("reach a remote")(err)
+}
+
 /// The proxy for `remote`, the name of one or a URL: its own if it has one, where an empty one
 /// stands for none, or else the one for every remote.
 fn proxy(repo: &Repository, remote: &str) -> Result<ProxyOptions<'static>, Error> {
@@ -323,4 +333,30 @@ fn callbacks<'place>(
         login::ask(&config, place, url, user)
     });
     Ok(callbacks)
+}
+
+#[cfg(test)]
+mod tests {
+    use color_eyre::eyre;
+
+    use super::*;
+    use crate::testing::git;
+
+    /// A proxy that libgit2 cannot use is named without its URL, which may hold a password.
+    #[test]
+    fn a_password_of_a_proxy_is_in_no_message() -> eyre::Result<()> {
+        let folder = tempfile::tempdir()?;
+        let set = |key: &str, value: &str| git(folder.path(), &["config", key, value]);
+        git(folder.path(), &["init", "-q"])?;
+        set("remote.origin.url", "https://example.invalid/a.git")?;
+        let (_, place) = crate::git::libgit2::discover(folder.path())?;
+        for key in ["http.proxy", "remote.origin.proxy"] {
+            set(key, "socks5h://me:secret@localhost")?;
+            let refused = Libgit2::advertised_refs_at(&place, "origin", &["HEAD"]);
+            let why = refused.map(|_| ()).map_err(|err| format!("{err} {err:?}"));
+            let why = why.err().unwrap_or_default();
+            assert!(why.contains("proxy") && !why.contains("secret"), "{why}");
+        }
+        Ok(())
+    }
 }

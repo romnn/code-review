@@ -133,9 +133,8 @@ fn maintain(dir: &ReviewDir, archive: &PrivateRepo, limit: u64) -> Result<(), Er
     if archive.compaction_due(retained(data_dir)? > limit)? {
         // The log says what stays, and pins only add to it, since a pin that cannot be read may be
         // left out of the list without a word.
-        let missing = archive.repo().missing(&recorded)?;
+        // A snapshot that cannot be read ends the compaction before it removes anything.
         let mut roots = recorded;
-        roots.retain(|snapshot| !missing.contains(snapshot));
         let pins = archive.repo().refs_under("refs/")?;
         roots.extend(pins.into_iter().map(|pin| pin.target));
         roots.sort();

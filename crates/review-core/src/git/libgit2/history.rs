@@ -245,12 +245,19 @@ fn named(
     kind: Option<ObjectType>,
 ) -> Result<Option<ObjectId>, Error> {
     // To look into the reflog of a ref that has none, libgit2 makes one.
-    if let Some((name, entry)) = rev.split_once("@{")
-        && !entry.starts_with(['u', 'U', 'p', 'P'])
-    {
-        let name = if name.is_empty() { "HEAD" } else { name };
-        let reference = repo.resolve_reference_from_short_name(name);
-        let name = reference.and_then(|reference| reference.name().map(str::to_owned));
+    for (at, selector) in rev.match_indices("@{") {
+        let (name, entry) = rev.split_at(at);
+        let entry = entry.strip_prefix(selector).unwrap_or(entry);
+        if entry.starts_with(['u', 'U', 'p', 'P']) {
+            continue;
+        }
+        // `HEAD` has a log of its own, which also says what was checked out before.
+        let name = if name == "HEAD" || entry.starts_with('-') {
+            Ok("HEAD".to_owned())
+        } else {
+            let reference = repo.resolve_reference_from_short_name(name);
+            reference.and_then(|reference| reference.name().map(str::to_owned))
+        };
         if !name.is_ok_and(|name| repo.reference_has_log(&name).unwrap_or(false)) {
             return Ok(None);
         }
