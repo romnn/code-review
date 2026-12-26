@@ -9,7 +9,7 @@
 use std::path::Path;
 
 #[cfg(doc)]
-use super::cli::CloneContext;
+use super::operations::CloneContext;
 use super::{PrivateRepo, RefEntry, Repo};
 use crate::error::Error;
 use crate::ids::ObjectId;
@@ -21,7 +21,7 @@ impl Repo {
         remote: &str,
         refs: &[&str],
     ) -> Result<Vec<RefEntry>, Error> {
-        self.cli.advertised_refs(remote, refs)
+        self.git.advertised_refs(&self.place, remote, refs)
     }
 }
 
@@ -59,14 +59,18 @@ impl FetchRepo {
         borrow: Option<&Repo>,
         deepen: Option<u32>,
     ) -> Result<(), Error> {
-        let borrow = borrow.map(|repo| &*repo.cli);
-        self.repo().cli.fetch(remote, refspecs, borrow, deepen)
+        let borrow = borrow.map(|repo| &*repo.place);
+        self.repo()
+            .git
+            .fetch(self.private.place(), remote, refspecs, borrow, deepen)
     }
 
     /// Copies the history of `tips` the shallow `source` holds, with where it stops, so that
     /// the history can be deepened here.
     pub(crate) fn seed(&self, source: &Repo, tips: &[ObjectId]) -> Result<(), Error> {
-        self.repo().cli.seed(&source.cli, tips)
+        self.repo()
+            .git
+            .seed(self.private.place(), &source.place, tips)
     }
 
     /// Returns every merge base of `target` and `head`, best first, deepening the history from

@@ -16,7 +16,7 @@ const CHECK_CHUNK: usize = 64;
 
 /// A persistent `git cat-file --batch-check` process answering object existence, type, and size
 /// queries.
-pub(in crate::git) struct BatchCheck {
+pub(super) struct BatchCheck {
     process: CheckProcess,
 }
 
@@ -32,7 +32,7 @@ enum CheckProcess {
 }
 
 impl BatchCheck {
-    pub(in crate::git) fn spawn(cli: &Cli) -> Result<Self, Error> {
+    pub(super) fn spawn(cli: Cli<'_>) -> Result<Self, Error> {
         let mut child = cli
             .command()
             .args(["cat-file", "--batch-check"])
@@ -73,10 +73,7 @@ impl BatchCheck {
 
     /// Queries the type (`Some("blob" | "tree" | "commit" | "tag")`) of each OID in `oids`, or
     /// `None` when the object is missing.
-    pub(in crate::git) fn types(
-        &mut self,
-        oids: &[ObjectId],
-    ) -> Result<Vec<Option<ObjectKind>>, Error> {
+    pub(super) fn types(&mut self, oids: &[ObjectId]) -> Result<Vec<Option<ObjectKind>>, Error> {
         let mut results = Vec::with_capacity(oids.len());
         self.query_chunks(oids.iter(), |_, line| {
             if line.ends_with(" missing") || line.is_empty() {
@@ -193,7 +190,7 @@ impl Drop for BatchCheck {
 
 /// The type of a git object reported by `cat-file --batch-check`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::git) enum ObjectKind {
+pub(super) enum ObjectKind {
     Blob,
     Tree,
     Commit,
@@ -201,7 +198,7 @@ pub(in crate::git) enum ObjectKind {
 }
 
 impl ObjectKind {
-    pub(in crate::git) fn parse(kind: &str) -> Option<Self> {
+    pub(super) fn parse(kind: &str) -> Option<Self> {
         match kind {
             "blob" => Some(Self::Blob),
             "tree" => Some(Self::Tree),

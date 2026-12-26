@@ -11,7 +11,7 @@ use std::ffi::OsStr;
 use std::path::Path;
 
 use super::PrivateRepo;
-use super::cli::ObjectCounts;
+use super::operations::ObjectCounts;
 use crate::error::Error;
 use crate::ids::ObjectId;
 use crate::store;
@@ -48,7 +48,7 @@ impl PrivateRepo {
         if !self.path().join(COMPACTED).exists() {
             return Ok(true);
         }
-        let ObjectCounts { loose, packs } = self.repo().cli.object_counts()?;
+        let ObjectCounts { loose, packs } = self.repo().git.object_counts(self.place())?;
         Ok(if pressed {
             loose > 0 || packs > 1
         } else {
@@ -78,9 +78,12 @@ impl PrivateRepo {
         } else {
             let staged = self.scratch().join(crate::random::hex(12));
             let staged_packs = staged.join("pack");
-            let name = self.repo().cli.stage_pack(roots, &staged_packs)?;
+            let name = self
+                .repo()
+                .git
+                .stage_pack(self.place(), roots, &staged_packs)?;
             step(Step::Staged)?;
-            self.repo().cli.verify_alone(&staged, roots)?;
+            self.repo().git.verify_alone(self.place(), &staged, roots)?;
             // What was checked replaces whatever has its name, the index last, since git takes
             // a pack for one once its index is there.
             for extension in ["pack", "rev", "idx"] {

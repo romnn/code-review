@@ -8,9 +8,7 @@ use serde::Serialize;
 
 #[cfg(doc)]
 use super::Busy;
-use super::cli::Identity;
-use super::cli::capture::{CapturedTree, capture};
-use super::cli::scratch::Objects;
+use super::operations::{CapturedTree, Identity, Objects};
 use super::{PrivateRepo, Repo, path_text};
 use crate::error::Error;
 use crate::ids::ObjectId;
@@ -125,13 +123,10 @@ impl PrivateRepo {
             head,
             filtered,
             unreadable,
-        } = capture(
-            &self.repo().cli,
-            &source.cli,
-            Objects::Private,
-            extra_roots,
-            &mut || Ok(()),
-        )?;
+        } = self
+            .repo()
+            .git
+            .capture(self.place(), &source.place, Objects::Private, extra_roots)?;
         let left_out = LeftOut {
             filtered: filtered.iter().map(|path| path_text(path)).collect(),
             unreadable: unreadable.iter().map(|path| path_text(path)).collect(),
@@ -164,7 +159,7 @@ impl PrivateRepo {
     ///
     /// Returns an error when git cannot write the tree or the commit.
     pub(crate) fn empty_tree_commit(&self) -> Result<ObjectId, Error> {
-        let tree = self.repo().cli.write_empty_tree()?;
+        let tree = self.repo().git.write_empty_tree(self.place())?;
         self.snapshot_commit(&tree, None, "code-review empty tree")
     }
 
@@ -177,8 +172,8 @@ impl PrivateRepo {
         message: &str,
     ) -> Result<ObjectId, Error> {
         self.repo()
-            .cli
-            .write_commit(tree, parent, &SNAPSHOT_IDENTITY, message)
+            .git
+            .write_commit(self.place(), tree, parent, &SNAPSHOT_IDENTITY, message)
     }
 
     /// Returns the tree a [`capture_worktree`](Self::capture_worktree) of `source` would record
@@ -189,13 +184,10 @@ impl PrivateRepo {
     ///
     /// Returns the errors of [`Self::capture_worktree`].
     pub(crate) fn capture_tree(&self, source: &Repo) -> Result<ObjectId, Error> {
-        let captured = capture(
-            &self.repo().cli,
-            &source.cli,
-            Objects::Disposable,
-            &[],
-            &mut || Ok(()),
-        )?;
+        let captured =
+            self.repo()
+                .git
+                .capture(self.place(), &source.place, Objects::Disposable, &[])?;
         Ok(captured.tree)
     }
 }

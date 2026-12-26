@@ -2,23 +2,11 @@
 
 use super::Cli;
 use crate::error::Error;
+use crate::git::operations::Identity;
 use crate::ids::ObjectId;
 
-/// Who a commit is by, and when it was made, in UTC.
-pub(in crate::git) struct Identity {
-    pub name: &'static str,
-    pub email: &'static str,
-    pub unix_seconds: i64,
-}
-
-impl Cli {
-    /// Points every ref of `updates`, each named once, at its object, creating or overwriting
-    /// it, in one transaction: all of them move or none does.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when git refuses the transaction, as for an object that is not here.
-    pub(in crate::git) fn update_refs(&self, updates: &[(String, ObjectId)]) -> Result<(), Error> {
+impl Cli<'_> {
+    pub(super) fn update_refs(&self, updates: &[(String, ObjectId)]) -> Result<(), Error> {
         if updates.is_empty() {
             return Ok(());
         }
@@ -30,12 +18,7 @@ impl Cli {
         self.ref_transaction(&input)
     }
 
-    /// Deletes every ref of `names` that exists, in one transaction.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when git refuses the transaction.
-    pub(in crate::git) fn delete_refs(&self, names: &[String]) -> Result<(), Error> {
+    pub(super) fn delete_refs(&self, names: &[String]) -> Result<(), Error> {
         if names.is_empty() {
             return Ok(());
         }
@@ -60,8 +43,7 @@ impl Cli {
         Ok(())
     }
 
-    /// Writes the empty tree and returns it.
-    pub(in crate::git) fn write_empty_tree(&self) -> Result<ObjectId, Error> {
+    pub(super) fn write_empty_tree(&self) -> Result<ObjectId, Error> {
         let mut hash_object = self.command();
         self.durable(&mut hash_object);
         let tree = Self::run_command_with_input(
@@ -75,9 +57,7 @@ impl Cli {
         )?)
     }
 
-    /// Writes a commit of `tree` by `identity`, whose parent is `parent` when there is one, and
-    /// returns it.
-    pub(in crate::git) fn write_commit(
+    pub(super) fn write_commit(
         &self,
         tree: &ObjectId,
         parent: Option<&ObjectId>,

@@ -9,7 +9,7 @@ use super::Cli;
 use crate::error::Error;
 
 /// Raw output of a finished git command.
-pub(in crate::git) struct Output {
+pub(super) struct Output {
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
 }
@@ -65,21 +65,22 @@ impl ChildPermit {
     }
 }
 
-impl Cli {
+impl Cli<'_> {
     #[cfg(test)]
-    pub(in crate::git) fn child_counter(&self) -> Option<&Arc<ChildCounter>> {
-        self.clone
+    pub(super) fn child_counter(&self) -> Option<&Arc<ChildCounter>> {
+        self.place
+            .clone
             .as_deref()
             .and_then(|context| context.children.as_ref())
     }
 
     #[cfg(test)]
-    pub(in crate::git) fn acquire_child_permit(&self) -> Option<ChildPermit> {
+    pub(super) fn acquire_child_permit(&self) -> Option<ChildPermit> {
         self.child_counter().map(ChildCounter::acquire)
     }
 
     /// Runs a git command and returns its standard output.
-    pub(in crate::git) fn run<I, S>(&self, args: I) -> Result<Output, Error>
+    pub(super) fn run<I, S>(&self, args: I) -> Result<Output, Error>
     where
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
@@ -92,7 +93,7 @@ impl Cli {
         )
     }
 
-    pub(in crate::git) fn run_command<I, S>(command: Command, args: I) -> Result<Output, Error>
+    pub(super) fn run_command<I, S>(command: Command, args: I) -> Result<Output, Error>
     where
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
@@ -105,7 +106,7 @@ impl Cli {
         )
     }
 
-    pub(in crate::git) fn run_command_tracked<I, S>(
+    pub(super) fn run_command_tracked<I, S>(
         mut command: Command,
         args: I,
         #[cfg(test)] children: Option<&Arc<ChildCounter>>,
@@ -156,7 +157,7 @@ impl Cli {
     }
 
     /// Runs a git command and returns its trimmed standard output as text.
-    pub(in crate::git) fn run_text<I, S>(&self, args: I) -> Result<String, Error>
+    pub(super) fn run_text<I, S>(&self, args: I) -> Result<String, Error>
     where
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
@@ -172,7 +173,7 @@ impl Cli {
     }
 
     /// Runs this repository's git command with `input` on stdin.
-    pub(in crate::git) fn run_with_input(
+    pub(super) fn run_with_input(
         &self,
         args: &[&str],
         input: &[u8],
@@ -190,7 +191,7 @@ impl Cli {
 
     /// Runs `command` with `args`, writing NUL-terminated `paths` to its standard input, and
     /// returns its standard output when it exits with one of the `success` codes.
-    pub(in crate::git) fn run_command_with_paths<'a>(
+    pub(super) fn run_command_with_paths<'a>(
         command: Command,
         args: &[&str],
         paths: impl IntoIterator<Item = &'a [u8]>,
@@ -201,7 +202,7 @@ impl Cli {
 
     /// Runs `command` with `args`, writing `input` to its standard input, and returns its
     /// standard output when it exits with one of the `success` codes.
-    pub(in crate::git) fn run_command_with_input(
+    pub(super) fn run_command_with_input(
         command: Command,
         args: &[&str],
         input: &[u8],
@@ -217,7 +218,7 @@ impl Cli {
         )
     }
 
-    pub(in crate::git) fn run_command_with_input_tracked(
+    pub(super) fn run_command_with_input_tracked(
         mut command: Command,
         args: &[&str],
         input: &[u8],
@@ -292,7 +293,7 @@ impl Cli {
     /// Returns `None` on spawn/I/O error, non-zero exit, any stderr diagnostic, or stdout
     /// exceeding `max_stdout_bytes` (terminating and reaping the child), so callers fall back to
     /// ordinary unbounded commands.
-    pub(in crate::git) fn run_command_with_input_bounded(
+    pub(super) fn run_command_with_input_bounded(
         mut command: Command,
         args: &[&str],
         input: &[u8],
@@ -372,4 +373,82 @@ pub(super) fn nul_terminated<'a>(paths: impl IntoIterator<Item = &'a [u8]>) -> V
         input.push(0);
     }
     input
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use color_eyre::eyre;
+
+    use super::*;
+    use crate::git::Repo;
+    use crate::git::cli::of;
+    use crate::testing;
+
+    /// A command that reaches a remote, for a repository whose commands may not prompt, has git
+    /// ask no askpass helper for credentials, not even one `core.askPass` names, which git asks
+    /// with its own prompt off, and fail instead.
+    #[test]
+    fn forbidden_prompts_ask_no_helper() -> eyre::Result<()> {
+        use std::io::Write as _;
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let repo = testing::committed(&[("a.rs", "fn a() {}\n")])?;
+        let asked = repo.path().join("asked");
+        let helper = repo.path().join("askpass");
+        let script = indoc::formatdoc! {"
+            #!/bin/sh
+            touch '{asked}'
+            echo secret
+        ", asked = asked.display()};
+        std::fs::write(&helper, script)?;
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755))?;
+        let helper = helper.display().to_string();
+        testing::git(repo.path(), &["config", "core.askPass", &helper])?;
+        let mut git = Repo::discover(repo.path())?;
+        git.set_command_env([
+            ("GIT_CONFIG_GLOBAL", "/dev/null"),
+            ("GIT_CONFIG_NOSYSTEM", "1"),
+        ]);
+        git.forbid_prompts();
+
+        let mut fill = of(&git).command();
+        git.policy().prepare_remote(&mut fill);
+        let mut fill = fill
+            .args(["credential", "fill"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        fill.stdin
+            .take()
+            .ok_or_else(|| eyre::eyre!("no stdin"))?
+            .write_all(b"protocol=https\nhost=example.invalid\n\n")?;
+        let output = fill.wait_with_output()?;
+        assert!(!output.status.success(), "{output:?}");
+        assert!(!asked.exists(), "the helper was asked");
+        Ok(())
+    }
+
+    /// When a child exits non-zero before reading all of a large stdin payload, the writer's
+    /// `BrokenPipe` must not hide `Error::CommandFailed` and the child's stderr.
+    #[test]
+    fn run_command_with_input_reports_command_failed_before_broken_pipe() -> eyre::Result<()> {
+        let dir = testing::committed(&[("a.rs", "fn a() {}\n")])?;
+        let git = Repo::discover(dir.path())?;
+        let large_input = vec![b'x'; 256 * 1024];
+        let result = Cli::run_command_with_input(
+            of(&git).command(),
+            &["diff-tree", "--definitely-not-a-git-flag"],
+            &large_input,
+            &[0],
+        );
+        let Err(err) = result else {
+            eyre::bail!("expected invalid diff-tree flag to fail");
+        };
+        assert!(
+            matches!(err, Error::CommandFailed { ref stderr, .. } if !stderr.is_empty()),
+            "expected CommandFailed with stderr, got {err:?}"
+        );
+        Ok(())
+    }
 }

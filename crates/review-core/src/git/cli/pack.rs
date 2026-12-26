@@ -5,17 +5,12 @@ use std::path::Path;
 use super::Cli;
 use super::read::object_lines;
 use crate::error::Error;
+use crate::git::operations::ObjectCounts;
 use crate::ids::ObjectId;
 use crate::store;
 
-/// How many loose objects and packs a repository holds.
-pub(in crate::git) struct ObjectCounts {
-    pub loose: u64,
-    pub packs: u64,
-}
-
-impl Cli {
-    pub(in crate::git) fn object_counts(&self) -> Result<ObjectCounts, Error> {
+impl Cli<'_> {
+    pub(super) fn object_counts(&self) -> Result<ObjectCounts, Error> {
         let output = Self::run_command(self.command(), ["count-objects", "-v"])?;
         let count = |name: &str| {
             String::from_utf8_lossy(&output.stdout)
@@ -29,13 +24,7 @@ impl Cli {
         })
     }
 
-    /// Writes every object `roots` reach, without a commit's parents, into one pack with deltas
-    /// in the directory `staged`, which it creates, and returns the pack's name, `pack-<hash>`.
-    pub(in crate::git) fn stage_pack(
-        &self,
-        roots: &[ObjectId],
-        staged: &Path,
-    ) -> Result<String, Error> {
+    pub(super) fn stage_pack(&self, roots: &[ObjectId], staged: &Path) -> Result<String, Error> {
         // With the path each object is at, by which git pairs the versions of a file to
         // delta one against the other.
         let listed = Self::run_command_with_input(
@@ -65,12 +54,7 @@ impl Cli {
         written_pack(&written.stdout, staged)
     }
 
-    /// Checks that the object database `objects` alone holds every one of `roots` whole.
-    pub(in crate::git) fn verify_alone(
-        &self,
-        objects: &Path,
-        roots: &[ObjectId],
-    ) -> Result<(), Error> {
+    pub(super) fn verify_alone(&self, objects: &Path, roots: &[ObjectId]) -> Result<(), Error> {
         let mut alone = self.command();
         alone
             .env("GIT_OBJECT_DIRECTORY", objects)
