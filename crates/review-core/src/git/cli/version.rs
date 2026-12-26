@@ -6,12 +6,12 @@
 
 use std::process::Command;
 
-use super::Repo;
+use super::Cli;
 use crate::error::Error;
 
 /// The version of the installed git.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct Version {
+pub(in crate::git) struct Version {
     major: u32,
     minor: u32,
 }
@@ -20,7 +20,7 @@ impl Version {
     /// The oldest git the engine runs with, which is Ubuntu 22.04's.
     ///
     /// `task test:old-git` runs the engine's tests with it.
-    pub(super) const OLDEST: Self = Self::new(2, 34);
+    pub(in crate::git) const OLDEST: Self = Self::new(2, 34);
 
     const fn new(major: u32, minor: u32) -> Self {
         Self { major, minor }
@@ -33,8 +33,8 @@ impl Version {
     ///
     /// Returns [`Error::GitTooOld`] for a version before [`Self::OLDEST`], and an error when
     /// git cannot run or prints no version.
-    pub(super) fn installed(command: Command) -> Result<Self, Error> {
-        let output = Repo::run_command(command, ["--version"])?;
+    pub(in crate::git) fn installed(command: Command) -> Result<Self, Error> {
+        let output = Cli::run_command(command, ["--version"])?;
         Self::supported(&String::from_utf8_lossy(&output.stdout))
     }
 
@@ -61,22 +61,22 @@ impl Version {
     }
 
     /// Whether `git ls-files` takes `--sparse`.
-    pub(super) fn lists_sparse_directories(self) -> bool {
+    pub(in crate::git) fn lists_sparse_directories(self) -> bool {
         self >= Self::new(2, 35)
     }
 
     /// Whether git takes `core.fsync`, which replaced `core.fsyncObjectFiles`.
-    pub(super) fn reads_core_fsync(self) -> bool {
+    pub(in crate::git) fn reads_core_fsync(self) -> bool {
         self >= Self::new(2, 36)
     }
 
     /// Whether git takes `batch` for `core.fsyncMethod`.
-    pub(super) fn syncs_in_batches(self) -> bool {
+    pub(in crate::git) fn syncs_in_batches(self) -> bool {
         self >= Self::new(2, 37)
     }
 
     /// Whether `git check-attr` takes `--source`.
-    pub(super) fn checks_attributes_of_a_commit(self) -> bool {
+    pub(in crate::git) fn checks_attributes_of_a_commit(self) -> bool {
         self >= Self::new(2, 40)
     }
 }

@@ -1,6 +1,6 @@
 //! The commits of a range.
 
-use super::Repo;
+use super::Cli;
 use crate::error::Error;
 use crate::review::Commit;
 
@@ -8,14 +8,12 @@ use crate::review::Commit;
 /// by `\x1e`.
 const LOG_FORMAT: &str = "--format=%H%x1f%an%x1f%aI%x1f%s%x1f%b%x1e";
 
-impl Repo {
-    /// Lists the commits in `base..head`, or every commit of `head` without a base, newest
-    /// first, at most 500.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when git fails.
-    pub fn commits(&self, base: Option<&str>, head: &str) -> Result<Vec<Commit>, Error> {
+impl Cli {
+    pub(in crate::git) fn commits(
+        &self,
+        base: Option<&str>,
+        head: &str,
+    ) -> Result<Vec<Commit>, Error> {
         let range = match base {
             Some(base) => format!("{base}..{head}"),
             None => head.to_owned(),

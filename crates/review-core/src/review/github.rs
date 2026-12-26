@@ -355,8 +355,8 @@ fn run_gh(repo: &Repo, args: &[&str], timeout: Duration) -> Result<Vec<u8>, Erro
     let shown = args.join(" ");
     let mut command = Command::new("gh");
     command.current_dir(repo.work_tree().unwrap_or_else(|| repo.git_dir()));
-    repo.apply_env(&mut command);
-    repo.prepare_remote(&mut command);
+    repo.policy().apply_env(&mut command);
+    repo.policy().prepare_remote(&mut command);
     // Detached from the console, gh would start the git it runs on a console window of its own
     // each time; on a console without a window, they share that one, and gh asks nothing on it.
     #[cfg(windows)]

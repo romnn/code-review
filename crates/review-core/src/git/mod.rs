@@ -8,197 +8,48 @@
 //! directory, which takes what it needs from the reviewed one by an explicit list of objects in
 //! a pack of their own, and reads the reviewed clone's configuration as the clone reads it.
 
-mod attributes;
 mod blobs;
 mod cli;
 mod compact;
 mod diff_tree;
 pub(crate) mod fetch;
 mod ignore;
-mod log;
+mod policy;
 mod private;
 mod refs;
 mod scratch;
 mod session;
 mod snapshot;
 mod state;
-mod version;
 
 use std::collections::{BTreeMap, HashMap};
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::Arc;
 
 pub use blobs::{Blob, BlobReader, MAX_TEXT_BLOB_BYTES};
 pub(crate) use blobs::{LazyBatchCheck, LazyBlobReader};
 #[cfg(test)]
+pub(crate) use cli::ChildCounter;
+use cli::Cli;
+#[cfg(test)]
+use cli::CloneContext;
+pub(crate) use cli::{COMMAND_CONFIG, COMMAND_ENV};
+#[cfg(test)]
 pub(crate) use compact::Step;
 pub use diff_tree::{ChangeStatus, EntryType, FileMode, RawChange, RawSide};
 pub use ignore::{IgnoreRules, Ignores};
+pub(crate) use policy::CommandPolicy;
 pub(crate) use private::{PrivateRepo, refuse_inside};
 pub(crate) use session::{GitSession, TreeMap};
 pub use snapshot::{LeftOut, WorktreeCapture};
 pub(crate) use state::IndexStamp;
 pub use state::{BranchIdentity, Busy, Head};
-use version::Version;
 
 use crate::error::Error;
 use crate::ids::ObjectId;
+use crate::review::Commit;
 use crate::store::InUse;
-
-/// Per-repository Git child-process counter for tests, avoiding process-global cross-test
-/// interference and requiring explicit reaping after `wait`.
-#[cfg(test)]
-#[derive(Debug, Default)]
-pub(crate) struct ChildCounter {
-    live: std::sync::atomic::AtomicUsize,
-    peak: std::sync::atomic::AtomicUsize,
-}
-
-#[cfg(test)]
-impl ChildCounter {
-    pub(crate) fn new() -> Arc<Self> {
-        Arc::new(Self::default())
-    }
-
-    pub(crate) fn live(&self) -> usize {
-        self.live.load(std::sync::atomic::Ordering::Acquire)
-    }
-
-    pub(crate) fn peak(&self) -> usize {
-        self.peak.load(std::sync::atomic::Ordering::Acquire)
-    }
-
-    fn acquire(self: &Arc<Self>) -> ChildPermit {
-        let now = self.live.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
-        self.peak
-            .fetch_max(now, std::sync::atomic::Ordering::AcqRel);
-        ChildPermit {
-            counter: Arc::clone(self),
-        }
-    }
-}
-
-/// Token held by one live spawned Git child until `wait` completes.
-///
-/// Intentionally does not decrement on `Drop` so unwinding past a child's `wait` leaves
-/// [`ChildCounter::live`] nonzero instead of masking an unreaped child.
-#[cfg(test)]
-pub(crate) struct ChildPermit {
-    counter: Arc<ChildCounter>,
-}
-
-#[cfg(test)]
-impl ChildPermit {
-    pub(crate) fn reaped(self) {
-        self.counter
-            .live
-            .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
-    }
-}
-
-/// Configuration every git command the engine runs gets, as `-c` options.
-///
-/// Hooks and a filesystem monitor are programs the repository's configuration names, and the
-/// engine never runs them: it only reads the reviewed repository and writes its own.
-/// An empty `core.fsmonitor` turns the monitor off in every version, while a git before 2.36 takes
-/// `false` for the name of a program.
-/// Git for Windows takes paths beyond 260 characters, such as those below a review's data.
-pub(crate) const COMMAND_CONFIG: [&str; 6] = [
-    "-c",
-    "core.hooksPath=/dev/null",
-    "-c",
-    "core.fsmonitor=",
-    "-c",
-    "core.longpaths=true",
-];
-
-/// Configuration every git command run in a private repository gets besides
-/// [`COMMAND_CONFIG`], after the clone's so that it wins: the repository collects no garbage on
-/// its own and keeps no reflogs, so what it holds and for how long is cr's decision.
-const PRIVATE_CONFIG: [&str; 6] = [
-    "-c",
-    "gc.auto=0",
-    "-c",
-    "maintenance.auto=false",
-    "-c",
-    "core.logAllRefUpdates=false",
-];
-
-/// The attributes that say whether a file is generated.
-const GENERATED_ATTRIBUTES: [&str; 2] = ["linguist-generated", "diff"];
-
-/// How many files rename detection compares at most, fixed rather than `diff.renameLimit`.
-const RENAME_LIMIT: &str = "-l1000";
-
-/// Environment every git command the engine runs gets.
-///
-/// Replace refs would make an object ID stand for other content than its own, so the engine
-/// reads objects as they are.
-/// Git tries to fetch none of the objects a partial clone lacks, so reading one fails at once.
-/// Git never asks for credentials on the terminal itself, and messages stay parseable.
-pub(crate) const COMMAND_ENV: [(&str, &str); 4] = [
-    ("GIT_NO_LAZY_FETCH", "1"),
-    ("GIT_NO_REPLACE_OBJECTS", "1"),
-    ("GIT_TERMINAL_PROMPT", "0"),
-    ("LC_ALL", "C"),
-];
-
-/// The `GIT_*` variables that git commands keep of cr's environment and of the variables an
-/// embedder sets, by name, or by prefix for a name ending in `_`: those that say how git reaches
-/// a remote and where git's own programs are.
-///
-/// Every other `GIT_*` variable, such as `GIT_DIR`, `GIT_INDEX_FILE` or `GIT_CONFIG`, could
-/// point a command at another repository, index, object database or configuration file than the
-/// one it names, or have it write a trace, so none reaches git.
-const TRANSPORT_ENV: [&str; 8] = [
-    "GIT_ALLOW_PROTOCOL",
-    "GIT_ASKPASS",
-    "GIT_EXEC_PATH",
-    "GIT_PROXY_COMMAND",
-    "GIT_SSH",
-    "GIT_SSH_COMMAND",
-    "GIT_SSH_VARIANT",
-    "GIT_SSL_",
-];
-
-/// The `GIT_*` variables, named as in [`TRANSPORT_ENV`], that say which configuration git reads
-/// besides a repository's own: commands of the reviewed repository keep them, and those of a
-/// private repository take the clone's configuration as they made it instead.
-const CONFIG_ENV: [&str; 6] = [
-    "GIT_CONFIG_COUNT",
-    "GIT_CONFIG_GLOBAL",
-    "GIT_CONFIG_KEY_",
-    "GIT_CONFIG_NOSYSTEM",
-    "GIT_CONFIG_SYSTEM",
-    "GIT_CONFIG_VALUE_",
-];
-
-/// Keys of the clone's configuration, by name, or by section for a name ending in `.`, that a
-/// private repository's commands never take: those that describe the clone's own repository,
-/// the includes already read, the hooks configuration defines, which `core.hooksPath` does not
-/// turn off, the filter drivers and the command that lists the refs of a borrowed repository,
-/// which no command cr runs may start, and the setting `core.fsync` replaced, which has git warn
-/// on every command.
-const UNSHARED_CONFIG: [&str; 10] = [
-    "core.alternaterefscommand",
-    "core.bare",
-    "core.fsyncobjectfiles",
-    "core.repositoryformatversion",
-    "core.worktree",
-    "extensions.",
-    "filter.",
-    "hook.",
-    "include.",
-    "includeif.",
-];
-
-/// Environment of every command that reaches a remote for a repository whose commands may not
-/// prompt: an empty `GIT_ASKPASS`, which git asks for credentials before `core.askPass` and
-/// `SSH_ASKPASS` and which stands in for both, and no askpass helper for ssh, which asks one
-/// when it has no terminal.
-const NO_PROMPT_ENV: [(&str, &str); 2] = [("GIT_ASKPASS", ""), ("SSH_ASKPASS_REQUIRE", "never")];
 
 /// A file of a commit's tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -243,16 +94,6 @@ pub(crate) enum DiffRenames {
     None,
 }
 
-impl DiffRenames {
-    fn options(self) -> &'static [&'static str] {
-        match self {
-            Self::Configured => &[],
-            Self::Fixed => &[RENAME_LIMIT],
-            Self::None => &["--no-renames"],
-        }
-    }
-}
-
 /// Maximum stdout bytes buffered from one speculative bounded Git policy command (`diff-tree
 /// --stdin` or speculative `check-attr --stdin`) before terminating and falling back.
 pub(crate) const MAX_BOUNDED_STDOUT_BYTES: usize = 8 << 20;
@@ -263,43 +104,11 @@ pub(crate) const MAX_BOUNDED_STDOUT_BYTES: usize = 8 << 20;
 /// review's archive ([`crate::Review::snapshots`]).
 #[derive(Debug, Clone)]
 pub struct Repo {
-    /// The installed git's version when the repository was opened.
-    version: Version,
-    work_tree: Option<PathBuf>,
-    git_dir: PathBuf,
-    /// The directory holding objects and refs, shared by all worktrees of one clone.
-    common_dir: PathBuf,
-    /// Variables added to the environment of every command run for the repository; see
-    /// [`Self::set_command_env`].
-    env: Vec<(OsString, OsString)>,
-    /// Whether those commands may not prompt; see [`Self::forbid_prompts`].
-    no_prompts: bool,
-    /// For a private repository, what its commands take of the clone it serves; see
-    /// [`Self::clone_context`].
-    clone: Option<Arc<CloneContext>>,
+    /// What answers questions about it: the installed git.
+    cli: Arc<Cli>,
     /// For a review's archive, the review held open, which every reader of it holds too, so
     /// the review is not dropped while it reads.
     lease: Option<InUse>,
-}
-
-/// What a private repository's commands take of the reviewed clone they serve: its
-/// configuration as git reads it there, in place of every configuration file but the private
-/// repository's own, and the directory they run in, the clone's checkout or the git directory
-/// of a bare clone, so that a relative path in that configuration means what it means there.
-#[derive(Debug)]
-pub(crate) struct CloneContext {
-    pub config: Vec<ConfigEntry>,
-    pub dir: PathBuf,
-    /// Optional per-replay child-process counter attached by tests.
-    #[cfg(test)]
-    pub children: Option<Arc<ChildCounter>>,
-}
-
-/// A key of a repository's configuration with its value, as git prints them.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ConfigEntry {
-    pub key: Vec<u8>,
-    pub value: Vec<u8>,
 }
 
 /// A ref and the object it points to.
@@ -320,49 +129,6 @@ pub struct Remote {
     pub url: String,
 }
 
-/// Raw output of a finished git command.
-struct Output {
-    stdout: Vec<u8>,
-    stderr: Vec<u8>,
-}
-
-/// Runs `command` in a session of its own, which has no controlling terminal: opening
-/// `/dev/tty` fails in it and in everything it runs.
-#[cfg(unix)]
-fn without_terminal(command: &mut Command) {
-    use std::os::unix::process::CommandExt as _;
-
-    // SAFETY: between fork and exec, the child only calls `setsid`, which is async-signal-safe,
-    // and builds its error without allocating.
-    #[expect(
-        unsafe_code,
-        reason = "std has no stable way to start a process in a session of its own"
-    )]
-    unsafe {
-        command.pre_exec(|| {
-            rustix::process::setsid()
-                .map(drop)
-                .map_err(std::io::Error::from)
-        });
-    }
-}
-
-/// Starts `command` without a console, so that neither it nor what it runs can prompt on the
-/// app's.
-///
-/// `DETACHED_PROCESS` rather than `CREATE_NO_WINDOW`, which gives the child a console of its
-/// own, only hidden, that ssh would prompt on and wait for unseen.
-/// Git for Windows starts its own children, ssh among them, detached in turn when it has no
-/// console (`compat/mingw.c`), so none opens a console window either.
-#[cfg(windows)]
-fn without_terminal(command: &mut Command) {
-    use std::os::windows::process::CommandExt as _;
-
-    /// The process creation flag that starts a console program without its parent's console.
-    const DETACHED_PROCESS: u32 = 0x0000_0008;
-    command.creation_flags(DETACHED_PROCESS);
-}
-
 impl Repo {
     /// Opens the repository containing `path`.
     ///
@@ -372,36 +138,8 @@ impl Repo {
     /// is not inside a git repository or `git` cannot run.
     #[tracing::instrument(skip_all)]
     pub fn discover(path: &Path) -> Result<Self, Error> {
-        let mut probe = Self {
-            version: Version::OLDEST,
-            work_tree: Some(path.to_path_buf()),
-            git_dir: PathBuf::new(),
-            common_dir: PathBuf::new(),
-            env: Vec::new(),
-            no_prompts: false,
-            clone: None,
-            lease: None,
-        };
-        probe.version = Version::installed(probe.unbound())?;
-        let git_dir = probe.run_text(["rev-parse", "--absolute-git-dir"])?;
-        let common_dir =
-            probe.run_text(["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
-        let bare = probe.run_text(["rev-parse", "--is-bare-repository"])? == "true";
-        let work_tree = if bare {
-            None
-        } else {
-            Some(PathBuf::from(
-                probe.run_text(["rev-parse", "--show-toplevel"])?,
-            ))
-        };
         Ok(Self {
-            version: probe.version,
-            work_tree,
-            git_dir: PathBuf::from(git_dir),
-            common_dir: PathBuf::from(common_dir),
-            env: Vec::new(),
-            no_prompts: false,
-            clone: None,
+            cli: Arc::new(Cli::discover(path)?),
             lease: None,
         })
     }
@@ -410,7 +148,7 @@ impl Repo {
     /// worktree of this clone shares.
     #[must_use]
     pub fn common_dir(&self) -> &Path {
-        &self.common_dir
+        &self.cli.paths.common_dir
     }
 
     /// Returns the absolute common git directory the working tree has now, or a bare
@@ -421,14 +159,13 @@ impl Repo {
     ///
     /// Returns an error when the working tree is no longer in a repository.
     pub(crate) fn current_common_dir(&self) -> Result<PathBuf, Error> {
-        self.run_text(["rev-parse", "--path-format=absolute", "--git-common-dir"])
-            .map(PathBuf::from)
+        self.cli.current_common_dir()
     }
 
     /// Returns the top-level working tree directory, if the repository has one.
     #[must_use]
     pub fn work_tree(&self) -> Option<&Path> {
-        self.work_tree.as_deref()
+        self.cli.paths.work_tree.as_deref()
     }
 
     /// Returns the path from the root of a working tree of this clone to its directory
@@ -439,32 +176,13 @@ impl Repo {
     ///
     /// Returns an error when git cannot run, or when the path is not UTF-8.
     pub fn prefix(&self, directory: &Path) -> Result<Option<String>, Error> {
-        let probe = Self {
-            work_tree: Some(directory.to_path_buf()),
-            ..self.clone()
-        };
-        let args = [
-            "rev-parse",
-            "--path-format=absolute",
-            "--git-common-dir",
-            "--show-prefix",
-        ];
-        match probe.run_text(args) {
-            Ok(text) => {
-                let (common_dir, prefix) = text.split_once('\n').unwrap_or((&text, ""));
-                let ours = Path::new(common_dir) == self.common_dir;
-                Ok(ours.then(|| prefix.to_owned()))
-            }
-            // No repository is there.
-            Err(Error::CommandFailed { .. }) => Ok(None),
-            Err(err) => Err(err),
-        }
+        self.cli.prefix(directory)
     }
 
     /// Returns the absolute git directory.
     #[must_use]
     pub fn git_dir(&self) -> &Path {
-        &self.git_dir
+        &self.cli.paths.git_dir
     }
 
     /// Sets `vars` in the environment of every `git` and `gh` command run for the repository
@@ -479,40 +197,10 @@ impl Repo {
         K: Into<OsString>,
         V: Into<OsString>,
     {
-        self.env = vars
+        Arc::make_mut(&mut self.cli).policy.env = vars
             .into_iter()
             .map(|(key, value)| (key.into(), value.into()))
             .collect();
-    }
-
-    /// Has `command`, a git command that writes to a private repository and whose subcommand is
-    /// still to come, write durably: what it writes reaches the disk before git reports it
-    /// written, so a revision the log records never names an object or a pin that a crash lost.
-    ///
-    /// A git without `core.fsync` cannot do so for refs, so with one a crash can lose the pin.
-    pub(crate) fn durable(&self, command: &mut Command) {
-        let settings: &[&str] = if self.version.syncs_in_batches() {
-            // A capture can write thousands of objects.
-            &[
-                "core.fsync=objects,derived-metadata,reference",
-                "core.fsyncMethod=batch",
-            ]
-        } else if self.version.reads_core_fsync() {
-            &[
-                "core.fsync=objects,derived-metadata,reference",
-                "core.fsyncMethod=fsync",
-            ]
-        } else {
-            &["core.fsyncObjectFiles=true"]
-        };
-        for setting in settings {
-            command.args(["-c", setting]);
-        }
-    }
-
-    /// Adds the variables of [`Self::set_command_env`] to `command`'s environment.
-    pub(crate) fn apply_env(&self, command: &mut Command) {
-        command.envs(self.env.iter().map(|(key, value)| (key, value)));
     }
 
     /// Runs every command for the repository that reaches a remote from now on, its fetches and
@@ -524,270 +212,30 @@ impl Repo {
     /// A command that would have to ask, such as a fetch that needs a passphrase, fails instead.
     /// No other command can prompt, since none reaches a remote.
     pub fn forbid_prompts(&mut self) {
-        self.no_prompts = true;
+        Arc::make_mut(&mut self.cli).policy.no_prompts = true;
     }
 
-    /// Prepares `command`, which reaches a remote, as [`Self::forbid_prompts`] has it.
-    pub(crate) fn prepare_remote(&self, command: &mut Command) {
-        if self.no_prompts {
-            command.envs(NO_PROMPT_ENV);
-            without_terminal(command);
-        }
-    }
-
-    /// Returns a `git` command bound to this repository, as [`Self::unbound`] makes it.
-    pub(crate) fn command(&self) -> Command {
-        let mut command = self.unbound();
-        self.bind(&mut command);
-        command
-    }
-
-    /// Returns a `git` command bound to this repository, as [`Self::unbound`] makes it, but
-    /// that may use the transports the user allows: one that fetches.
-    fn git(&self) -> Command {
-        let mut command = self.base();
-        self.bind(&mut command);
-        command
-    }
-
-    /// Has `command` run in this repository.
-    fn bind(&self, command: &mut Command) {
-        match &self.work_tree {
-            Some(work_tree) => command.arg("-C").arg(work_tree),
-            None => command.arg("--git-dir").arg(&self.git_dir),
-        };
-    }
-
-    /// Returns a `git` command bound to no repository, with [`COMMAND_CONFIG`], [`COMMAND_ENV`]
-    /// and the environment the repository's commands get, that may use no transport.
-    ///
-    /// It reaches no remote whatever git's version and configuration, not even for an object a
-    /// partial clone lacks, which some versions and paths fetch despite `GIT_NO_LAZY_FETCH`.
-    pub(crate) fn unbound(&self) -> Command {
-        let mut command = self.base();
-        command.env("GIT_ALLOW_PROTOCOL", "");
-        command
-    }
-
-    /// Returns a `git` command bound to no repository, with [`COMMAND_CONFIG`], [`COMMAND_ENV`]
-    /// and the variables of [`Self::set_command_env`], and of `GIT_*` variables only the ones
-    /// [`TRANSPORT_ENV`] and [`CONFIG_ENV`] name.
-    ///
-    /// A private repository's command runs in the clone's directory, and reads the clone's
-    /// configuration, after the repository's own, and no other: no global or system file,
-    /// which the clone's configuration already holds as it read them, and nothing it would
-    /// evaluate again where the private repository is, such as a conditional include on the git
-    /// directory.
-    fn base(&self) -> Command {
-        let private = self.clone.is_some();
-        let mut command = Command::new("git");
-        if let Some(clone) = &self.clone {
-            command.arg("-C").arg(&clone.dir);
-        }
-        for (name, _) in std::env::vars_os() {
-            if !kept_env(&name, private) {
-                command.env_remove(name);
-            }
-        }
-        command.args(COMMAND_CONFIG);
-        command.envs(
-            self.env
-                .iter()
-                .filter(|(name, _)| kept_env(name, private))
-                .map(|(name, value)| (name, value)),
-        );
-        command.envs(COMMAND_ENV);
-        if self.clone.is_none() {
-            // Git reads the index even to compare trees or look up attributes in one, and dates
-            // a split index's shared file anew as it does. The reviewed repository's commands
-            // need no index, so they read none: the path names no file, and none writes one.
-            let no_index = format!("cr-no-index-{}", crate::random::hex(12));
-            command.env("GIT_INDEX_FILE", std::env::temp_dir().join(no_index));
-        }
-        if let Some(clone) = &self.clone {
-            command
-                .args(PRIVATE_CONFIG)
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .env("GIT_CONFIG_COUNT", clone.config.len().to_string());
-            for (index, ConfigEntry { key, value }) in clone.config.iter().enumerate() {
-                command
-                    .env(format!("GIT_CONFIG_KEY_{index}"), os_string(key))
-                    .env(format!("GIT_CONFIG_VALUE_{index}"), os_string(value));
-            }
-        }
-        command
-    }
-
-    /// Returns what a private repository serving this repository takes of it: the
-    /// configuration git reads here, includes and all, but the keys [`UNSHARED_CONFIG`] names,
-    /// with `true` for a key without a value, and the working tree, or the git directory of a
-    /// bare repository.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when git cannot read the configuration.
-    pub(crate) fn clone_context(&self) -> Result<Arc<CloneContext>, Error> {
-        let output = self.run(["config", "--list", "--includes", "-z"])?;
-        // `key NL value NUL`, or `key NUL` for a key without a value.
-        let entries = output
-            .stdout
-            .split(|&byte| byte == 0)
-            .filter(|entry| !entry.is_empty())
-            .filter_map(|entry| {
-                let (key, value) = match entry.iter().position(|&byte| byte == b'\n') {
-                    Some(newline) => {
-                        let (key, rest) = entry.split_at(newline);
-                        (key, rest.get(1..).unwrap_or_default())
-                    }
-                    None => (entry, &b"true"[..]),
-                };
-                let lowered = key.to_ascii_lowercase();
-                let shared = !UNSHARED_CONFIG.iter().any(|unshared| {
-                    let unshared = unshared.as_bytes();
-                    if unshared.ends_with(b".") {
-                        lowered.starts_with(unshared)
-                    } else {
-                        lowered == unshared
-                    }
-                });
-                shared.then(|| ConfigEntry {
-                    key: key.to_vec(),
-                    value: value.to_vec(),
-                })
-            });
-        Ok(Arc::new(CloneContext {
-            config: entries.collect(),
-            dir: self.work_tree().unwrap_or(self.git_dir()).to_path_buf(),
-            #[cfg(test)]
-            children: None,
-        }))
-    }
-
-    /// Returns the hash algorithm of the repository's objects, `sha1` or `sha256`.
-    pub(crate) fn object_format(&self) -> Result<String, Error> {
-        self.run_text(["rev-parse", "--show-object-format"])
+    /// Returns what the commands run for the repository get of the variables and the prompting
+    /// set for it.
+    pub(crate) fn policy(&self) -> &CommandPolicy {
+        &self.cli.policy
     }
 
     /// Attaches a per-replay child-process counter for tests.
     #[cfg(test)]
     pub(crate) fn with_child_counter(&self, counter: Arc<ChildCounter>) -> Self {
-        let mut cloned = self.clone();
-        let ctx = cloned
+        let mut repo = self.clone();
+        let cli = Arc::make_mut(&mut repo.cli);
+        let context = cli
             .clone
             .as_deref()
             .expect("archive repo has clone context");
-        cloned.clone = Some(Arc::new(CloneContext {
-            config: ctx.config.clone(),
-            dir: ctx.dir.clone(),
+        cli.clone = Some(Arc::new(CloneContext {
+            config: context.config.clone(),
+            dir: context.dir.clone(),
             children: Some(counter),
         }));
-        cloned
-    }
-
-    #[cfg(test)]
-    fn child_counter(&self) -> Option<&Arc<ChildCounter>> {
-        self.clone
-            .as_deref()
-            .and_then(|context| context.children.as_ref())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn acquire_child_permit(&self) -> Option<ChildPermit> {
-        self.child_counter().map(ChildCounter::acquire)
-    }
-
-    /// Runs a git command and returns its standard output.
-    fn run<I, S>(&self, args: I) -> Result<Output, Error>
-    where
-        I: IntoIterator<Item = S>,
-        S: AsRef<OsStr>,
-    {
-        Self::run_command_tracked(
-            self.command(),
-            args,
-            #[cfg(test)]
-            self.child_counter(),
-        )
-    }
-
-    fn run_command<I, S>(command: Command, args: I) -> Result<Output, Error>
-    where
-        I: IntoIterator<Item = S>,
-        S: AsRef<OsStr>,
-    {
-        Self::run_command_tracked(
-            command,
-            args,
-            #[cfg(test)]
-            None,
-        )
-    }
-
-    fn run_command_tracked<I, S>(
-        mut command: Command,
-        args: I,
-        #[cfg(test)] children: Option<&Arc<ChildCounter>>,
-    ) -> Result<Output, Error>
-    where
-        I: IntoIterator<Item = S>,
-        S: AsRef<OsStr>,
-    {
-        let args: Vec<_> = args
-            .into_iter()
-            .map(|arg| arg.as_ref().to_owned())
-            .collect();
-        let shown = args
-            .iter()
-            .map(|arg| arg.to_string_lossy())
-            .collect::<Vec<_>>()
-            .join(" ");
-        let spawn_err = |source| Error::Spawn {
-            program: "git",
-            args: shown.clone(),
-            source,
-        };
-        let child = command
-            .args(&args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(spawn_err)?;
-        #[cfg(test)]
-        let permit = children.map(ChildCounter::acquire);
-        let output = child.wait_with_output().map_err(spawn_err)?;
-        #[cfg(test)]
-        if let Some(permit) = permit {
-            permit.reaped();
-        }
-        if !output.status.success() {
-            return Err(Error::CommandFailed {
-                program: "git",
-                args: shown,
-                stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
-            });
-        }
-        Ok(Output {
-            stdout: output.stdout,
-            stderr: output.stderr,
-        })
-    }
-
-    /// Runs a git command and returns its trimmed standard output as text.
-    fn run_text<I, S>(&self, args: I) -> Result<String, Error>
-    where
-        I: IntoIterator<Item = S>,
-        S: AsRef<OsStr>,
-    {
-        let output = self.run(args)?;
-        String::from_utf8(output.stdout)
-            .map(|text| text.trim_end().to_owned())
-            .map_err(|err| Error::UnexpectedOutput {
-                program: "git",
-                command: "rev-parse".to_owned(),
-                detail: err.to_string(),
-            })
+        repo
     }
 
     /// Resolves `rev` to the commit it names.
@@ -802,15 +250,7 @@ impl Repo {
 
     /// Returns the commit `rev` leads to, or `None` when it leads to none.
     pub(crate) fn commit_at(&self, rev: &str) -> Result<Option<ObjectId>, Error> {
-        self.object_at(&format!("{rev}^{{commit}}"))
-    }
-
-    fn object_at(&self, rev: &str) -> Result<Option<ObjectId>, Error> {
-        match self.run(["rev-parse", "--verify", "--quiet", "--end-of-options", rev]) {
-            Ok(output) => Ok(parse_oid_lines(&output.stdout)?.into_iter().next()),
-            Err(Error::CommandFailed { .. }) => Ok(None),
-            Err(err) => Err(err),
-        }
+        self.cli.commit_at(rev)
     }
 
     /// Returns every merge base of `target` and `head`, best first.
@@ -821,12 +261,7 @@ impl Repo {
     /// not hold the history they share.
     #[tracing::instrument(name = "git_merge_bases", skip_all)]
     pub fn merge_bases(&self, target: &ObjectId, head: &ObjectId) -> Result<Vec<ObjectId>, Error> {
-        let bases = match self.run(["merge-base", "--all", target.as_str(), head.as_str()]) {
-            Ok(output) => parse_oid_lines(&output.stdout)?,
-            // `git merge-base` exits with 1 when there is none.
-            Err(Error::CommandFailed { .. }) => Vec::new(),
-            Err(err) => return Err(err),
-        };
+        let bases = self.cli.merge_bases(target, head)?;
         if bases.is_empty() {
             return Err(Error::NoMergeBase {
                 target: target.clone(),
@@ -843,7 +278,7 @@ impl Repo {
     ///
     /// Returns an error when git cannot run.
     pub fn is_shallow(&self) -> Result<bool, Error> {
-        Ok(self.run_text(["rev-parse", "--is-shallow-repository"])? == "true")
+        self.cli.is_shallow()
     }
 
     /// Whether the repository has the history of its commits as they were made, neither cut
@@ -855,60 +290,7 @@ impl Repo {
     /// Returns those of `oids` the repository does not have, in their order.
     #[tracing::instrument(name = "git_missing", skip_all, fields(oids = oids.len()))]
     pub(crate) fn missing(&self, oids: &[ObjectId]) -> Result<Vec<ObjectId>, Error> {
-        if oids.is_empty() {
-            return Ok(Vec::new());
-        }
-        let input = object_lines(oids);
-        let output = self.run_with_input(
-            &["cat-file", "--batch-check", "--buffer"],
-            input.as_bytes(),
-            &[0],
-        )?;
-        String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .filter_map(|line| line.strip_suffix(" missing"))
-            .map(|oid| ObjectId::parse(oid).map_err(Error::from))
-            .collect()
-    }
-
-    /// Returns every object `roots` reach, themselves included, but a commit's parents: its
-    /// tree, every tree below it and every blob, without the commits gitlinks name.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::MissingObject`] when the repository lacks one of them, and an error when
-    /// git fails.
-    #[tracing::instrument(name = "git_closure", skip_all, fields(roots = roots.len()))]
-    pub(crate) fn closure(&self, roots: &[ObjectId]) -> Result<Vec<ObjectId>, Error> {
-        if roots.is_empty() {
-            return Ok(Vec::new());
-        }
-        if let Some(missing) = self.missing(roots)?.into_iter().next() {
-            return Err(Error::MissingObject(missing));
-        }
-        let input = object_lines(roots);
-        let output = self.run_with_input(
-            &[
-                "rev-list",
-                "--objects",
-                "--no-walk=unsorted",
-                "--missing=print",
-                "--stdin",
-            ],
-            input.as_bytes(),
-            &[0],
-        )?;
-        // `<object> [<path>]`, or `?<object>` for one the repository lacks.
-        String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .map(|line| {
-                let first = line.split(' ').next().unwrap_or_default();
-                match first.strip_prefix('?') {
-                    Some(missing) => Err(Error::MissingObject(ObjectId::parse(missing)?)),
-                    None => Ok(ObjectId::parse(first)?),
-                }
-            })
-            .collect()
+        self.cli.missing(oids)
     }
 
     /// Returns the tree of `commit`.
@@ -917,13 +299,7 @@ impl Repo {
     ///
     /// Returns an error when `commit` is not a commit in the repository.
     pub fn tree_of(&self, commit: &ObjectId) -> Result<ObjectId, Error> {
-        let text = self.run_text([
-            "rev-parse",
-            "--verify",
-            "--end-of-options",
-            &format!("{commit}^{{tree}}"),
-        ])?;
-        Ok(ObjectId::parse(&text)?)
+        self.cli.tree_of(commit)
     }
 
     /// Returns the parents of `commit`, the first one first, or none for a root commit.
@@ -932,10 +308,7 @@ impl Repo {
     ///
     /// Returns an error when `commit` is not a commit in the repository.
     pub(crate) fn parents(&self, commit: &ObjectId) -> Result<Vec<ObjectId>, Error> {
-        // `rev-parse` prints an option it does not take, `--end-of-options` among them, as it
-        // is, and an object ID never reads as an option.
-        let output = self.run(["rev-parse", &format!("{commit}^@")])?;
-        parse_oid_lines(&output.stdout)
+        self.cli.parents(commit)
     }
 
     /// Lists the changed entries between two commits, with rename detection.
@@ -944,7 +317,7 @@ impl Repo {
     ///
     /// Returns an error when git fails or prints output the engine cannot parse.
     pub fn diff_tree(&self, base: &ObjectId, head: &ObjectId) -> Result<Vec<RawChange>, Error> {
-        self.diff_tree_with(base, head, DiffRenames::Configured)
+        self.cli.diff_tree(base, head, DiffRenames::Configured)
     }
 
     /// Lists the changed entries between two commits, as [`Self::diff_tree`] does, with rename
@@ -959,7 +332,7 @@ impl Repo {
         base: &ObjectId,
         head: &ObjectId,
     ) -> Result<Vec<RawChange>, Error> {
-        self.diff_tree_with(base, head, DiffRenames::Fixed)
+        self.cli.diff_tree(base, head, DiffRenames::Fixed)
     }
 
     /// Lists the changed entries between two commits without finding renames, which only
@@ -973,7 +346,7 @@ impl Repo {
         base: &ObjectId,
         head: &ObjectId,
     ) -> Result<Vec<RawChange>, Error> {
-        self.diff_tree_with(base, head, DiffRenames::None)
+        self.cli.diff_tree(base, head, DiffRenames::None)
     }
 
     /// Resolves each snapshot in `snapshots` to its root tree (`<oid>^{tree}`) via one
@@ -984,43 +357,7 @@ impl Repo {
     /// tree) or unexpected line count returns an empty map so callers fall back to individual
     /// queries.
     pub(crate) fn resolve_trees(&self, snapshots: &[&ObjectId]) -> HashMap<ObjectId, ObjectId> {
-        if snapshots.is_empty() {
-            return HashMap::new();
-        }
-        let mut input = String::with_capacity(snapshots.len() * 72);
-        for snapshot in snapshots {
-            input.push_str(snapshot.as_str());
-            input.push_str("^{tree}\n");
-        }
-        let Ok(output) = self.run_with_input(
-            &[
-                "cat-file",
-                "--batch-check=%(objecttype) %(objectname)",
-                "--buffer",
-            ],
-            input.as_bytes(),
-            &[0],
-        ) else {
-            return HashMap::new();
-        };
-        if !output.stderr.is_empty() {
-            return HashMap::new();
-        }
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let lines: Vec<&str> = stdout.lines().collect();
-        if lines.len() != snapshots.len() {
-            return HashMap::new();
-        }
-        let mut trees = HashMap::with_capacity(snapshots.len());
-        for (&snapshot, line) in snapshots.iter().zip(lines) {
-            if let Some(tree) = line
-                .strip_prefix("tree ")
-                .and_then(|resolved| ObjectId::parse(resolved).ok())
-            {
-                trees.insert(snapshot.clone(), tree);
-            }
-        }
-        trees
+        self.cli.resolve_trees(snapshots)
     }
 
     /// Runs `git diff-tree --stdin` on resolved `(base_tree, head_tree)` pairs using Git's
@@ -1028,57 +365,24 @@ impl Repo {
     ///
     /// Any command failure, non-empty stderr diagnostic, stdout exceeding
     /// [`MAX_BOUNDED_STDOUT_BYTES`], or unexpected header or record returns `None` so the
-    /// caller takes the ordinary [`Self::diff_tree_with`] path.
+    /// caller takes the ordinary [`Self::diff_tree`] path.
     pub(crate) fn try_diff_tree_batch(
         &self,
         tree_pairs: &[(&ObjectId, &ObjectId)],
         renames: DiffRenames,
     ) -> Option<Vec<Vec<RawChange>>> {
-        self.try_diff_tree_batch_bounded(tree_pairs, renames, MAX_BOUNDED_STDOUT_BYTES)
+        self.cli
+            .diff_tree_batch(tree_pairs, renames, MAX_BOUNDED_STDOUT_BYTES)
     }
 
-    fn try_diff_tree_batch_bounded(
-        &self,
-        tree_pairs: &[(&ObjectId, &ObjectId)],
-        renames: DiffRenames,
-        max_stdout_bytes: usize,
-    ) -> Option<Vec<Vec<RawChange>>> {
-        if tree_pairs.is_empty() {
-            return Some(Vec::new());
-        }
-        let mut args = vec!["diff-tree", "-r", "-z", "--raw", "-M"];
-        args.extend(renames.options());
-        args.extend(["--no-abbrev", "--no-ext-diff", "--stdin"]);
-        let mut input = String::with_capacity(tree_pairs.len() * 130);
-        for &(base_tree, head_tree) in tree_pairs {
-            input.push_str(base_tree.as_str());
-            input.push(' ');
-            input.push_str(head_tree.as_str());
-            input.push('\n');
-        }
-        let stdout = Self::run_command_with_input_bounded(
-            self.command(),
-            &args,
-            input.as_bytes(),
-            max_stdout_bytes,
-            #[cfg(test)]
-            self.child_counter(),
-        )?;
-        diff_tree::parse_tree_batch(&stdout, tree_pairs).ok()
-    }
-
-    /// Lists the changed entries between two commits, finding renames as `renames` says.
-    fn diff_tree_with(
-        &self,
-        base: &ObjectId,
-        head: &ObjectId,
-        renames: DiffRenames,
-    ) -> Result<Vec<RawChange>, Error> {
-        let mut args = vec!["diff-tree", "-r", "-z", "--raw", "-M"];
-        args.extend(renames.options());
-        args.extend(["--no-abbrev", "--no-ext-diff", base.as_str(), head.as_str()]);
-        let output = self.run(args)?;
-        diff_tree::parse(&output.stdout)
+    /// Lists the commits in `base..head`, or every commit of `head` without a base, newest
+    /// first, at most 500.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when git fails.
+    pub fn commits(&self, base: Option<&str>, head: &str) -> Result<Vec<Commit>, Error> {
+        self.cli.commits(base, head)
     }
 
     /// Returns the object `name` points to, or `None` when the ref does not exist.
@@ -1087,7 +391,7 @@ impl Repo {
     ///
     /// Returns an error when git prints output the engine cannot parse.
     pub fn ref_target(&self, name: &str) -> Result<Option<ObjectId>, Error> {
-        self.object_at(name)
+        self.cli.object_at(name)
     }
 
     /// Returns whether `ancestor` is `descendant` or one of its ancestors; an object that does
@@ -1097,11 +401,7 @@ impl Repo {
     ///
     /// Returns an error when git cannot be run.
     pub fn is_ancestor(&self, ancestor: &ObjectId, descendant: &str) -> Result<bool, Error> {
-        match self.run(["merge-base", "--is-ancestor", ancestor.as_str(), descendant]) {
-            Ok(_) => Ok(true),
-            Err(Error::CommandFailed { .. }) => Ok(false),
-            Err(err) => Err(err),
-        }
+        self.cli.is_ancestor(ancestor, descendant)
     }
 
     /// Lists every ref under `prefix` with its target.
@@ -1110,23 +410,7 @@ impl Repo {
     ///
     /// Returns an error when git fails or prints output the engine cannot parse.
     pub fn refs_under(&self, prefix: &str) -> Result<Vec<RefEntry>, Error> {
-        let output = self.run(["for-each-ref", "--format=%(refname) %(objectname)", prefix])?;
-        let text = String::from_utf8_lossy(&output.stdout);
-        text.lines()
-            .map(|line| {
-                let (name, oid) = line
-                    .rsplit_once(' ')
-                    .ok_or_else(|| Error::UnexpectedOutput {
-                        program: "git",
-                        command: "for-each-ref".to_owned(),
-                        detail: line.to_owned(),
-                    })?;
-                Ok(RefEntry {
-                    name: name.to_owned(),
-                    target: ObjectId::parse(oid)?,
-                })
-            })
-            .collect()
+        self.cli.refs_under(prefix)
     }
 
     /// Starts a long-lived `git cat-file --batch` reader.
@@ -1145,12 +429,7 @@ impl Repo {
     ///
     /// Returns an error when the object does not exist or git prints no size.
     pub fn blob_size(&self, oid: &ObjectId) -> Result<u64, Error> {
-        let text = self.run_text(["cat-file", "-s", oid.as_str()])?;
-        text.parse().map_err(|_| Error::UnexpectedOutput {
-            program: "git",
-            command: "cat-file -s".to_owned(),
-            detail: text,
-        })
+        self.cli.blob_size(oid)
     }
 
     /// Returns the blob at `path` in the tree of `commit`, taking `path` literally, or `None`
@@ -1160,33 +439,7 @@ impl Repo {
     ///
     /// Returns an error when git fails or prints output the engine cannot parse.
     pub fn tree_file(&self, commit: &ObjectId, path: &str) -> Result<Option<ObjectId>, Error> {
-        let output = self.run([
-            "--literal-pathspecs",
-            "ls-tree",
-            "-z",
-            "--full-tree",
-            commit.as_str(),
-            "--",
-            path,
-        ])?;
-        // `<mode> <type> <object>\t<path>`, for the one entry at `path`, if any.
-        let entry = output
-            .stdout
-            .split(|&byte| byte == 0)
-            .next()
-            .unwrap_or_default();
-        let Some(tab) = entry.iter().position(|&byte| byte == b'\t') else {
-            return Ok(None);
-        };
-        let (meta, named) = entry.split_at(tab);
-        if named.get(1..) != Some(path.as_bytes()) {
-            return Ok(None);
-        }
-        let meta = String::from_utf8_lossy(meta);
-        match meta.split(' ').collect::<Vec<_>>().as_slice() {
-            [_, "blob", oid] => Ok(Some(ObjectId::parse(oid)?)),
-            _ => Ok(None),
-        }
+        self.cli.tree_file(commit, path)
     }
 
     /// Lists every blob of the tree of `commit` (regular files and symlinks) with its object.
@@ -1196,6 +449,7 @@ impl Repo {
     /// Returns an error when git fails or prints output the engine cannot parse.
     pub fn tree_files(&self, commit: &ObjectId) -> Result<Vec<TreeFile>, Error> {
         Ok(self
+            .cli
             .list_tree(commit, false)?
             .into_iter()
             .map(|TreeBlob { path, oid, .. }| TreeFile { path, oid })
@@ -1209,58 +463,7 @@ impl Repo {
     ///
     /// Returns an error when git fails or prints output the engine cannot parse.
     pub fn tree_blobs(&self, commit: &ObjectId) -> Result<Vec<TreeBlob>, Error> {
-        self.list_tree(commit, true)
-    }
-
-    fn list_tree(&self, commit: &ObjectId, sized: bool) -> Result<Vec<TreeBlob>, Error> {
-        let mut args = vec!["ls-tree", "-r", "-z", "--full-tree"];
-        if sized {
-            args.push("-l");
-        }
-        args.push(commit.as_str());
-        let output = self.run(args)?;
-        let unexpected = |detail: &str| Error::UnexpectedOutput {
-            program: "git",
-            command: "ls-tree".to_owned(),
-            detail: detail.to_owned(),
-        };
-        let mut files = Vec::new();
-        for entry in output
-            .stdout
-            .split(|&byte| byte == 0)
-            .filter(|entry| !entry.is_empty())
-        {
-            // `<mode> <type> <object>\t<path>`; only the path may be other than ASCII.
-            let tab = entry
-                .iter()
-                .position(|&byte| byte == b'\t')
-                .ok_or_else(|| unexpected(&String::from_utf8_lossy(entry)))?;
-            let (meta, path) = entry.split_at(tab);
-            let meta = std::str::from_utf8(meta).map_err(|err| unexpected(&err.to_string()))?;
-            let path = path_text(path.get(1..).unwrap_or_default());
-            // With `-l`, the size follows the object, padded with spaces.
-            let mut fields = meta.split_whitespace();
-            let (Some(_mode), Some(kind), Some(oid)) =
-                (fields.next(), fields.next(), fields.next())
-            else {
-                return Err(unexpected(meta));
-            };
-            if kind != "blob" {
-                continue;
-            }
-            let size = if sized {
-                let size = fields.next().ok_or_else(|| unexpected(meta))?;
-                size.parse().map_err(|_| unexpected(meta))?
-            } else {
-                0
-            };
-            files.push(TreeBlob {
-                path,
-                oid: ObjectId::parse(oid).map_err(|err| unexpected(&err.to_string()))?,
-                size,
-            });
-        }
-        Ok(files)
+        self.cli.list_tree(commit, true)
     }
 
     /// Finds the lines of the tree of `commit` that contain `needle` as a fixed string, in path
@@ -1279,100 +482,7 @@ impl Repo {
         limit: usize,
         cancel: &std::sync::atomic::AtomicBool,
     ) -> Result<Vec<GrepLine>, Error> {
-        use std::io::{BufRead as _, Read as _};
-        use std::sync::Mutex;
-        use std::sync::atomic::{AtomicBool, Ordering};
-
-        let mut command = self.command();
-        // The user's configuration may turn on columns, colors and searching submodules.
-        command.args([
-            "grep",
-            "-n",
-            "-z",
-            "-I",
-            "--no-column",
-            "--no-color",
-            "--no-recurse-submodules",
-            "--fixed-strings",
-        ]);
-        if ignore_case {
-            command.arg("--ignore-case");
-        }
-        command
-            .arg("-e")
-            .arg(needle)
-            .arg(commit.as_str())
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let spawn_error = |source| Error::Spawn {
-            program: "git",
-            args: "grep".to_owned(),
-            source,
-        };
-        let mut child = command.spawn().map_err(spawn_error)?;
-        let (Some(stdout), Some(mut stderr)) = (child.stdout.take(), child.stderr.take()) else {
-            child.kill().ok();
-            child.wait().ok();
-            return Err(spawn_error(std::io::Error::other("no pipes to git grep")));
-        };
-        let child = Mutex::new(child);
-        let stop = |child: &Mutex<std::process::Child>| {
-            if let Ok(mut child) = child.lock() {
-                child.kill().ok();
-            }
-        };
-        let finished = AtomicBool::new(false);
-        let stopped = AtomicBool::new(false);
-        let prefix = format!("{commit}:");
-        let mut found = Vec::new();
-        let errors = std::thread::scope(|scope| {
-            let errors = scope.spawn(move || {
-                let mut text = String::new();
-                stderr.read_to_string(&mut text).ok();
-                text
-            });
-            // Cancelling kills git even while it is silent, between lines.
-            scope.spawn(|| {
-                while !finished.load(Ordering::Relaxed) {
-                    if cancel.load(Ordering::Relaxed) {
-                        stopped.store(true, Ordering::Relaxed);
-                        stop(&child);
-                        return;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(5));
-                }
-            });
-            for line in std::io::BufReader::new(stdout).split(b'\n') {
-                if cancel.load(Ordering::Relaxed) || found.len() >= limit {
-                    stopped.store(true, Ordering::Relaxed);
-                    stop(&child);
-                    break;
-                }
-                let Ok(line) = line else {
-                    break;
-                };
-                if let Some(hit) = grep_line(&line, &prefix) {
-                    found.push(hit);
-                }
-            }
-            finished.store(true, Ordering::Relaxed);
-            errors.join().unwrap_or_default()
-        });
-        let status = child
-            .into_inner()
-            .map_err(|_| spawn_error(std::io::Error::other("git grep's handle was poisoned")))?
-            .wait()
-            .map_err(spawn_error)?;
-        // Exit status 1 means nothing was found; a search stopped on purpose is not a failure.
-        if stopped.load(Ordering::Relaxed) || status.success() || status.code() == Some(1) {
-            return Ok(found);
-        }
-        Err(Error::CommandFailed {
-            program: "git",
-            args: format!("grep {needle}"),
-            stderr: errors.trim().to_owned(),
-        })
+        self.cli.grep(commit, needle, ignore_case, limit, cancel)
     }
 
     /// Reads `linguist-generated` and `diff` attributes of `paths` from the `.gitattributes`
@@ -1386,27 +496,7 @@ impl Repo {
         rev: &ObjectId,
         paths: &[&str],
     ) -> Result<HashMap<String, bool>, Error> {
-        if paths.is_empty() {
-            return Ok(HashMap::new());
-        }
-        let input = nul_terminated(paths.iter().map(|path| path.as_bytes()));
-        let output = attributes::check_at(
-            self.version,
-            || self.command(),
-            rev,
-            &GENERATED_ATTRIBUTES,
-            |command, args| {
-                Self::run_command_with_input_tracked(
-                    command,
-                    args,
-                    &input,
-                    &[0],
-                    #[cfg(test)]
-                    self.child_counter(),
-                )
-            },
-        )??;
-        Ok(parse_generated_attributes(&output.stdout))
+        self.cli.generated_attributes(rev, paths)
     }
 
     /// Reads `linguist-generated` and `diff` attributes of `paths` at `rev` with stdout capped at
@@ -1418,220 +508,8 @@ impl Repo {
         paths: &[&str],
         max_stdout_bytes: usize,
     ) -> Option<HashMap<String, bool>> {
-        if paths.is_empty() {
-            return Some(HashMap::new());
-        }
-        let input = nul_terminated(paths.iter().map(|path| path.as_bytes()));
-        let stdout = attributes::check_at(
-            self.version,
-            || self.command(),
-            rev,
-            &GENERATED_ATTRIBUTES,
-            |command, args| {
-                Self::run_command_with_input_bounded(
-                    command,
-                    args,
-                    &input,
-                    max_stdout_bytes,
-                    #[cfg(test)]
-                    self.child_counter(),
-                )
-            },
-        )
-        .ok()??;
-        Some(parse_generated_attributes(&stdout))
-    }
-
-    /// Runs this repository's git command with `input` on stdin.
-    fn run_with_input(
-        &self,
-        args: &[&str],
-        input: &[u8],
-        success: &[i32],
-    ) -> Result<Output, Error> {
-        Self::run_command_with_input_tracked(
-            self.command(),
-            args,
-            input,
-            success,
-            #[cfg(test)]
-            self.child_counter(),
-        )
-    }
-
-    /// Runs `command` with `args`, writing NUL-terminated `paths` to its standard input, and
-    /// returns its standard output when it exits with one of the `success` codes.
-    fn run_command_with_paths<'a>(
-        command: Command,
-        args: &[&str],
-        paths: impl IntoIterator<Item = &'a [u8]>,
-        success: &[i32],
-    ) -> Result<Output, Error> {
-        Self::run_command_with_input(command, args, &nul_terminated(paths), success)
-    }
-
-    /// Runs `command` with `args`, writing `input` to its standard input, and returns its
-    /// standard output when it exits with one of the `success` codes.
-    fn run_command_with_input(
-        command: Command,
-        args: &[&str],
-        input: &[u8],
-        success: &[i32],
-    ) -> Result<Output, Error> {
-        Self::run_command_with_input_tracked(
-            command,
-            args,
-            input,
-            success,
-            #[cfg(test)]
-            None,
-        )
-    }
-
-    fn run_command_with_input_tracked(
-        mut command: Command,
-        args: &[&str],
-        input: &[u8],
-        success: &[i32],
-        #[cfg(test)] children: Option<&Arc<ChildCounter>>,
-    ) -> Result<Output, Error> {
-        use std::io::Write as _;
-
-        let shown = args.join(" ");
-        let spawn_err = |source| Error::Spawn {
-            program: "git",
-            args: shown.clone(),
-            source,
-        };
-        let mut child = command
-            .args(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(spawn_err)?;
-        #[cfg(test)]
-        let permit = children.map(ChildCounter::acquire);
-        // Feed stdin from a thread so a large input cannot deadlock against stdout.
-        let stdin = child.stdin.take();
-        let (output, written) = std::thread::scope(|scope| {
-            let writer = scope.spawn(move || -> std::io::Result<()> {
-                if let Some(mut stdin) = stdin {
-                    stdin.write_all(input)?;
-                }
-                Ok(())
-            });
-            let output = child.wait_with_output();
-            let written = writer.join();
-            (output, written)
-        });
-        let output = output.map_err(spawn_err)?;
-        #[cfg(test)]
-        if let Some(permit) = permit {
-            permit.reaped();
-        }
-        let written = written.map_err(|_| Error::UnexpectedOutput {
-            program: "git",
-            command: shown.clone(),
-            detail: "stdin writer panicked".to_owned(),
-        })?;
-        // Check the child's exit status before any stdin `BrokenPipe` so an early-exiting child
-        // reports its command failure and full stderr instead of a transport error.
-        if !output
-            .status
-            .code()
-            .is_some_and(|code| success.contains(&code))
-        {
-            return Err(Error::CommandFailed {
-                program: "git",
-                args: shown,
-                stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
-            });
-        }
-        if let Err(source) = written {
-            return Err(spawn_err(source));
-        }
-        Ok(Output {
-            stdout: output.stdout,
-            stderr: output.stderr,
-        })
-    }
-
-    /// Runs a speculative Git command with `input` on stdin and stdout capped at
-    /// `max_stdout_bytes`.
-    ///
-    /// Returns `None` on spawn/I/O error, non-zero exit, any stderr diagnostic, or stdout
-    /// exceeding `max_stdout_bytes` (terminating and reaping the child), so callers fall back to
-    /// ordinary unbounded commands.
-    fn run_command_with_input_bounded(
-        mut command: Command,
-        args: &[&str],
-        input: &[u8],
-        max_stdout_bytes: usize,
-        #[cfg(test)] children: Option<&Arc<ChildCounter>>,
-    ) -> Option<Vec<u8>> {
-        use std::io::{Read as _, Write as _};
-
-        let mut child = command
-            .args(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .ok()?;
-        #[cfg(test)]
-        let permit = children.map(ChildCounter::acquire);
-        let (Some(mut stdin), Some(mut stdout), Some(mut stderr)) =
-            (child.stdin.take(), child.stdout.take(), child.stderr.take())
-        else {
-            drop(child.kill());
-            drop(child.wait());
-            #[cfg(test)]
-            if let Some(permit) = permit {
-                permit.reaped();
-            }
-            return None;
-        };
-        let (out, exceeded, stderr_bytes, written, status) = std::thread::scope(|scope| {
-            let writer = scope.spawn(move || stdin.write_all(input));
-            let err_reader = scope.spawn(move || std::io::copy(&mut stderr, &mut std::io::sink()));
-            let mut out = Vec::new();
-            let cap = u64::try_from(max_stdout_bytes)
-                .unwrap_or(u64::MAX)
-                .saturating_add(1);
-            let read_res = stdout.by_ref().take(cap).read_to_end(&mut out);
-            let exceeded = read_res.is_ok() && out.len() > max_stdout_bytes;
-            // Closing stdout stops a git that writes past the cap.
-            // ast-grep-ignore: no-explicit-drop
-            drop(stdout);
-            if exceeded || read_res.is_err() {
-                drop(child.kill());
-            }
-            let status = child.wait();
-            let written = writer.join();
-            let stderr_bytes = err_reader.join();
-            (
-                read_res.map(|_| out),
-                exceeded,
-                stderr_bytes,
-                written,
-                status,
-            )
-        });
-        let status = status.ok()?;
-        #[cfg(test)]
-        if let Some(permit) = permit {
-            permit.reaped();
-        }
-        if exceeded || !status.success() {
-            return None;
-        }
-        let stderr_bytes = stderr_bytes.ok()?.ok()?;
-        if stderr_bytes != 0 {
-            return None;
-        }
-        written.ok()?.ok()?;
-        out.ok()
+        self.cli
+            .generated_attributes_bounded(rev, paths, max_stdout_bytes)
     }
 
     /// Returns the repository's default remote, which a shallow clone deepens from and whose
@@ -1656,21 +534,13 @@ impl Repo {
     ///
     /// Returns an error when git fails.
     pub fn remotes(&self) -> Result<Vec<Remote>, Error> {
-        // `git config --get-regexp` exits with 1 when nothing matches.
-        let output = Self::run_command_with_paths(
-            self.command(),
-            &["config", "-z", "--get-regexp", r"^remote\..+\.url$"],
-            [],
-            &[0, 1],
-        )?;
         let mut urls: BTreeMap<String, String> = BTreeMap::new();
-        for record in output.stdout.split(|&byte| byte == 0) {
-            // A record is `key NL value`, with the remote's name, which may hold dots, between
-            // `remote.` and `.url`.
-            let Some((name, url)) = std::str::from_utf8(record).ok().and_then(|text| {
-                let (key, url) = text.split_once('\n')?;
-                Some((key.strip_prefix("remote.")?.strip_suffix(".url")?, url))
-            }) else {
+        for (key, url) in self.cli.config_matching(r"^remote\..+\.url$")? {
+            // The remote's name, which may hold dots, is between `remote.` and `.url`.
+            let Some(name) = key
+                .strip_prefix("remote.")
+                .and_then(|rest| rest.strip_suffix(".url"))
+            else {
                 continue;
             };
             // Git fetches from a remote's first URL and only pushes to the others, and an empty
@@ -1678,8 +548,7 @@ impl Repo {
             if url.is_empty() {
                 urls.remove(name);
             } else {
-                urls.entry(name.to_owned())
-                    .or_insert_with(|| url.to_owned());
+                urls.entry(name.to_owned()).or_insert(url);
             }
         }
         Ok(urls
@@ -1694,7 +563,7 @@ impl Repo {
     ///
     /// Returns an error when git fails.
     pub(crate) fn fetch_url(&self, name: &str) -> Result<String, Error> {
-        self.run_text(["ls-remote", "--get-url", "--", name])
+        self.cli.fetch_url(name)
     }
 
     /// Returns the value of the git configuration `key` for the repository, such as
@@ -1704,12 +573,7 @@ impl Repo {
     ///
     /// Returns an error when git cannot run.
     pub fn config_value(&self, key: &str) -> Result<Option<String>, Error> {
-        match self.run_text(["config", "--get", key]) {
-            Ok(value) => Ok(Some(value)),
-            // `git config --get` fails for a key that is not set.
-            Err(Error::CommandFailed { .. }) => Ok(None),
-            Err(err) => Err(err),
-        }
+        self.cli.config_value(key)
     }
 
     /// Returns the current branch name, or `None` on a detached HEAD.
@@ -1718,8 +582,7 @@ impl Repo {
     ///
     /// Returns an error when git fails.
     pub fn current_branch(&self) -> Result<Option<String>, Error> {
-        let name = self.run_text(["branch", "--show-current"])?;
-        Ok((!name.is_empty()).then_some(name))
+        self.cli.current_branch()
     }
 
     /// Returns the short name of the repository's default branch, such as `origin/main`, or
@@ -1793,51 +656,13 @@ impl Repo {
     ///
     /// Returns an error when git cannot run or prints output the engine cannot parse.
     pub fn remote_head(&self, remote: &str) -> Result<Option<String>, Error> {
-        let target = match self.run_text([
-            "symbolic-ref",
-            "--quiet",
-            &format!("refs/remotes/{remote}/HEAD"),
-        ]) {
-            Ok(target) => target,
-            // Not set, or not a symbolic ref.
-            Err(Error::CommandFailed { .. }) => return Ok(None),
-            Err(err) => return Err(err),
+        let Some(target) = self
+            .cli
+            .symbolic_ref(&format!("refs/remotes/{remote}/HEAD"))?
+        else {
+            return Ok(None);
         };
         Ok(self.commit_at(&target)?.map(|_| target))
-    }
-}
-
-/// Whether git commands keep the variable `name` of cr's environment or of the variables an
-/// embedder sets: any but `GIT_*`, and of those only what [`TRANSPORT_ENV`] names, and what
-/// [`CONFIG_ENV`] names unless the command runs in a `private` repository.
-///
-/// Names compare without case, as Windows has them.
-fn kept_env(name: &OsStr, private: bool) -> bool {
-    let name = name.to_string_lossy().to_ascii_uppercase();
-    if !name.starts_with("GIT_") {
-        return true;
-    }
-    let named = |names: &[&str]| {
-        names.iter().any(|listed| {
-            if listed.ends_with('_') {
-                name.starts_with(listed)
-            } else {
-                name == *listed
-            }
-        })
-    };
-    named(&TRANSPORT_ENV) || (!private && named(&CONFIG_ENV))
-}
-
-/// `bytes` as an `OsString`: exactly on Unix, where any bytes are, and as UTF-8 elsewhere,
-/// where git's own output is.
-fn os_string(bytes: &[u8]) -> OsString {
-    cfg_select! {
-        unix => {
-            use std::os::unix::ffi::OsStrExt as _;
-            OsStr::from_bytes(bytes).to_owned()
-        }
-        _ => String::from_utf8_lossy(bytes).into_owned().into(),
     }
 }
 
@@ -1851,71 +676,11 @@ fn path_text(path: &[u8]) -> String {
     }
 }
 
-/// `oids` one per line, as git reads objects on its standard input.
-pub(crate) fn object_lines(oids: &[ObjectId]) -> String {
-    let mut lines = String::with_capacity(oids.len() * 65);
-    for oid in oids {
-        lines.push_str(oid.as_str());
-        lines.push('\n');
-    }
-    lines
-}
-
-fn parse_oid_lines(stdout: &[u8]) -> Result<Vec<ObjectId>, Error> {
-    String::from_utf8_lossy(stdout)
-        .lines()
-        .filter(|line| !line.is_empty())
-        .map(|line| ObjectId::parse(line.trim()).map_err(Error::from))
-        .collect()
-}
-
-/// Returns `paths` with a NUL after each, as git reads them with `-z --stdin`.
-fn nul_terminated<'a>(paths: impl IntoIterator<Item = &'a [u8]>) -> Vec<u8> {
-    let mut input = Vec::new();
-    for path in paths {
-        input.extend_from_slice(path);
-        input.push(0);
-    }
-    input
-}
-
-/// Parses `check-attr -z` output (`path NUL attribute NUL value NUL`) into whether each path is
-/// generated: `linguist-generated` set or true, or `diff` unset.
-fn parse_generated_attributes(stdout: &[u8]) -> HashMap<String, bool> {
-    let mut generated: HashMap<String, bool> = HashMap::new();
-    let fields: Vec<&[u8]> = stdout.split(|&byte| byte == 0).collect();
-    let (records, _) = fields.as_chunks::<3>();
-    for [path, attribute, value] in records {
-        let path = String::from_utf8_lossy(path).into_owned();
-        let is_generated = matches!(
-            (*attribute, *value),
-            (b"linguist-generated", b"set" | b"true") | (b"diff", b"unset")
-        );
-        *generated.entry(path).or_default() |= is_generated;
-    }
-    generated
-}
-
-/// One line of `git grep -n -z` output, `<commit>:<path>\0<line>\0<text>`, as a hit; `None`
-/// for a line that is not one.
-fn grep_line(line: &[u8], prefix: &str) -> Option<GrepLine> {
-    let mut parts = line.splitn(3, |&byte| byte == 0);
-    let (path, number, text) = (parts.next()?, parts.next()?, parts.next()?);
-    let path = path_text(path.strip_prefix(prefix.as_bytes())?);
-    let number: usize = std::str::from_utf8(number).ok()?.parse().ok()?;
-    Some(GrepLine {
-        path,
-        line: number.saturating_sub(1),
-        text: String::from_utf8_lossy(text)
-            .trim_end_matches('\r')
-            .to_owned(),
-    })
-}
-
 #[cfg(all(test, unix))]
 mod tests {
-    use color_eyre::eyre;
+    use std::process::Stdio;
 
+    use color_eyre::eyre;
     use strum::IntoEnumIterator as _;
 
     use super::*;
@@ -1948,8 +713,8 @@ mod tests {
         ]);
         git.forbid_prompts();
 
-        let mut fill = git.command();
-        git.prepare_remote(&mut fill);
+        let mut fill = git.cli.command();
+        git.policy().prepare_remote(&mut fill);
         let mut fill = fill
             .args(["credential", "fill"])
             .stdin(Stdio::piped())
@@ -2055,7 +820,8 @@ mod tests {
 
         // Stdout exceeding the configured cap terminates git cleanly and returns `None`.
         assert!(
-            git.try_diff_tree_batch_bounded(&tree_pairs, DiffRenames::Configured, 32)
+            git.cli
+                .diff_tree_batch(&tree_pairs, DiffRenames::Configured, 32)
                 .is_none()
         );
         // Any stderr diagnostic (such as an invalid tree OID) returns `None` for fallback.
@@ -2073,8 +839,8 @@ mod tests {
         let dir = testing::committed(&[("a.rs", "fn a() {}\n")])?;
         let git = Repo::discover(dir.path())?;
         let large_input = vec![b'x'; 256 * 1024];
-        let result = Repo::run_command_with_input(
-            git.command(),
+        let result = Cli::run_command_with_input(
+            git.cli.command(),
             &["diff-tree", "--definitely-not-a-git-flag"],
             &large_input,
             &[0],

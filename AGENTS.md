@@ -94,7 +94,7 @@ widening a related one.
   The PDF row then says the preview is unavailable.
 - Never build Rust under `/tmp`; separate build trees go on disk outside it.
 - Tests that need repositories create small temporary git repos with the `git` CLI.
-- The engine runs with git 2.34 and newer. `crates/review-core/src/git/version.rs` says which git
+- The engine runs with git 2.34 and newer. `crates/review-core/src/git/cli/version.rs` says which git
   has each newer option; `task test:old-git` builds git 2.34.1 and runs the engine's tests that use
   git with it.
 - review-gui builds gpui for Wayland only and links only libxkbcommon and fontconfig; at run

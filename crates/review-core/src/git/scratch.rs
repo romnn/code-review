@@ -8,15 +8,16 @@
 //! So a command that reads the index runs in a git directory of cr's own: a detached `HEAD`, a
 //! copy of the index and of the shared index it names, copies of the sparse-checkout patterns,
 //! `info/exclude` and `info/attributes`, a private repository's object database as its only
-//! one, and the clone's configuration as the clone reads it (see [`Repo::clone_context`]).
+//! one, and the clone's configuration as the clone reads it (see [`Cli::clone_context`]).
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 
 use indoc::formatdoc;
 
-use super::version::Version;
+use super::cli::{Cli, Version};
 use super::{PrivateRepo, Repo};
 use crate::error::Error;
 use crate::ids::ObjectId;
@@ -85,17 +86,10 @@ impl Scratch {
             Error::InvalidTarget("a bare repository has no working tree".to_owned())
         })?;
         let head = source.resolve_commit("HEAD").ok();
-        let clone = source.clone_context()?;
         let dir = private.scratch().join(crate::random::hex(12));
         let mut scratch = Self {
             repo: Repo {
-                version: source.version,
-                work_tree: None,
-                git_dir: dir.clone(),
-                common_dir: dir.clone(),
-                env: source.env.clone(),
-                no_prompts: source.no_prompts,
-                clone: Some(clone),
+                cli: Arc::new(source.cli.private(&dir)?),
                 lease: private.repo().lease.clone(),
             },
             work_tree: work_tree.to_path_buf(),
@@ -171,8 +165,8 @@ impl Scratch {
             };
             super::private::import(into, source, &roots)?;
             match &scratch.head {
-                Some(head) => Repo::run_command(scratch.command(), ["read-tree", head.as_str()])?,
-                None => Repo::run_command(scratch.command(), ["read-tree", "--empty"])?,
+                Some(head) => Cli::run_command(scratch.command(), ["read-tree", head.as_str()])?,
+                None => Cli::run_command(scratch.command(), ["read-tree", "--empty"])?,
             };
             let staged = scratch.index_objects()?;
             let into = match objects {
@@ -187,11 +181,11 @@ impl Scratch {
     /// Returns a git command that runs in this directory on the copy of the index, in the
     /// working tree, with the private repository's object database as its only one.
     ///
-    /// What it writes there is durable (see [`Repo::durable`]), whatever it is: expanding a
+    /// What it writes there is durable (see [`Cli::durable`]), whatever it is: expanding a
     /// sparse index writes trees, which a later capture finds and takes as they are.
     pub(crate) fn command(&self) -> Command {
-        let mut command = self.repo.unbound();
-        self.repo.durable(&mut command);
+        let mut command = self.repo.cli.unbound();
+        self.repo.cli.durable(&mut command);
         command
             .env("GIT_DIR", self.repo.git_dir())
             .env("GIT_WORK_TREE", &self.work_tree)
@@ -202,7 +196,7 @@ impl Scratch {
 
     /// Returns the version of the git that runs the commands.
     pub(super) fn version(&self) -> Version {
-        self.repo.version
+        self.repo.cli.version
     }
 
     /// Returns the worktree's `HEAD`, or `None` when it is unborn.
@@ -217,7 +211,7 @@ impl Scratch {
 
     /// Whether the working tree does not let the user look at `path`, which is not just gone.
     pub(crate) fn hides(&self, path: &[u8]) -> bool {
-        let path = self.work_tree.join(super::os_string(path));
+        let path = self.work_tree.join(super::cli::os_string(path));
         let looked = path.symlink_metadata();
         looked.is_err_and(|err| err.kind() != std::io::ErrorKind::NotFound)
     }
@@ -249,7 +243,7 @@ impl Scratch {
         if self.version().lists_sparse_directories() {
             args.push("--sparse");
         }
-        let listed = Repo::run_command(self.command(), &args)?;
+        let listed = Cli::run_command(self.command(), &args)?;
         if listed
             .stderr
             .split(|&byte| byte == b'\n')

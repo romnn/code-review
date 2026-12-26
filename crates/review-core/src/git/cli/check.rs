@@ -5,8 +5,8 @@ use std::collections::HashMap;
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 
+use super::Cli;
 use crate::error::Error;
-use crate::git::Repo;
 use crate::git::blobs::SizeBlobs;
 use crate::ids::ObjectId;
 
@@ -26,14 +26,14 @@ enum CheckProcess {
         stdin: ChildStdin,
         stdout: BufReader<ChildStdout>,
         #[cfg(test)]
-        permit: Option<crate::git::ChildPermit>,
+        permit: Option<super::ChildPermit>,
     },
     Closed,
 }
 
 impl BatchCheck {
-    pub(in crate::git) fn spawn(repo: &Repo) -> Result<Self, Error> {
-        let mut child = repo
+    pub(in crate::git) fn spawn(cli: &Cli) -> Result<Self, Error> {
+        let mut child = cli
             .command()
             .args(["cat-file", "--batch-check"])
             .stdin(Stdio::piped())
@@ -46,7 +46,7 @@ impl BatchCheck {
                 source,
             })?;
         #[cfg(test)]
-        let permit = repo.acquire_child_permit();
+        let permit = cli.acquire_child_permit();
         if let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) {
             return Ok(Self {
                 process: CheckProcess::Alive {

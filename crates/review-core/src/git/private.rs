@@ -5,9 +5,11 @@ use std::collections::HashSet;
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Stdio};
+use std::sync::Arc;
 
 use super::Repo;
 use super::cli::check::{BatchCheck, ObjectKind};
+use super::cli::{Cli, object_lines};
 use crate::error::Error;
 use crate::ids::ObjectId;
 use crate::store::InUse;
@@ -20,7 +22,7 @@ use crate::store::InUse;
 /// it writes one it finds there, so only a repository that writes none has it as one
 /// ([`FetchRepo::borrow`](super::fetch::FetchRepo::borrow)).
 /// Its commands run in the reviewed clone's directory with the clone's configuration as the
-/// clone read it when the repository was opened (see [`Repo::clone_context`]), and its
+/// clone read it when the repository was opened (see [`Cli::clone_context`]), and its
 /// `info/attributes`, so they see files and run git's diff as the clone does.
 #[derive(Debug, Clone)]
 pub(crate) struct PrivateRepo {
@@ -43,25 +45,19 @@ impl PrivateRepo {
         refuse_inside(path, source)?;
         let private = Self {
             repo: Repo {
-                version: source.version,
-                work_tree: None,
-                git_dir: path.to_path_buf(),
-                common_dir: path.to_path_buf(),
-                env: source.env.clone(),
-                no_prompts: source.no_prompts,
-                clone: Some(source.clone_context()?),
+                cli: Arc::new(source.cli.private(path)?),
                 lease: None,
             },
-            format: source.object_format()?,
+            format: source.cli.object_format()?,
         };
         if !path.join("HEAD").exists() {
             // No template, which could name hooks or alternates of its own.
             let format = format!("--object-format={}", private.format);
-            let mut init = private.repo.unbound();
-            private.repo.durable(&mut init);
+            let mut init = private.repo.cli.unbound();
+            private.repo.cli.durable(&mut init);
             init.args(["init", "--quiet", "--bare", "--template=", &format])
                 .arg(path);
-            Repo::run_command(init, [] as [&str; 0])?;
+            Cli::run_command(init, [] as [&str; 0])?;
         }
         // Replaced whole, since a window may be reading the archive meanwhile.
         let attributes = source.common_dir().join("info/attributes");
@@ -150,7 +146,7 @@ impl PrivateRepo {
     /// Returns [`Error::MissingObject`] naming an object that is not, and an error when git
     /// fails.
     pub(crate) fn verify(&self, roots: &[ObjectId]) -> Result<(), Error> {
-        self.repo.closure(roots).map(drop)
+        self.repo.cli.closure(roots).map(drop)
     }
 }
 
@@ -167,11 +163,11 @@ pub(super) fn import(to: &Repo, from: &Repo, roots: &[ObjectId]) -> Result<(), E
     }
     let unique = deduplicate(roots);
     if is_empty_object_db(to) {
-        let objects = from.closure(&unique)?;
+        let objects = from.cli.closure(&unique)?;
         if objects.is_empty() {
             return Ok(());
         }
-        return copy_pack(from, to, &[], super::object_lines(&objects));
+        return copy_pack(from, to, &[], object_lines(&objects));
     }
     let missing_roots = to.missing(&unique)?;
     if missing_roots.is_empty() {
@@ -181,7 +177,7 @@ pub(super) fn import(to: &Repo, from: &Repo, roots: &[ObjectId]) -> Result<(), E
     if objects.is_empty() {
         return Ok(());
     }
-    copy_pack(from, to, &[], super::object_lines(&objects))
+    copy_pack(from, to, &[], object_lines(&objects))
 }
 
 /// Makes everything `roots` reach but a commit's parents present in `to`, whether the roots are
@@ -191,11 +187,11 @@ fn restore(to: &Repo, from: &Repo, roots: &[ObjectId]) -> Result<(), Error> {
     if roots.is_empty() {
         return Ok(());
     }
-    let objects = to.missing(&from.closure(roots)?)?;
+    let objects = to.missing(&from.cli.closure(roots)?)?;
     if objects.is_empty() {
         return Ok(());
     }
-    copy_pack(from, to, &[], super::object_lines(&objects))
+    copy_pack(from, to, &[], object_lines(&objects))
 }
 
 /// Returns `oids` without duplicates, preserving first-seen order.
@@ -267,6 +263,7 @@ struct ObjectReader {
 impl ObjectReader {
     fn spawn(repo: &Repo) -> Result<Self, Error> {
         let mut child = repo
+            .cli
             .command()
             .args(["cat-file", "--batch"])
             .stdin(Stdio::piped())
@@ -354,7 +351,7 @@ fn missing_closure(
         return Ok(Vec::new());
     };
     let hash_bytes = first.as_str().len() / 2;
-    let mut from_check = BatchCheck::spawn(from)?;
+    let mut from_check = BatchCheck::spawn(&from.cli)?;
     let mut from_reader: Option<ObjectReader> = None;
     let mut to_check: Option<BatchCheck> = None;
 
@@ -394,7 +391,7 @@ fn missing_closure(
         }
         let checker = match &mut to_check {
             Some(checker) => checker,
-            None => to_check.insert(BatchCheck::spawn(to)?),
+            None => to_check.insert(BatchCheck::spawn(&to.cli)?),
         };
         let present = checker.types(&candidates)?;
         frontier = candidates
@@ -504,6 +501,7 @@ pub(super) fn copy_pack(
         source,
     };
     let mut pack = from
+        .cli
         .command()
         .args(["pack-objects", "--stdout", "--quiet", "--window=0"])
         .args(options)
@@ -513,8 +511,8 @@ pub(super) fn copy_pack(
         .spawn()
         .map_err(|err| spawn_error("pack-objects", err))?;
     let packed = pack.stdout.take().map_or_else(Stdio::null, Stdio::from);
-    let mut index = to.command();
-    to.durable(&mut index);
+    let mut index = to.cli.command();
+    to.cli.durable(&mut index);
     let index = index
         .args(["index-pack", "--stdin"])
         .stdin(packed)
