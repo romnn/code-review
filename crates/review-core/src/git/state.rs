@@ -118,11 +118,15 @@ impl Repo {
     ///
     /// Returns an error when git cannot run or prints output the engine cannot parse.
     pub fn head(&self) -> Result<Head, Error> {
-        // A detached `HEAD` is no symbolic ref.
-        let branch = self.git.symbolic_ref(&self.place, "HEAD")?.map(|name| {
-            name.strip_prefix("refs/heads/")
-                .map_or_else(|| name.clone(), str::to_owned)
-        });
+        let branch = match self.git.symbolic_ref(&self.place, "HEAD") {
+            Ok(name) => name.map(|name| {
+                name.strip_prefix("refs/heads/")
+                    .map_or_else(|| name.clone(), str::to_owned)
+            }),
+            // A checkout that is gone has no commit either.
+            Err(Error::CommandFailed { .. }) => None,
+            Err(err) => return Err(err),
+        };
         Ok(Head {
             branch,
             commit: self.ref_target("HEAD")?,

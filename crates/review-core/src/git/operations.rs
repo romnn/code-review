@@ -1,6 +1,7 @@
 //! What the engine asks of git, whatever answers: [`Git`], and the plain data it works on.
 
 use std::collections::{BTreeSet, HashMap};
+use std::panic::RefUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -21,7 +22,8 @@ use crate::review::Commit;
 /// An operation that writes takes a [`PrivatePlace`], which only a [`PrivateRepo`] has, so
 /// nothing is ever written to the reviewed clone.
 /// A question [`Repo`] or [`PrivateRepo`] asks under the same name is documented there.
-pub(super) trait Git: std::fmt::Debug + Send + Sync {
+/// It is unwind safe so that a [`Repo`], which is public, stays so.
+pub(super) trait Git: std::fmt::Debug + Send + Sync + RefUnwindSafe {
     fn current_common_dir(&self, place: &Place) -> Result<PathBuf, Error>;
     fn prefix(&self, place: &Place, directory: &Path) -> Result<Option<String>, Error>;
     /// Returns the hash algorithm of the repository's objects, `sha1` or `sha256`.

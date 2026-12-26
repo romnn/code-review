@@ -404,11 +404,15 @@ impl Cli<'_> {
     }
 
     pub(super) fn symbolic_ref(&self, name: &str) -> Result<Option<String>, Error> {
-        match self.run_text(["symbolic-ref", "--quiet", name]) {
-            Ok(target) => Ok(Some(target)),
-            Err(Error::CommandFailed { .. }) => Ok(None),
-            Err(err) => Err(err),
-        }
+        // Exit status 1: it is not set, or no symbolic ref.
+        let output = self.run_with_input(&["symbolic-ref", "--quiet", name], &[], &[0, 1])?;
+        let target = String::from_utf8(output.stdout).map_err(|err| Error::UnexpectedOutput {
+            program: "git",
+            command: "symbolic-ref".to_owned(),
+            detail: err.to_string(),
+        })?;
+        let target = target.trim_end();
+        Ok((!target.is_empty()).then(|| target.to_owned()))
     }
 
     pub(super) fn upstream(&self, branch: &str) -> Result<Option<ObjectId>, Error> {

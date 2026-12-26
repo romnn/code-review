@@ -1,4 +1,5 @@
-//! The git layer: every repository access goes through the `git` CLI.
+//! The git layer: every repository access goes through the trait `Git`, which the installed git
+//! answers.
 //!
 //! It produces verified, immutable inputs (object IDs and blob contents); everything after it is
 //! pure analysis over object IDs.
@@ -359,23 +360,20 @@ impl Repo {
             .diff_tree(&self.place, base, head, DiffRenames::None)
     }
 
-    /// Resolves each snapshot in `snapshots` to its root tree (`<oid>^{tree}`) via one
-    /// `git cat-file --batch-check` process.
+    /// Resolves each snapshot in `snapshots`, a commit, a bare tree or an annotated tag, to its
+    /// root tree, all at once.
     ///
-    /// Commits, bare trees, and annotated tags all resolve to `tree <oid>`.
-    /// Missing objects are omitted; any stderr diagnostic (such as a blob that cannot peel to a
-    /// tree) or unexpected line count returns an empty map so callers fall back to individual
-    /// queries.
+    /// Missing objects are omitted; anything else that has no tree, such as a blob, returns an
+    /// empty map so callers fall back to individual queries.
     pub(crate) fn resolve_trees(&self, snapshots: &[&ObjectId]) -> HashMap<ObjectId, ObjectId> {
         self.git.resolve_trees(&self.place, snapshots)
     }
 
-    /// Runs `git diff-tree --stdin` on resolved `(base_tree, head_tree)` pairs using Git's
-    /// documented tree-pair protocol under `renames`.
+    /// Lists the changed entries of each of the resolved `(base_tree, head_tree)` pairs, finding
+    /// renames as `renames` says, all at once.
     ///
-    /// Any command failure, non-empty stderr diagnostic, stdout exceeding
-    /// [`MAX_BOUNDED_STDOUT_BYTES`], or unexpected header or record returns `None` so the
-    /// caller takes the ordinary [`Self::diff_tree`] path.
+    /// Any failure, and a result of more than [`MAX_BOUNDED_STDOUT_BYTES`], returns `None` so
+    /// the caller takes the ordinary [`Self::diff_tree`] path.
     pub(crate) fn try_diff_tree_batch(
         &self,
         tree_pairs: &[(&ObjectId, &ObjectId)],
@@ -423,11 +421,11 @@ impl Repo {
         self.git.refs_under(&self.place, prefix)
     }
 
-    /// Starts a long-lived `git cat-file --batch` reader.
+    /// Opens a reader for many blobs, one after another.
     ///
     /// # Errors
     ///
-    /// Returns an error when the process cannot be started.
+    /// Returns an error when git cannot run.
     pub fn blob_reader(&self) -> Result<BlobReader, Error> {
         BlobReader::open(self)
     }
@@ -513,9 +511,9 @@ impl Repo {
         Ok(generated(attributes))
     }
 
-    /// Reads `linguist-generated` and `diff` attributes of `paths` at `rev` with stdout capped at
-    /// `max_bytes`, returning `None` on overflow, stderr diagnostics, or failure so callers
-    /// defer to [`Self::generated_attributes`].
+    /// Reads `linguist-generated` and `diff` attributes of `paths` at `rev`, returning `None` on
+    /// failure and for a result of more than `max_bytes`, so callers defer to
+    /// [`Self::generated_attributes`].
     pub(crate) fn try_generated_attributes_bounded(
         &self,
         rev: &ObjectId,
@@ -675,11 +673,11 @@ impl Repo {
     ///
     /// Returns an error when git cannot run or prints output the engine cannot parse.
     pub fn remote_head(&self, remote: &str) -> Result<Option<String>, Error> {
-        let Some(target) = self
-            .git
-            .symbolic_ref(&self.place, &format!("refs/remotes/{remote}/HEAD"))?
-        else {
-            return Ok(None);
+        let name = format!("refs/remotes/{remote}/HEAD");
+        let target = match self.git.symbolic_ref(&self.place, &name) {
+            Ok(Some(target)) => target,
+            Ok(None) | Err(Error::CommandFailed { .. }) => return Ok(None),
+            Err(err) => return Err(err),
         };
         Ok(self.commit_at(&target)?.map(|_| target))
     }
@@ -721,6 +719,23 @@ mod tests {
 
     use super::*;
     use crate::testing;
+
+    /// A detached `HEAD` is on no branch, while a checkout that is gone is an error and not a
+    /// detached `HEAD`.
+    #[test]
+    fn a_checkout_that_is_gone_has_no_current_branch_to_tell() -> eyre::Result<()> {
+        let repo = testing::committed(&[("a.rs", "fn a() {}\n")])?;
+        let checkout = repo.path().join("checkout");
+        let path = checkout.display().to_string();
+        testing::git(repo.path(), &["worktree", "add", "-q", "-b", "side", &path])?;
+        let git = Repo::discover(&checkout)?;
+        assert_eq!(git.current_branch()?.as_deref(), Some("side"));
+        testing::git(&checkout, &["checkout", "-q", "--detach"])?;
+        assert_eq!(git.current_branch()?, None);
+        std::fs::remove_dir_all(&checkout)?;
+        assert!(git.current_branch().is_err());
+        Ok(())
+    }
 
     /// A blob's size comes without its content, and an object that does not exist has none.
     #[test]
