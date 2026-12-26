@@ -18,7 +18,7 @@ mod run;
 mod scratch;
 mod version;
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -280,7 +280,7 @@ fn os_string(bytes: &[u8]) -> OsString {
     cfg_select! {
         unix => {
             use std::os::unix::ffi::OsStrExt as _;
-            OsStr::from_bytes(bytes).to_owned()
+            std::ffi::OsStr::from_bytes(bytes).to_owned()
         }
         _ => String::from_utf8_lossy(bytes).into_owned().into(),
     }

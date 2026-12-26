@@ -253,7 +253,7 @@ fn named(
         }
         // `HEAD` has a log of its own, which also says what was checked out before, while no name
         // stands for the branch.
-        let name = if name == "HEAD" || entry.starts_with('-') {
+        let name = if name == "HEAD" || entry.trim_start().starts_with('-') {
             Some("HEAD".to_owned())
         } else {
             let name = if name.is_empty() { "HEAD" } else { name };
