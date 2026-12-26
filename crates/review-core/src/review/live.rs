@@ -749,7 +749,7 @@ mod tests {
         let after_alignment = capture(&checkout.another()?)?;
         assert_eq!(
             sealed_analysis(after_alignment.current_view()?)?.alignment,
-            crate::analysis::Alignment::Code
+            crate::analysis::Alignment::current()
         );
 
         // The provisional slot participates in the shared cache budget eviction.

@@ -28,6 +28,7 @@ use crate::error::Error;
 use crate::git::{ChangeStatus, FileMode};
 use crate::ids::{ObjectId, UnitIndex};
 use crate::syntax::Language;
+use crate::text::{Matching, align_lines, diff_lines};
 
 fn check_cancelled(cancelled: &dyn Fn() -> bool) -> Result<(), Error> {
     if cancelled() {
@@ -79,14 +80,13 @@ impl<'a> Checkpoints<'a> {
 /// [`EditKind::Layout`] in edit scripts; 25 was written only by development builds.
 /// Version 27 keeps the line break after a Markdown line that marks a block, such as
 /// `[!WARNING]`.
-pub const ANALYSIS_FORMAT: u32 = 27;
+/// Version 28 splits diffs at the lines and tokens each side has once.
+pub const ANALYSIS_FORMAT: u32 = 28;
 
 /// How the lines of a file's two versions are aligned to cut its changes into chunks.
 ///
 /// Marks, notes and partial approvals name the chunks they were made on by their exact lines,
-/// so a review keeps the alignment it started with: one an earlier version stored keeps
-/// [`Self::Bytes`], whose chunks its recorded state names, and a new review takes
-/// [`Self::Code`].
+/// so a review keeps the alignment it started with, and a new review takes [`Self::current`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Alignment {
@@ -95,20 +95,30 @@ pub enum Alignment {
     /// Lines align by their code without the whitespace around it, so re-indented code keeps
     /// its place and each run of it is a chunk of its own, which the formatting proof judges.
     Code,
+    /// Lines align by their code as in [`Self::Code`], first those each version has once, which
+    /// takes time that grows with the file rather than with the file times its edits.
+    CodePatience,
 }
 
 impl Alignment {
+    /// The alignment a new review starts with.
+    #[must_use]
+    pub const fn current() -> Self {
+        Self::CodePatience
+    }
+
     /// The alignment of a review stored before reviews recorded one.
     #[must_use]
-    pub fn stored_before() -> Self {
+    pub const fn stored_before() -> Self {
         Self::Bytes
     }
 
     /// The hunks this alignment cuts between the lines of two versions of a file.
     pub(crate) fn hunks(self, before: &[&str], after: &[&str]) -> Vec<crate::text::Hunk> {
         match self {
-            Self::Bytes => crate::text::diff_lines(before, after),
-            Self::Code => crate::text::align_lines(before, after),
+            Self::Bytes => diff_lines(before, after, Matching::Histogram),
+            Self::Code => align_lines(before, after, Matching::Histogram),
+            Self::CodePatience => align_lines(before, after, Matching::Patience),
         }
     }
 }
@@ -331,7 +341,7 @@ impl Chunk {
         let (old_lines, new_lines) = (crate::text::split_lines(old), crate::text::split_lines(new));
         let join =
             |lines: &[&str], range: Range<usize>| lines.get(range).unwrap_or_default().concat();
-        crate::text::diff_lines(&old_lines, &new_lines)
+        diff_lines(&old_lines, &new_lines, Matching::Patience)
             .into_iter()
             .map(|hunk| {
                 Self::of_lines(

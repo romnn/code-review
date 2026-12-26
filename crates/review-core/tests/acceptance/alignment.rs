@@ -74,7 +74,7 @@ fn changelog() -> eyre::Result<TestRepo> {
 fn a_new_review_aligns_lines_by_code() -> eyre::Result<()> {
     let repo = changelog()?;
     let review = repo.review()?;
-    assert_that!(review.alignment(), eq(Alignment::Code));
+    assert_that!(review.alignment(), eq(Alignment::CodePatience));
     let revision = refresh(&review)?;
     let history = review.history()?;
     let units = summaries(&history, revision)?;
@@ -164,6 +164,21 @@ fn a_review_an_earlier_version_stored_keeps_its_chunks() -> eyre::Result<()> {
     Ok(())
 }
 
+/// A review keeps the alignment its log records, though new ones start with another.
+#[test]
+fn a_review_keeps_the_alignment_it_recorded() -> eyre::Result<()> {
+    let repo = changelog()?;
+    let review = repo.review()?;
+    refresh(&review)?;
+    let events = ReviewDir::new(repo.data_dir(), review.key()).events();
+    let log = std::fs::read_to_string(&events)?;
+    let earlier = log.replacen(r#""alignment":"code_patience""#, r#""alignment":"code""#, 1);
+    assert_ne!(earlier, log);
+    std::fs::write(&events, earlier)?;
+    assert_that!(repo.review()?.alignment(), eq(Alignment::Code));
+    Ok(())
+}
+
 /// A log replaced under an open review, as by restoring one an earlier version wrote, is refused
 /// rather than read under the alignment of the log the review opened, so no mark is recorded on
 /// chunks the log does not cut.
@@ -176,7 +191,7 @@ fn a_log_replaced_under_an_open_review_is_refused() -> eyre::Result<()> {
     let log = std::fs::read_to_string(&events)?;
 
     let review = repo.review()?;
-    assert_that!(review.alignment(), eq(Alignment::Code));
+    assert_that!(review.alignment(), eq(Alignment::CodePatience));
     std::fs::write(&events, without_alignment(&log))?;
     assert!(matches!(review.history(), Err(Error::LogReplaced { .. })));
     Ok(())

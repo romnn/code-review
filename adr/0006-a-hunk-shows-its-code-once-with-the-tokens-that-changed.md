@@ -62,9 +62,21 @@ and the front ends paint it.
   is never given up for one that only trims alike. A review keeps the alignment it started with,
   recorded first in its log (`Event::Aligned`): its marks, notes and partial approvals name chunks
   by their exact lines, which another alignment would cut differently, so a review an earlier
-  version stored keeps aligning lines byte for byte, and a binary that predates the record fails
-  to read the log rather than marking chunks the review does not cut. Interdiffs, the runs a partial approval takes, the line
+  version stored keeps aligning lines as that version did, and a binary that predates the
+  alignment a log records fails to read the log rather than marking chunks the review does not
+  cut. Interdiffs, the runs a partial approval takes, the line
   maps of correspondence and a move's inner diff, which `cr show` prints, stay byte-exact.
+
+- **A diff takes time that grows with the file, not with its edits.** The histogram algorithm
+  cuts code well, but counts everything left on both sides anew for every stretch it matches, so
+  a data file or a bundle with 40,000 edits took minutes.
+  Lines and tokens are first split at those each side has once, in the order both have them,
+  and each gap between those again (`text::split_at_unique`); the histogram algorithm runs only
+  within the gaps.
+  The Myers algorithm would need no splitting, but pairs lone braces and blank lines of unrelated
+  code.
+  Data whose unchanged lines all repeat has no such line; there, what both sides share is
+  matched from both ends, so only records added or removed far apart in it still cost time each.
 
 - **The alignment is the engine's.** review-core keeps, for every chunk, its whitespace-blind
   token diff as an edit script (`Chunk::edits`): steps that are the same text, layout, changed
@@ -325,14 +337,16 @@ and the front ends paint it.
   module's brace removed above it and added below it, and a JSON block nested one level deeper
   is a few runs of reformatting between the edits made inside it, which the reviewer approves
   one by one.
-- A review an earlier version stored keeps its byte-exact chunks until it is dropped; only a
-  new review aligns lines by code. A wrap is three units where it was one.
+- A review an earlier version stored keeps its chunks until it is dropped; only a new review
+  takes a new alignment, so a file with very many edits stays slow in an old one. A wrap is
+  three units where it was one.
 - Deleted code is read in its mark inside a line where it is short, and as removed lines
   otherwise. Where "short" ends is tuned with screenshots of the demo and real pull requests.
 - The analysis format changes (13, 16 for the alignment, 17 for the moves' scripts, 18 for
   moves chosen together, their evidence and the copies, 19 for witnesses, 20 for witnessed
   chain selection and copy origins counted at every path, 24 for prose compared word by word,
-  and 26 for quotes compared as the proof compares them), and cached analyses and the
+  26 for quotes compared as the proof compares them, and 28 for diffs split at what is unique),
+  and cached analyses and the
   correspondences between them are recomputed, each with the alignment its review recorded. The edit script is larger than the highlighted ranges it
   replaces.
 - A paragraph rewrapped with a few words changed reads once, those words marked, and a comment
