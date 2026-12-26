@@ -162,8 +162,8 @@ impl Scan<'_, '_> {
             && self.signs.match_those_of(entry, &metadata)
         {
             // One as new as the index may have changed since within the same second, which only its
-            // contents tell.
-            if seconds(metadata.modified()) < written {
+            // contents tell, and git leaves out the size of one it staged like that.
+            if seconds(metadata.modified()) < written && entry.file_size != 0 {
                 return Ok(());
             }
             let endings = self.attributes.endings(path)?;

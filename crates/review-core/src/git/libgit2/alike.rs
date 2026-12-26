@@ -819,7 +819,8 @@ fn how_line_endings_change() -> eyre::Result<()> {
 
 /// Which files count as changed follows git's rule for their dates, owners and places on the disk,
 /// whatever is set for it: here, one staged with a CRLF that today's rules would convert, whose
-/// permissions change, and one with new contents and its old date.
+/// permissions change, one with new contents and its old date, and one emptied that the index has
+/// no size of.
 #[cfg(unix)]
 #[test]
 fn which_signs_count() -> eyre::Result<()> {
@@ -838,10 +839,15 @@ fn which_signs_count() -> eyre::Result<()> {
     };
     write("staged", "one\n")?;
     write("edited", "abc\n")?;
+    write("emptied", "one\n")?;
     git(&path, &["add", "-A"])?;
     git(&path, &["commit", "-q", "-m", "one"])?;
     write("staged", "one\r\n")?;
     git(&path, &["add", "staged"])?;
+    let entry = format!("100644,{},emptied", id(&path, "HEAD:emptied")?);
+    git(&path, &["update-index", "--cacheinfo", &entry])?;
+    let emptied = std::fs::File::create(path.join("emptied"))?;
+    emptied.set_modified(std::time::UNIX_EPOCH)?;
     std::fs::create_dir_all(path.join(".git/info"))?;
     std::fs::write(path.join(".git/info/attributes"), "staged text\n")?;
     // A second later, a change has another date.
