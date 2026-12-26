@@ -70,7 +70,7 @@ use crate::text::{LineMap, split_lines};
 /// Version 13 links a chunk unchanged, a piece, reformatted or changed only where it is placed
 /// alike, and untrusted where code moved into another construct with its context.
 /// Version 14 maps lines by a diff split at the lines each side has once.
-/// Version 15 takes a rename for ambiguous too where only the order of lines tells the files apart.
+/// Version 15 looks for other candidates for a rename even when git calls the files 100% similar.
 pub const CORRESPONDENCE_FORMAT: u32 = 15;
 
 /// Renames are ambiguous when more candidates than this would need comparing.
@@ -2089,31 +2089,55 @@ mod tests {
         )?)?)
     }
 
+    /// The same lines in three orders, which git calls 100% similar.
+    const ORDERS: [&str; 3] = [
+        indoc! {"
+            let first = 1;
+            let second = 2;
+            let third = 3;
+            let fourth = 4;
+        "},
+        indoc! {"
+            let third = 3;
+            let fourth = 4;
+            let first = 1;
+            let second = 2;
+        "},
+        indoc! {"
+            let fourth = 4;
+            let third = 3;
+            let second = 2;
+            let first = 1;
+        "},
+    ];
+
     /// A rename is ambiguous when two files that are gone have the same lines as the new one, each
     /// in another order: git calls each 100% similar, though none is the same.
     #[test]
     fn a_rename_that_only_the_order_of_lines_tells_is_ambiguous() -> eyre::Result<()> {
-        let lines: Vec<String> = (0..12)
-            .map(|line| format!("let value_{line} = {line};\n"))
-            .collect();
-        let in_order = |shift: usize| -> String {
-            let (first, rest) = lines.split_at(shift);
-            [rest, first].concat().concat()
-        };
-        let dir = testing::committed(&[("one.rs", &in_order(3)), ("two.rs", &in_order(6))])?;
+        let [one, two, new] = ORDERS;
+        let dir = testing::committed(&[("one.rs", one), ("two.rs", two)])?;
         let from = ObjectId::parse(&testing::git(dir.path(), &["rev-parse", "HEAD"])?)?;
         std::fs::remove_file(dir.path().join("one.rs"))?;
         std::fs::remove_file(dir.path().join("two.rs"))?;
-        std::fs::write(dir.path().join("new.rs"), in_order(9))?;
+        std::fs::write(dir.path().join("new.rs"), new)?;
         let to = commit_all(dir.path(), "renamed")?;
+        let changes = [
+            "diff-tree",
+            "-r",
+            "-M",
+            "--name-status",
+            from.as_str(),
+            to.as_str(),
+        ];
+        let changes = testing::git(dir.path(), &changes)?;
+        assert!(changes.contains("R100"), "{changes}");
 
         let repo = Repo::discover(dir.path())?;
         let mut git = GitSession::new(&repo);
-        let mut texts = Texts::default();
-        let map = path_map(&mut git, &from, &to, &mut texts, Renames::Fixed)?;
-        let renamed: Vec<&String> = map.renames.keys().collect();
-        assert_eq!(renamed.len(), 1, "one of the two is the new file");
-        assert!(renamed.iter().all(|path| map.ambiguous.contains(*path)));
+        let map = path_map(&mut git, &from, &to, &mut Texts::default(), Renames::Fixed)?;
+        assert_eq!(map.renames.len(), 1, "one of the two is the new file");
+        assert!(map.renames.keys().all(|path| map.ambiguous.contains(path)));
         Ok(())
     }
 
@@ -2121,20 +2145,7 @@ mod tests {
     /// archive, and has no lines.
     #[test]
     fn a_submodule_is_no_candidate_for_a_rename() -> eyre::Result<()> {
-        let [one, other]: [&str; 2] = [
-            indoc! {"
-                let first = 1;
-                let second = 2;
-                let third = 3;
-                let fourth = 4;
-            "},
-            indoc! {"
-                let third = 3;
-                let fourth = 4;
-                let first = 1;
-                let second = 2;
-            "},
-        ];
+        let [one, other, _] = ORDERS;
         let dir = testing::committed(&[("one.rs", one)])?;
         let from = ObjectId::parse(&testing::git(dir.path(), &["rev-parse", "HEAD"])?)?;
         std::fs::remove_file(dir.path().join("one.rs"))?;

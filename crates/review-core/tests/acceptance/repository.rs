@@ -508,40 +508,32 @@ mod pull_requests {
     }
 
     /// The upstream of a branch is the one it is set to follow, whatever its name and remote are,
-    /// and a push to another remote shows as well.
+    /// and a push to any other remote shows as well.
     #[gtest]
-    fn a_branch_is_known_by_what_it_follows_and_where_it_is_pushed() -> eyre::Result<()> {
+    fn a_branch_is_known_by_what_it_follows_and_where_it_was_pushed() -> eyre::Result<()> {
         let test = feature_repo()?;
         let followed = test.git(&["rev-parse", "main"])?;
-        test.git(&["remote", "add", "fork", "https://example.com/fork.git"])?;
+        for remote in ["fork", "mine"] {
+            let url = format!("https://example.com/{remote}.git");
+            test.git(&["remote", "add", remote, &url])?;
+        }
         test.git(&["update-ref", "refs/remotes/fork/topic", &followed])?;
         test.git(&["config", "branch.feature.remote", "fork"])?;
         test.git(&["config", "branch.feature.merge", "refs/heads/topic"])?;
         let repo = Repo::discover(test.path())?;
-        let upstream = repo.branch_identity("feature")?.upstream;
+        let mut before = repo.branch_identity("feature")?;
         expect_that!(
-            upstream.as_ref().map(review_core::ObjectId::as_str),
+            before.upstream.as_ref().map(review_core::ObjectId::as_str),
             some(eq(followed.as_str()))
         );
-        // It pushes to where it pulls from, unless another remote is set.
         for remote in ["fork", "mine"] {
-            if remote == "mine" {
-                test.git(&["config", "branch.feature.pushRemote", remote])?;
-            }
-            let before = repo.branch_identity("feature")?;
             let pushed = format!("refs/remotes/{remote}/feature");
             test.git(&["update-ref", &pushed, "feature"])?;
             let after = repo.branch_identity("feature")?;
             expect_that!(after, not(eq(&before)), "{remote}");
             expect_true!(after.tracks_the_same(&before));
+            before = after;
         }
-        // `gh pr checkout` sets a fork by its URL, which has no branches here.
-        test.git(&[
-            "config",
-            "branch.feature.pushRemote",
-            "https://example.com/a.git",
-        ])?;
-        expect_that!(repo.branch_identity("feature")?.pushed, none());
         Ok(())
     }
 

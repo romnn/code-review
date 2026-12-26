@@ -40,9 +40,9 @@ pub struct BranchIdentity {
     pub push_remote: Option<String>,
     /// The commit its upstream is at, if it has one.
     pub upstream: Option<ObjectId>,
-    /// The commit the branch of the same name is at on the remote it pushes to, which is the one
-    /// it pulls from when none is set apart, or else the default one, if it exists.
-    pub pushed: Option<ObjectId>,
+    /// The commits the branches of the same name are at on the remotes that have one, one of which
+    /// a push moves, whichever remote it goes to.
+    pub on_remotes: Vec<ObjectId>,
 }
 
 impl BranchIdentity {
@@ -150,24 +150,18 @@ impl Repo {
             let mut named = settings.iter().filter(|(name, _)| name == key);
             named.next_back().map(|(_, value)| value.clone())
         };
-        let remote = value(&format!("branch.{branch}.remote"));
-        let push_remote =
-            value(&format!("branch.{branch}.pushremote")).or_else(|| value("remote.pushdefault"));
-        let pushed_to = match push_remote.as_ref().or(remote.as_ref()) {
-            Some(remote) => Some(remote.clone()),
-            None => self.default_remote()?,
-        };
-        let pushed = match pushed_to {
-            Some(remote) => self.ref_target(&format!("refs/remotes/{remote}/{branch}"))?,
-            None => None,
-        };
+        let mut on_remotes = Vec::new();
+        for remote in self.remotes()? {
+            on_remotes.extend(self.ref_target(&format!("refs/remotes/{}/{branch}", remote.name))?);
+        }
         Ok(BranchIdentity {
             branch: branch.to_owned(),
-            remote,
+            remote: value(&format!("branch.{branch}.remote")),
             merge: value(&format!("branch.{branch}.merge")),
-            push_remote,
+            push_remote: value(&format!("branch.{branch}.pushremote"))
+                .or_else(|| value("remote.pushdefault")),
             upstream: self.git.upstream(&self.place, branch)?,
-            pushed,
+            on_remotes,
         })
     }
 
@@ -224,7 +218,7 @@ mod tests {
             merge: merge.map(str::to_owned),
             push_remote: None,
             upstream: None,
-            pushed: None,
+            on_remotes: Vec::new(),
         }
     }
 

@@ -11612,7 +11612,7 @@ fn the_pull_request_follows_the_branch() {
         merge: None,
         push_remote: None,
         upstream: None,
-        pushed: None,
+        on_remotes: Vec::new(),
     };
     host.complete(looked(super::pulls::Looked::found(
         other,
