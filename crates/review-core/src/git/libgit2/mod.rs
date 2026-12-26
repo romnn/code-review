@@ -26,6 +26,7 @@ mod scan;
 mod settings;
 mod ssh;
 
+use std::ffi::c_int;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Once};
 
@@ -78,15 +79,16 @@ fn set_up() {
         if let Err(err) = registered {
             tracing::warn!(%err, "libgit2 cannot use ssh");
         }
+        #[allow(
+            clippy::cast_possible_wrap,
+            clippy::unnecessary_cast,
+            reason = "the constant is signed for Microsoft's compiler and unsigned for any other"
+        )]
+        let option = libgit2_sys::GIT_OPT_ENABLE_FSYNC_GITDIR as c_int;
         // SAFETY: a repository is open, so the library is initialized, and this option takes
         // one integer.
         #[expect(unsafe_code, reason = "git2 has no safe way to turn this option on")]
-        let status = unsafe {
-            libgit2_sys::git_libgit2_opts(
-                libgit2_sys::GIT_OPT_ENABLE_FSYNC_GITDIR.cast_signed(),
-                1 as std::ffi::c_int,
-            )
-        };
+        let status = unsafe { libgit2_sys::git_libgit2_opts(option, 1 as c_int) };
         if status != 0 {
             tracing::warn!(status, "libgit2 does not write durably");
         }
