@@ -899,6 +899,7 @@ mod tests {
     use std::io::Write as _;
     use std::process::Command;
 
+    use notify::event::MetadataKind;
     use review_core::{Repo, Review};
 
     use super::*;
@@ -1191,18 +1192,18 @@ mod tests {
 
     /// New permissions of a nested repository, of which git records only the commit, are no
     /// reason to look into it.
-    #[cfg(unix)]
+    ///
+    /// The test makes the event itself: macOS carries a just-made directory's creation onto
+    /// its later events, and a directory's creation counts.
     #[test]
     fn a_nested_repository_is_never_looked_into() {
-        use std::os::unix::fs::PermissionsExt as _;
-
         let tree = Tree::new();
         tree.write("vendor/lib/one.rs", "\n");
         tree.git(&["init", "--quiet", "vendor/lib"]);
         let (_watch, mut waiter) = tree.watch();
-        let private = std::fs::Permissions::from_mode(0o700);
-        std::fs::set_permissions(tree.path("vendor/lib"), private).unwrap();
-        stays_asleep(&mut waiter, "a nested repository's permissions");
+        let permissions = EventKind::Modify(ModifyKind::Metadata(MetadataKind::Any));
+        let event = Event::new(permissions).add_path(waiter.places.work_tree.join("vendor/lib"));
+        assert!(!waiter.counts(vec![Ok(event)]));
     }
 
     /// Writes to an ignored file are judged by one copy of the rules, until the index or a rule
