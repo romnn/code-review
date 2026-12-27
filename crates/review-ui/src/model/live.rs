@@ -315,9 +315,9 @@ pub(crate) struct Live {
     again: Option<PendingCapture>,
     /// The newest capture that waits for the reviewer.
     waiting: Option<Box<Captured>>,
-    /// Whether the window said why nothing can be captured since the last capture that showed,
-    /// so it says so once.
-    stuck: bool,
+    /// What the window last said keeps it from capturing, since the last capture that showed, so
+    /// it says so once.
+    stuck: Option<String>,
     /// Whether the watch's trouble was logged already, so it is logged once.
     troubled: bool,
     /// When the watched tree was last walked, by the watch's start or a periodic capture.
@@ -985,7 +985,7 @@ impl Model {
                 let Some(live) = &mut self.live else {
                     return;
                 };
-                live.stuck = false;
+                live.stuck = None;
                 if captured.observed < live.observed {
                     live.updating = true;
                     if !live.stirring {
@@ -1021,7 +1021,7 @@ impl Model {
             Err(Missed::Stuck { says, why }) => {
                 // The capture the reviewer asked for may still follow this one.
                 let asked = again.is_none() && std::mem::take(&mut live.asked);
-                if !std::mem::replace(&mut live.stuck, true) || asked {
+                if live.stuck.replace(says.clone()).as_ref() != Some(&says) || asked {
                     self.fail(says);
                     self.effect(Effect::Log(format!(
                         "could not capture the working tree: {why}"
