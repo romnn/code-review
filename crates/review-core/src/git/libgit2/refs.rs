@@ -10,13 +10,6 @@ use crate::ids::ObjectId;
 impl Libgit2 {
     pub(super) fn init_at(place: &Place) -> Result<(), Error> {
         let what = "create a repository";
-        let format = place.clone.as_ref().map(|clone| clone.format.as_str());
-        if let Some(format) = format.filter(|&format| format != "sha1") {
-            return Err(refused(
-                what,
-                format!("libgit2 cannot read {format} objects"),
-            ));
-        }
         let mut options = RepositoryInitOptions::new();
         // No template, which could name hooks or alternates of its own.
         options.bare(true).external_template(false);

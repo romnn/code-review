@@ -28,7 +28,9 @@ thread_local! {
 }
 
 /// The way to `remote`, whose URL has [`SCHEME`].
-pub(super) fn transport(remote: &Remote<'_>) -> Result<Transport, git2::Error> {
+pub(super) fn transport<'remote>(
+    remote: &'remote Remote<'_>,
+) -> Result<Transport<'remote>, git2::Error> {
     let command = NEXT.take();
     let command = command.ok_or_else(|| git2::Error::from_str("no remote to connect to"))?;
     Transport::smart(remote, false, Ssh(Mutex::new(Some(command))))

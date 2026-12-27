@@ -30,7 +30,7 @@ use std::ffi::c_int;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Once};
 
-use git2::{ErrorCode, Oid, Repository, RepositoryOpenFlags};
+use git2::{ErrorCode, ObjectFormat, Oid, Repository, RepositoryOpenFlags};
 
 use super::operations::{Git, Place, RepoPaths};
 use super::policy::CommandPolicy;
@@ -50,6 +50,10 @@ pub(super) fn discover(path: &Path) -> Result<(Arc<dyn Git>, Place), Error> {
     let repo = Repository::open_ext(path, RepositoryOpenFlags::empty(), nowhere)
         .map_err(failed("open the repository"))?;
     set_up();
+    if repo.object_format() != ObjectFormat::Sha1 {
+        let why = "the build with libgit2 reads no sha256 repositories".to_owned();
+        return Err(refused("open the repository", why));
+    }
     refuse_conditional_includes(&repo)?;
     let place = Place {
         paths: RepoPaths {

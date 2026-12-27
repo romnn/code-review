@@ -243,12 +243,20 @@ fn places_and_settings() -> eyre::Result<()> {
     })
 }
 
-/// What names stand for, and the commits they lead to.
+/// What names stand for, and the commits they lead to, with a file for each ref and with all of
+/// them in tables.
 #[test]
 fn names_and_history() -> eyre::Result<()> {
     let folder = tempfile::tempdir()?;
     let path = folder.path();
     awkward(path)?;
+    names_alike(path)?;
+    git(path, &["refs", "migrate", "--ref-format=reftable"])?;
+    names_alike(path)
+}
+
+/// Asks both what names in the repository at `path`, one that [`awkward`] made, stand for.
+fn names_alike(path: &Path) -> eyre::Result<()> {
     let (head, first, side) = (
         id(path, "HEAD")?,
         id(path, "v1^{commit}")?,

@@ -309,7 +309,7 @@ fn proxy(repo: &Repository, remote: &str) -> Result<ProxyOptions<'static>, Error
     match own.as_deref() {
         Some("") => {}
         Some(url) => {
-            proxy.url(url);
+            proxy.url(url).map_err(failed(what))?;
         }
         None => {
             proxy.auto();
