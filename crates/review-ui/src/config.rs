@@ -600,7 +600,7 @@ pub struct Config {
     /// Unchanged lines shown around each hunk.
     pub context: usize,
     /// Whether the files pane and the file header shorten a folder chain's middle folders to
-    /// their first letters, as `airtype-oauth/s/p/europace`.
+    /// their first letters, as `billing-api/s/p/invoices`.
     pub shorten_chains: bool,
     /// Whether deleted text is struck through: the deleted words of a line shown once, and a
     /// deleted file's name in the files pane.
