@@ -15,8 +15,8 @@ The alternatives considered were:
   git is a set of programs rather than a library, is GPL-2.0-only, and would still have to be
   unpacked and run.
 - **libgit2 for everyone.**
-  It reads no split or sparse index and no SHA-256 objects, scores renames a little differently, and
-  passes over some files without a word.
+  It reads no split or sparse index, scores renames a little differently, and passes over some files
+  without a word.
 - **Both in one build, chosen while it runs.**
   Every user would carry libgit2 and OpenSSL, and a review could change its answers with a setting.
 

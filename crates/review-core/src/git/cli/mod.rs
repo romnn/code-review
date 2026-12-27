@@ -49,9 +49,10 @@ const PRIVATE_CONFIG: [&str; 6] = [
 /// private repository's commands never take: those that describe the clone's own repository,
 /// the includes already read, the hooks configuration defines, which `core.hooksPath` does not
 /// turn off, the filter drivers and the command that lists the refs of a borrowed repository,
-/// which no command cr runs may start, and the setting `core.fsync` replaced, which has git warn
-/// on every command.
-const UNSHARED_CONFIG: [&str; 10] = [
+/// which no command cr runs may start, the setting `core.fsync` replaced, which has git warn on
+/// every command, and how a new repository keeps its refs, since libgit2 cannot lock them in
+/// tables.
+const UNSHARED_CONFIG: [&str; 11] = [
     "core.alternaterefscommand",
     "core.bare",
     "core.fsyncobjectfiles",
@@ -62,6 +63,7 @@ const UNSHARED_CONFIG: [&str; 10] = [
     "hook.",
     "include.",
     "includeif.",
+    "init.defaultrefformat",
 ];
 
 /// The installed git, as the engine's [`Git`].

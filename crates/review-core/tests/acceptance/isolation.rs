@@ -339,6 +339,22 @@ fn a_sha256_repository_is_archived_as_one() -> eyre::Result<()> {
     Ok(())
 }
 
+/// An archive has a file for each ref, whatever the user wants of new repositories: libgit2, with
+/// which another build may open it, cannot lock refs in tables.
+#[gtest]
+fn an_archive_keeps_its_refs_in_files() -> eyre::Result<()> {
+    let test = TestRepo::new()?;
+    test.git(&["config", "init.defaultRefFormat", "reftable"])?;
+    test.write("a.rs", &rust_functions(3))?;
+    test.commit("base")?;
+    let review = Review::open_checkout(test.data_dir(), Repo::discover(test.path())?)?;
+    review.refresh()?;
+    let archive = review.snapshots().git_dir();
+    expect_that!(archive.join("refs/snap").exists(), eq(true));
+    expect_that!(archive.join("reftable").exists(), eq(false));
+    Ok(())
+}
+
 /// What a review recorded stays readable once the repository lost it: a branch deleted and
 /// its objects collected, with no analysis cached, derives the same history from the archive.
 #[gtest]

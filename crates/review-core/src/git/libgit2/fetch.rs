@@ -12,7 +12,8 @@ use git2::{
 
 use super::import::write_pack;
 use super::{
-    Libgit2, failed, found, login, object_id, oid, open, open_history, refused, settings, ssh,
+    Libgit2, failed, found, login, object_id, oid, open, open_history, open_path, refused,
+    settings, ssh,
 };
 use crate::error::Error;
 use crate::git::RefEntry;
@@ -47,7 +48,7 @@ impl Libgit2 {
         };
         match Target::of(&repo, place, remote)? {
             Target::Folder(folder) => {
-                let from = Repository::open(folder).map_err(failed(what))?;
+                let from = open_path(&folder).map_err(failed(what))?;
                 for name in refs {
                     if let Some(target) = found(from.refname_to_id(name), what)? {
                         advertise(name, target)?;
@@ -197,8 +198,15 @@ impl<'repo> Target<'repo> {
         };
         settings::allow_transport(repo, &place.policy, transport)?;
         let config = repo.config().map_err(failed("reach a remote"))?;
-        let over_ssh = ssh::remote(repo, &config, place, &url)?;
-        Ok(Self::Network(over_ssh.unwrap_or(remote)))
+        if let Some(over_ssh) = ssh::remote(repo, &config, place, &url)? {
+            return Ok(Self::Network(over_ssh));
+        }
+        if !url.contains("://") {
+            // libgit2 would look for a bundle there, whatever the user allows.
+            let why = "the address is a path, and no folder is there";
+            return Err(refused("reach a remote", why.to_owned()));
+        }
+        Ok(Self::Network(remote))
     }
 }
 
@@ -206,7 +214,7 @@ impl<'repo> Target<'repo> {
 /// into `to`, which libgit2 itself cannot do for a commit or a shallow history.
 fn copy_from_folder(to: &Repository, from: &Path, refspecs: &[String]) -> Result<(), Error> {
     let what = "copy from another repository";
-    let from = Repository::open(from).map_err(failed(what))?;
+    let from = open_path(from).map_err(failed(what))?;
     let odb = to.odb().map_err(failed(what))?;
     let mut walk = from.revwalk().map_err(failed(what))?;
     let mut moved = Vec::new();
@@ -309,7 +317,7 @@ fn proxy(repo: &Repository, remote: &str) -> Result<ProxyOptions<'static>, Error
     match own.as_deref() {
         Some("") => {}
         Some(url) => {
-            proxy.url(url);
+            proxy.url(url).map_err(failed(what))?;
         }
         None => {
             proxy.auto();
