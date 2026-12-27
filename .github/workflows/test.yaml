@@ -15,8 +15,8 @@ env:
     MISE_GITHUB_TOKEN: ${{ github.token }}
     MISE_AUTO_INSTALL: "0"
     MISE_HTTP_RETRIES: "12"
-    # Backtraces name files and lines, and nothing here reads more. The full debug info takes a
-    # quarter of the build and almost half of what it writes, the cache included.
+    # Line tables keep files and lines in backtraces without the debug info for variables and
+    # types, which takes long to generate.
     CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
@@ -57,8 +57,8 @@ jobs:
             # The Rust cache keeps Cargo's git checkouts, illumine's among them, with the grammars
             # and Helix queries its build script fetched into it.
             #
-            # Only main saves it, and pull requests read main's. A cache a pull request saves serves
-            # that one alone, and a few of them push main's out of the 10 GB GitHub keeps.
+            # Only main saves it. Pull requests can restore main's cache, while their own would
+            # compete for the same storage and serve no other pull request.
             - uses: Swatinem/rust-cache@v2
               with:
                   cache-on-failure: true
