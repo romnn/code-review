@@ -1,8 +1,8 @@
 //! The developer's diagnostics, which must never be written over the screen: while the
 //! terminal shows the review, they go to a log file and are kept to print on standard error
 //! once the terminal is back.
-//! Every app started appends to that one file, so each message there has its time and what the
-//! app reviews in front.
+//! Every app started appends to that one file, so each line there starts with its time and what
+//! the app reviews.
 //!
 //! The log file is appended to on a thread of its own, the [`LogFile`], so a slow disk never
 //! holds the main loop; only the code that runs after the main loop waits for it.
@@ -49,8 +49,13 @@ impl LogFile {
         let worker = Worker::start({
             let failed = Arc::clone(&failed);
             move |Entry { at, message }| {
-                let line = format!("{} {subject}: {message}", rfc3339(at));
-                if let Err(err) = append(&path, &line) {
+                let start = format!("{} {subject}", rfc3339(at));
+                // A message can have several lines, such as git's standard error.
+                let lines: Vec<String> = message
+                    .lines()
+                    .map(|line| format!("{start}: {line}"))
+                    .collect();
+                if let Err(err) = append(&path, &lines) {
                     failed.lock().push(format!(
                         "cr: cannot write the log {}: {err}",
                         path.display()
@@ -115,10 +120,7 @@ impl Log {
         }
         if let Some(file) = &self.file {
             file.send(Entry {
-                at: SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map(|elapsed| elapsed.as_secs())
-                    .unwrap_or_default(),
+                at: now(),
                 message: message.to_owned(),
             });
         }
@@ -142,8 +144,17 @@ impl Log {
     }
 }
 
-/// Appends `line` to the file at `path`, creating it and its directory.
-fn append(path: &Path, line: &str) -> std::io::Result<()> {
+/// Returns the current time in seconds since the Unix epoch.
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or_default()
+}
+
+/// Appends `lines` to the file at `path`, creating it and its directory, in one write, so that
+/// they stay together when another app appends too.
+fn append(path: &Path, lines: &[String]) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -151,7 +162,7 @@ fn append(path: &Path, line: &str) -> std::io::Result<()> {
         .create(true)
         .append(true)
         .open(path)?;
-    writeln!(file, "{line}")
+    file.write_all((lines.join("\n") + "\n").as_bytes())
 }
 
 /// The log file under the state directory: `$XDG_STATE_HOME/code-review/review-tui.log`, or
@@ -167,18 +178,24 @@ pub fn path(xdg_state_home: Option<&Path>, home: Option<&Path>) -> Option<PathBu
 
 #[cfg(test)]
 mod tests {
+    use indoc::indoc;
+
     use super::*;
 
-    /// Held lines reach the file in order once flushed, each with its time and what it is about,
-    /// and are printed only once.
+    /// Held messages reach the file in order once flushed, each line with its time and what it is
+    /// about, and are printed only once, without either.
     #[test]
     fn held_lines_reach_the_file() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("state/review-tui.log");
         let log_file = LogFile::start(file.clone(), "/code/app".to_owned());
         let log = Log::held(Some(&log_file));
+        let before = rfc3339(now());
         log.write("first");
-        log.write("second");
+        log.write(indoc! {"
+            second
+            its cause"});
+        let after = rfc3339(now());
         // However long the writes take: `flush` gives up early only so a stuck disk cannot
         // hang exit.
         log_file.worker.flush(Duration::MAX);
@@ -187,14 +204,29 @@ mod tests {
             .lines()
             .map(|line| line.split_once(' ').unwrap())
             .unzip();
-        assert_eq!(lines, ["/code/app: first", "/code/app: second"]);
+        assert_eq!(
+            lines,
+            [
+                "/code/app: first",
+                "/code/app: second",
+                "/code/app: its cause"
+            ]
+        );
         assert!(
             times
                 .iter()
-                .all(|time| time.starts_with("20") && time.ends_with('Z')),
+                .all(|time| (before.as_str()..=after.as_str()).contains(time)),
             "{times:?}"
         );
-        assert_eq!(log.held.lock().len(), 2);
+        assert_eq!(
+            *log.held.lock(),
+            [
+                "cr: first",
+                indoc! {"
+                    cr: second
+                    its cause"}
+            ]
+        );
         log.replay();
         assert!(log.held.lock().is_empty());
     }
