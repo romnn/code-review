@@ -795,14 +795,17 @@ fn approval_waiting(dir: &Path, outputs: Outputs) -> eyre::Result<(Session, File
     Ok((session, lock))
 }
 
-/// Waits until the app's log under `dir` holds a line that `wanted` accepts, and returns the
-/// log.
+/// Waits until the app's log under `dir` holds a message that `wanted` accepts, after the time and
+/// the demo it is about, and returns the log.
 fn wait_for_log(dir: &Path, wanted: impl Fn(&str) -> bool) -> eyre::Result<String> {
     let log = dir.join("state/code-review/review-tui.log");
     let deadline = Instant::now() + DEADLINE;
     loop {
         if let Ok(text) = std::fs::read_to_string(&log)
-            && text.lines().any(&wanted)
+            && text
+                .lines()
+                .filter_map(|line| line.split_once(" the demo: "))
+                .any(|(_, message)| wanted(message))
         {
             return Ok(text);
         }
@@ -857,7 +860,7 @@ fn a_terminal_hangup_without_sighup_ends_the_app() -> eyre::Result<()> {
     session.hang_up();
 
     let log = wait_for_log(dir.path(), |line| {
-        line == "cr: the terminal's input ended: terminal hung up"
+        line == "the terminal's input ended: terminal hung up"
     })?;
     assert!(!log.contains("SIGHUP received"), "{log}");
     let Ended { status, .. } = session.end()?;
@@ -918,7 +921,7 @@ fn read_until(mut output: PipeReader, text: &[u8]) -> eyre::Result<PipeReader> {
 /// gives up waiting does; returns when the second went out.
 fn signal_twice(session: &Session, dir: &Path) -> eyre::Result<Instant> {
     session.signal(Signal::SIGHUP)?;
-    wait_for_log(dir, |line| line == "cr: SIGHUP received; quitting")?;
+    wait_for_log(dir, |line| line == "SIGHUP received; quitting")?;
     let signaled = Instant::now();
     session.signal(Signal::SIGTERM)?;
     Ok(signaled)
@@ -934,7 +937,7 @@ fn a_second_signal_still_lets_a_waiting_approval_be_saved() -> eyre::Result<()> 
     let (mut session, lock) = approval_waiting(dir.path(), Outputs::default())?;
     signal_twice(&session, dir.path())?;
     wait_for_log(dir.path(), |line| {
-        line == "cr: SIGTERM received; exiting in 3 s at the latest"
+        line == "SIGTERM received; exiting in 3 s at the latest"
     })?;
     assert!(
         session.app.try_wait()?.is_none(),
@@ -993,7 +996,7 @@ fn a_third_signal_exits_at_once() -> eyre::Result<()> {
     signal_twice(&session, dir.path())?;
     // The termination is taken in before the interrupt, which would otherwise come first:
     // waiting signals are handed over in no particular order.
-    wait_for_log(dir.path(), |line| line.starts_with("cr: SIGTERM received"))?;
+    wait_for_log(dir.path(), |line| line.starts_with("SIGTERM received"))?;
     let signaled = Instant::now();
     session.signal(Signal::SIGINT)?;
     let Ended { status, written } = session.end()?;
@@ -1118,13 +1121,11 @@ fn a_resume_after_a_forced_exit_leaves_the_terminal_given_back() -> eyre::Result
         },
     )?;
     signal_twice(&session, dir.path())?;
-    wait_for_log(dir.path(), |line| line.starts_with("cr: SIGTERM received"))?;
+    wait_for_log(dir.path(), |line| line.starts_with("SIGTERM received"))?;
     session.signal(Signal::SIGINT)?;
     // The forced exit gives raw mode back first, and then waits half a second on standard
     // error, while the main loop still waits for the approval and takes in the resume.
-    wait_for_log(dir.path(), |line| {
-        line == "cr: SIGINT received; exiting now"
-    })?;
+    wait_for_log(dir.path(), |line| line == "SIGINT received; exiting now")?;
     let deadline = Instant::now() + DEADLINE;
     while session.raw()? {
         assert!(

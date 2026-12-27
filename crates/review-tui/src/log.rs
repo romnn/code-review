@@ -1,6 +1,8 @@
 //! The developer's diagnostics, which must never be written over the screen: while the
 //! terminal shows the review, they go to a log file and are kept to print on standard error
 //! once the terminal is back.
+//! Every app started appends to that one file, so each line there starts with its time and what
+//! the app reviews.
 //!
 //! The log file is appended to on a thread of its own, the [`LogFile`], so a slow disk never
 //! holds the main loop; only the code that runs after the main loop waits for it.
@@ -11,34 +13,49 @@
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use parking_lot::Mutex;
+use review_ui::paint::overview::rfc3339;
 use review_ui::worker::{self, Worker};
 
 /// How long [`LogFile::flush`] waits for the log file's writes, so a stuck disk cannot hang
 /// exit.
 const FLUSH_DEADLINE: Duration = Duration::from_secs(1);
 
+/// A message for the log file.
+#[derive(Debug)]
+struct Entry {
+    /// When it was written, in seconds since the Unix epoch; a slow disk may take it later.
+    at: u64,
+    message: String,
+}
+
 /// The thread that appends a log's lines to the log file.
 #[derive(Debug)]
 pub struct LogFile {
-    worker: Worker<String>,
+    worker: Worker<Entry>,
     /// Why lines could not be appended, which the thread keeps apart from the lines the main
     /// loop holds.
     failed: Arc<Mutex<Vec<String>>>,
 }
 
 impl LogFile {
-    /// Starts the thread that appends lines to the file at `path`, creating it and its
-    /// directory.
+    /// Starts the thread that appends messages about `subject` to the file at `path`, creating it
+    /// and its directory.
     #[must_use]
-    pub fn start(path: PathBuf) -> Self {
+    pub fn start(path: PathBuf, subject: String) -> Self {
         let failed: Arc<Mutex<Vec<String>>> = Arc::default();
         let worker = Worker::start({
             let failed = Arc::clone(&failed);
-            move |line: String| {
-                if let Err(err) = append(&path, &line) {
+            move |Entry { at, message }| {
+                let start = format!("{} {subject}", rfc3339(at));
+                // A message can have several lines, such as git's standard error.
+                let lines: Vec<String> = message
+                    .lines()
+                    .map(|line| format!("{start}: {line}"))
+                    .collect();
+                if let Err(err) = append(&path, &lines) {
                     failed.lock().push(format!(
                         "cr: cannot write the log {}: {err}",
                         path.display()
@@ -59,7 +76,7 @@ impl LogFile {
 #[derive(Debug, Clone)]
 pub struct Log {
     /// Hands lines to the log file's thread; `None` when no state directory is known.
-    file: Option<worker::Sender<String>>,
+    file: Option<worker::Sender<Entry>>,
     /// The lines kept to print once the terminal is restored, shared with the panic hook.
     held: Arc<Mutex<Vec<String>>>,
     /// Why the log file's thread could not append lines, printed with the held lines.
@@ -102,7 +119,10 @@ impl Log {
             return;
         }
         if let Some(file) = &self.file {
-            file.send(line.clone());
+            file.send(Entry {
+                at: now(),
+                message: message.to_owned(),
+            });
         }
         self.held.lock().push(line);
     }
@@ -124,8 +144,17 @@ impl Log {
     }
 }
 
-/// Appends `line` to the file at `path`, creating it and its directory.
-fn append(path: &Path, line: &str) -> std::io::Result<()> {
+/// Returns the current time in seconds since the Unix epoch.
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or_default()
+}
+
+/// Appends `lines` to the file at `path`, creating it and its directory, in one write, so that
+/// they stay together when another app appends too.
+fn append(path: &Path, lines: &[String]) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -133,7 +162,7 @@ fn append(path: &Path, line: &str) -> std::io::Result<()> {
         .create(true)
         .append(true)
         .open(path)?;
-    writeln!(file, "{line}")
+    file.write_all((lines.join("\n") + "\n").as_bytes())
 }
 
 /// The log file under the state directory: `$XDG_STATE_HOME/code-review/review-tui.log`, or
@@ -153,27 +182,51 @@ mod tests {
 
     use super::*;
 
-    /// Held lines reach the file in order once flushed, and are printed only once.
+    /// Held messages reach the file in order once flushed, each line with its time and what it is
+    /// about, and are printed only once, without either.
     #[test]
     fn held_lines_reach_the_file() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("state/review-tui.log");
-        let log_file = LogFile::start(file.clone());
+        let log_file = LogFile::start(file.clone(), "/code/app".to_owned());
         let log = Log::held(Some(&log_file));
+        let before = rfc3339(now());
         log.write("first");
-        log.write("second");
+        log.write(indoc! {"
+            second
+            its cause"});
+        let after = rfc3339(now());
         // However long the writes take: `flush` gives up early only so a stuck disk cannot
         // hang exit.
         log_file.worker.flush(Duration::MAX);
         let text = std::fs::read_to_string(&file).unwrap();
+        let (times, lines): (Vec<_>, Vec<_>) = text
+            .lines()
+            .map(|line| line.split_once(' ').unwrap())
+            .unzip();
         assert_eq!(
-            text,
-            indoc! {"
-                cr: first
-                cr: second
-            "}
+            lines,
+            [
+                "/code/app: first",
+                "/code/app: second",
+                "/code/app: its cause"
+            ]
         );
-        assert_eq!(log.held.lock().len(), 2);
+        assert!(
+            times
+                .iter()
+                .all(|time| (before.as_str()..=after.as_str()).contains(time)),
+            "{times:?}"
+        );
+        assert_eq!(
+            *log.held.lock(),
+            [
+                "cr: first",
+                indoc! {"
+                    cr: second
+                    its cause"}
+            ]
+        );
         log.replay();
         assert!(log.held.lock().is_empty());
     }

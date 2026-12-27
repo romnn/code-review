@@ -125,7 +125,7 @@ fn show(options: &Options) -> eyre::Result<()> {
             options.terminal.xdg_state_home.as_deref(),
             options.review.home.as_deref(),
         )
-        .map(log::LogFile::start)
+        .map(|path| log::LogFile::start(path, subject(&options.review)))
     };
     let log = if options.qa {
         log::Log::direct()
@@ -185,6 +185,22 @@ fn opener(options: &Options, log: log::Log) -> Opener {
     Box::new(move || launch::open(&review, &|found| log.write(found), FrontEnd::Terminal))
 }
 
+/// What the app reviews, as its log names it: the directory it starts in, with the pull request,
+/// range or ref if `options` name one, or the demo.
+fn subject(options: &launch::Options) -> String {
+    if options.is_demo() {
+        return "the demo".to_owned();
+    }
+    let directory = options
+        .repo
+        .canonicalize()
+        .unwrap_or_else(|_| options.repo.clone());
+    match options.target.as_ref().or(options.worktree.as_ref()) {
+        Some(named) => format!("{} {named}", directory.display()),
+        None => directory.display().to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use clap::CommandFactory as _;
@@ -195,5 +211,21 @@ mod tests {
     #[test]
     fn the_command_line_is_consistent() {
         Options::command().debug_assert();
+    }
+
+    /// The log names a checkout by one path, however the command line spells it, with the pull
+    /// request, range or ref, and the demo as what it is wherever it was started.
+    #[test]
+    fn the_log_names_what_is_reviewed() {
+        let subject = |arguments: &[&str]| {
+            subject(&Options::parse_from([&["cr"], arguments].concat()).review)
+        };
+        let here = std::env::current_dir().unwrap().canonicalize().unwrap();
+        let here = here.display();
+        assert_eq!(subject(&[]), here.to_string());
+        assert_eq!(subject(&["-C", "src/.."]), here.to_string());
+        assert_eq!(subject(&["12"]), format!("{here} 12"));
+        assert_eq!(subject(&["--worktree", "main"]), format!("{here} main"));
+        assert_eq!(subject(&["-C", "src", "--demo"]), "the demo");
     }
 }
