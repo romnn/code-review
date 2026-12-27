@@ -56,10 +56,11 @@ impl IgnoreRules {
     /// Returns an error for a repository without a working tree, and when git fails.
     pub fn read(&self) -> Result<Ignores, Error> {
         Ok(Ignores {
-            rules: self
-                .source
-                .git
-                .judge_ignored(self.archive.place(), &self.source.place)?,
+            rules: self.archive.with_lacking(&self.source, || {
+                self.source
+                    .git
+                    .judge_ignored(self.archive.place(), &self.source.place)
+            })?,
             lease: self.archive.repo().lease.clone(),
         })
     }

@@ -162,9 +162,7 @@ impl PrivateRepo {
     ///
     /// Returns the errors of [`Self::import`].
     pub(crate) fn restore(&self, from: &Repo, roots: &[ObjectId]) -> Result<(), Error> {
-        self.with_lacking(from, || {
-            self.repo.git.restore(self.place(), &from.place, roots)
-        })
+        self.repo.git.restore(self.place(), &from.place, roots)
     }
 
     /// Checks that `roots` and everything they reach but a commit's parents are here.

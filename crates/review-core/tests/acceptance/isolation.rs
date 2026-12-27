@@ -387,6 +387,10 @@ struct PartialClone {
 impl PartialClone {
     fn new(filter: &str) -> eyre::Result<Self> {
         let origin = TestRepo::new()?;
+        for folder in ["src", "docs"] {
+            origin.write(&format!("{folder}/.gitignore"), "*.log\n")?;
+            origin.write(&format!("{folder}/.gitattributes"), "*.md text\n")?;
+        }
         origin.write("src/lib.rs", "fn one() {}\n")?;
         let base = origin.commit("one")?;
         origin.write("src/lib.rs", "fn two() {}\n")?;
@@ -457,8 +461,9 @@ fn a_partial_clone_opens_what_it_lacks() -> eyre::Result<()> {
     Ok(())
 }
 
-/// A capture gets what only the index names, too: here the file of a folder that a sparse
-/// checkout leaves out, as the last commit had it, which `git reset --soft` took back.
+/// The rules of a folder that a sparse checkout leaves out are read in a partial clone too, and a
+/// capture gets what only the index names: here a file in that folder as the last commit had it,
+/// which `git reset --soft` took back.
 #[gtest]
 fn a_sparse_partial_clone_captures_its_index() -> eyre::Result<()> {
     let partial = PartialClone::new("--filter=blob:none")?;
@@ -474,6 +479,10 @@ fn a_sparse_partial_clone_captures_its_index() -> eyre::Result<()> {
     let before = files(&sparse.join(".git"))?;
     let data = tempfile::tempdir()?;
     let review = Review::open_checkout(data.path(), Repo::discover(&sparse)?)?;
+    let ignored = review.ignore_rules().read()?;
+    let ignored = ignored.ignored(["src/a.log", "docs/a.log", "a.log"].into_iter())?;
+    expect_that!(ignored.contains("src/a.log"), eq(true));
+    expect_that!(ignored.len(), eq(2));
     let on_disk = review.tree_on_disk()?;
     review.refresh()?;
     expect_that!(files(&sparse.join(".git"))?, eq(&before));
