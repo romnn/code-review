@@ -179,7 +179,7 @@ pub fn tree_cells(tree: &[TreeNode], shorten: bool) -> usize {
 }
 
 /// The name a tree row shows for `node`: a folder chain's with its middle folders shortened to
-/// their first letters when `shorten` asks, as `airtype-oauth/s/p/europace`, else the node's.
+/// their first letters when `shorten` asks, as `billing-api/s/p/invoices`, else the node's.
 #[must_use]
 pub fn tree_name(node: &TreeNode, shorten: bool) -> String {
     if shorten && node.kind == NodeKind::Directory {

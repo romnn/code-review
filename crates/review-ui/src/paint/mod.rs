@@ -265,8 +265,8 @@ pub fn split_path(path: &str) -> (&str, &str) {
 }
 
 /// `path` with its middle folders shortened to their first letter, as fish shortens its prompt,
-/// its first and last whole: `airtype-oauth/src/providers/europace` as
-/// `airtype-oauth/s/p/europace`. A hidden folder keeps its dot, as `.c` for `.config`, and a
+/// its first and last whole: `billing-api/src/providers/invoices` as
+/// `billing-api/s/p/invoices`. A hidden folder keeps its dot, as `.c` for `.config`, and a
 /// trailing `/` stays.
 #[must_use]
 pub fn shorten_middle(path: &str) -> String {
@@ -334,8 +334,8 @@ mod tests {
     #[test]
     fn paths_shorten_their_middle_folders() {
         assert_eq!(
-            shorten_middle("airtype-oauth/src/providers/europace"),
-            "airtype-oauth/s/p/europace"
+            shorten_middle("billing-api/src/providers/invoices"),
+            "billing-api/s/p/invoices"
         );
         assert_eq!(shorten_middle("a/.config/b/"), "a/.c/b/");
         assert_eq!(shorten_middle("src/main"), "src/main");

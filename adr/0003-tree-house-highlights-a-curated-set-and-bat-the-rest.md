@@ -23,8 +23,8 @@ The options considered were:
 - **tree-sitter-highlight** as the tree-house tier's engine.
   It cannot hand an injection it has no grammar for to another engine, and Helix's tree-house
   highlights better (locals, combined injections, precedence across layers).
-- **luup2's engine**: each language a sandboxed WASM module running tree-house, Neovim queries or
-  nothing under wasmtime.
+- **A sandboxed engine**: each language a WASM module running tree-house, Neovim queries or nothing
+  under wasmtime.
   It loads languages lazily and safely, but wasmtime is far heavier than this app needs today.
 
 The curated tiers were built in review-ui and two crates of their own, and then extracted into

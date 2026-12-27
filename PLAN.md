@@ -1900,7 +1900,7 @@ it, muted, so it never reads as code.
   so none folds again when a change parts the chain. With `[view] shorten_chains` (on by
   default, in the configuration file only) a chain of three or more folders shortens its middle
   ones to their first letter, as fish's prompt does, keeping its first and last whole
-  (`airtype-oauth/s/p/europace`), and the file header shortens its path's folders the same way
+  (`billing-api/s/p/invoices`), and the file header shortens its path's folders the same way
   when even its own row cannot hold it. A name too wide for its row is cut in its middle, so a file's
   extension and a chain's deepest folder still show. Names are
   colored by review state, as lazygit colors staged and unstaged files: a done file or folder
