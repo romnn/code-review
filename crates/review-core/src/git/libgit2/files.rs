@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use git2::{ErrorCode, Index, IndexEntry, IndexTime, Oid, Repository};
 
 use super::endings::{Endings, is_text_with_crlf};
-use super::failed;
+use super::{failed, open_path};
 use crate::error::Error;
 
 pub(super) const FILE: u32 = 0o100_644;
@@ -200,7 +200,7 @@ fn is_executable(metadata: &std::fs::Metadata) -> bool {
 /// The commit checked out in the repository at `path`, or `None` where there is no repository or
 /// it has no commit yet.
 pub(super) fn commit_of(path: &Path) -> Result<Option<Oid>, Unreadable> {
-    let head = Repository::open(path).and_then(|repo| Ok(repo.head()?.target()));
+    let head = open_path(path).and_then(|repo| Ok(repo.head()?.target()));
     match head {
         Ok(commit) => Ok(commit),
         Err(err) if matches!(err.code(), ErrorCode::NotFound | ErrorCode::UnbornBranch) => Ok(None),

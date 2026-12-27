@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use git2::{Delta, DiffDelta, DiffFindOptions, DiffFormat, DiffOptions, Oid, Repository};
+use git2::{Delta, DiffDelta, DiffFindOptions, DiffOptions, Oid, Repository};
 
 use super::objects::root_tree;
 use super::settings::setting;
@@ -100,13 +100,11 @@ fn changes(
             .exact_match_only(!within);
         diff.find_similar(Some(&mut find)).map_err(failed(what))?;
     }
-    let scores = scores(&diff)?;
     let mut changes = Vec::new();
     for delta in diff.deltas() {
         let path = delta.new_file().path_bytes();
-        let score = path.and_then(|path| scores.get(path).copied());
         let path = path.or(delta.old_file().path_bytes());
-        changes.push((path.unwrap_or_default().to_vec(), change(&delta, score)?));
+        changes.push((path.unwrap_or_default().to_vec(), change(&delta)?));
     }
     // In the order of the paths, as git lists them.
     changes.sort_by(|(one, _), (other, _)| one.cmp(other));
@@ -133,33 +131,7 @@ fn left_to_compare(diff: &git2::Diff<'_>) -> [usize; 2] {
     [deleted.values().sum(), added]
 }
 
-/// How similar each renamed file is to the one it was, in percent, by its new path.
-///
-/// The bindings have no access to that, but the raw format names it. Printing it reads every file of
-/// the difference, one of which may be missing, so it is left out without a rename.
-fn scores(diff: &git2::Diff<'_>) -> Result<HashMap<Vec<u8>, u8>, Error> {
-    let mut scores = HashMap::new();
-    if diff.deltas().all(|delta| delta.status() != Delta::Renamed) {
-        return Ok(scores);
-    }
-    diff.print(DiffFormat::Raw, |delta, _, line| {
-        // `:<mode> <mode> <object> <object> R<similarity><TAB><path>…`
-        let mut fields = line.content().split(|&byte| matches!(byte, b' ' | b'\t'));
-        let score = fields.nth(4).and_then(|status| status.strip_prefix(b"R"));
-        let score = score.and_then(|score| std::str::from_utf8(score).ok());
-        if let (Some(path), Some(score)) = (
-            delta.new_file().path_bytes(),
-            score.and_then(|score| score.parse().ok()),
-        ) {
-            scores.insert(path.to_vec(), score);
-        }
-        true
-    })
-    .map_err(failed("read how similar renamed files are"))?;
-    Ok(scores)
-}
-
-fn change(delta: &DiffDelta<'_>, score: Option<u8>) -> Result<RawChange, Error> {
+fn change(delta: &DiffDelta<'_>) -> Result<RawChange, Error> {
     let side = |file: git2::DiffFile<'_>| -> Result<RawSide, Error> {
         Ok(RawSide {
             path: path_text(file.path_bytes().unwrap_or_default()),
@@ -179,8 +151,8 @@ fn change(delta: &DiffDelta<'_>, score: Option<u8>) -> Result<RawChange, Error> 
             ChangeStatus::TypeChanged,
         ),
         Delta::Renamed => {
-            let similarity =
-                score.ok_or_else(|| unexpected("a rename without a similarity".to_owned()))?;
+            let similarity = u8::try_from(delta.similarity())
+                .map_err(|_| unexpected("a similarity beyond 100 %".to_owned()))?;
             let status = ChangeStatus::Renamed { similarity };
             (Some(side(old)?), Some(side(new)?), status)
         }

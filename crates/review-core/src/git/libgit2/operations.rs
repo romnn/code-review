@@ -28,9 +28,9 @@ impl Git for Libgit2 {
         Self::prefix_at(place, directory)
     }
 
-    fn object_format(&self, _: &Place) -> Result<String, Error> {
-        // One with another format is refused where it is found.
-        Ok("sha1".to_owned())
+    fn object_format(&self, place: &Place) -> Result<String, Error> {
+        // It opens no repository with another format.
+        open(place).map(|_| "sha1".to_owned())
     }
 
     fn shared_config(&self, place: &Place) -> Result<Vec<ConfigEntry>, Error> {

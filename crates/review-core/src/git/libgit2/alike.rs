@@ -577,6 +577,12 @@ fn edited(path: &Path) -> eyre::Result<()> {
         &path.join("nested"),
         &["commit", "-q", "--allow-empty", "-m", "one"],
     )?;
+    // Git refuses to take one with other object IDs.
+    git(path, &["init", "-q", "--object-format=sha256", "sha256"])?;
+    git(
+        &path.join("sha256"),
+        &["commit", "-q", "--allow-empty", "-m", "one"],
+    )?;
     // A repository made around files that this one tracks is a folder like any other.
     git(path, &["init", "-q", "src"])?;
     git(

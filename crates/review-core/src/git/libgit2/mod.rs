@@ -48,12 +48,9 @@ struct Libgit2;
 pub(super) fn discover(path: &Path) -> Result<(Arc<dyn Git>, Place), Error> {
     let nowhere: [&std::ffi::OsStr; 0] = [];
     let repo = Repository::open_ext(path, RepositoryOpenFlags::empty(), nowhere)
+        .and_then(with_sha1)
         .map_err(failed("open the repository"))?;
     set_up();
-    if repo.object_format() != ObjectFormat::Sha1 {
-        let why = "the build with libgit2 reads no sha256 repositories".to_owned();
-        return Err(refused("open the repository", why));
-    }
     refuse_conditional_includes(&repo)?;
     let place = Place {
         paths: RepoPaths {
@@ -120,6 +117,22 @@ fn refuse_conditional_includes(repo: &Repository) -> Result<(), Error> {
     Ok(())
 }
 
+/// Opens the repository at `path`, whose objects are to be read.
+fn open_path(path: &Path) -> Result<Repository, git2::Error> {
+    Repository::open(path).and_then(with_sha1)
+}
+
+/// Refuses `repo` if its objects have SHA-256 IDs, which the engine's code for libgit2 would cut
+/// short: it takes each for a SHA-1 one.
+fn with_sha1(repo: Repository) -> Result<Repository, git2::Error> {
+    if repo.object_format() == ObjectFormat::Sha1 {
+        Ok(repo)
+    } else {
+        let why = "the build with libgit2 reads no sha256 repositories";
+        Err(git2::Error::from_str(why))
+    }
+}
+
 /// Opens the repository at `place`.
 ///
 /// # Errors
@@ -134,7 +147,7 @@ fn open(place: &Place) -> Result<Repository, Error> {
         return Err(refused(what, format!("{} is gone", work_tree.display())));
     }
     settings::refuse_other_settings(&place.policy)?;
-    Repository::open(&place.paths.git_dir).map_err(failed(what))
+    open_path(&place.paths.git_dir).map_err(failed(what))
 }
 
 /// Opens the repository at `place` to follow its history.
@@ -144,7 +157,7 @@ fn open(place: &Place) -> Result<Repository, Error> {
 fn open_history(place: &Place) -> Result<Repository, Error> {
     let what = "open the repository";
     settings::refuse_other_settings(&place.policy)?;
-    Repository::open(&place.paths.common_dir).map_err(failed(what))
+    open_path(&place.paths.common_dir).map_err(failed(what))
 }
 
 /// Has a failure of libgit2 at doing `what` reported like one of the installed git.
