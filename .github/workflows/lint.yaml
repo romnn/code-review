@@ -41,9 +41,13 @@ jobs:
                   components: clippy
             # The Rust cache keeps Cargo's git checkouts, illumine's among them, with the grammars
             # and Helix queries its build script fetched into it.
+            #
+            # Only main saves it, and pull requests read main's. A cache a pull request saves serves
+            # that one alone, and a few of them push main's out of the 10 GB GitHub keeps.
             - uses: Swatinem/rust-cache@v2
               with:
                   cache-on-failure: true
+                  save-if: ${{ github.ref == 'refs/heads/main' }}
             - name: Audit
               continue-on-error: true
               run: task audit
