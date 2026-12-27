@@ -8008,15 +8008,17 @@ fn a_queued_job_holds_its_capture_until_it_ends() {
 }
 
 /// A capture refused for want of space keeps the view and says so once, however often the
-/// periodic capture runs into it, and again after a capture showed in between.
+/// periodic capture runs into it, and again after a capture showed in between or another reason
+/// did.
 #[test]
 fn a_full_data_directory_says_so_once() {
     let dir = tempfile::tempdir().unwrap();
     let (mut host, repo) = live_host(dir.path());
     let full = || {
-        Err(super::live::Missed::Full(
-            "storage full: run `cr drop`".to_owned(),
-        ))
+        Err(super::live::Missed::Stuck {
+            says: "storage full: run `cr drop`".to_owned(),
+            why: "storage full: run `cr drop`".to_owned(),
+        })
     };
     let shown = host.model().view().map(|view| view.number());
 
@@ -8041,6 +8043,15 @@ fn a_full_data_directory_says_so_once() {
     edit_and_capture(&mut host, &repo, "again", "two");
     host.update(|model| model.captured(full()));
     assert_eq!(host.model().status(), "storage full: run `cr drop`");
+    host.present_current();
+    host.dispatch(Action::NextHunk);
+    host.update(|model| {
+        model.captured(Err(super::live::Missed::Stuck {
+            says: "cannot get the files".to_owned(),
+            why: "cannot get the files: no route to host".to_owned(),
+        }));
+    });
+    assert_eq!(host.model().status(), "cannot get the files");
 }
 
 fn diff_text_shown(model: &Model) -> String {
@@ -12635,6 +12646,58 @@ fn a_definition_in_a_file_unlike_the_snapshot_is_refused() {
         "No definition: util.rs on disk is not what shows"
     );
     assert_eq!(model.buffer.as_ref().unwrap().title(), "a.rs");
+}
+
+/// Go to definition works in a sparse partial clone whose working tree is compared with a fixed
+/// ref, without the remote: the review on screen has the file the clone lacks, and the review of
+/// the checkout, which holds the trust, never captured it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_definition_opens_in_a_partial_clone_without_its_remote() {
+    let dir = tempfile::tempdir().unwrap();
+    let origin = dir.path().join("origin");
+    std::fs::create_dir_all(origin.join("docs")).unwrap();
+    git_in(&origin, &["init", "--quiet", "--initial-branch=main"]);
+    git_in(&origin, &["config", "uploadpack.allowFilter", "true"]);
+    std::fs::write(origin.join("a.rs"), two_hunks("1", "2")).unwrap();
+    std::fs::write(origin.join("docs/left_out.md"), "# Not checked out").unwrap();
+    git_in(&origin, &["add", "--all"]);
+    git_in(&origin, &["commit", "--quiet", "-m", "base"]);
+    let url = format!("file://{}", origin.display());
+    let clone = ["clone", "--quiet", "--sparse", "--filter=blob:none"];
+    git_in(dir.path(), &[&clone[..], &[&url, "repo"]].concat());
+    let repo = dir.path().join("repo");
+    std::fs::write(repo.join("a.rs"), two_hunks("one", "two")).unwrap();
+    let review = Review::open(
+        &dir.path().join("data"),
+        review_core::Repo::discover(&repo).unwrap(),
+        review_core::ReviewTarget::Worktree {
+            base: "HEAD".to_owned(),
+        },
+    )
+    .unwrap();
+    review.refresh().unwrap();
+    std::fs::remove_dir_all(&origin).unwrap();
+
+    let mut host = Host::open(review);
+    let markers = dir.path().join("markers");
+    std::fs::create_dir(&markers).unwrap();
+    std::fs::write(markers.join("go"), "").unwrap();
+    trust(&mut host);
+    buffer_on_a_name(&mut host);
+    let target = repo.canonicalize().unwrap().join("a.rs");
+    cued_server(&mut host, &repo, &target, 2, &markers);
+
+    host.present_current();
+    host.dispatch(Action::GoToDefinition);
+    host.settle();
+    let model = host.model();
+    assert_eq!(
+        model.buffer.as_ref().unwrap().cursor.row,
+        2,
+        "{}",
+        model.status()
+    );
 }
 
 /// A definition outside the checkout, as in the standard library, opens as read from disk, as
@@ -24745,9 +24808,8 @@ fn a_move_read_failure_leaves_the_diff_visible() {
     let Outcome::Moves(result) = &mut *moves.outcome else {
         panic!("the move job just ran");
     };
-    result.result = Err(review_core::Error::MissingObject(
-        host.model().view().unwrap().diff().base.clone(),
-    ));
+    let base = host.model().view().unwrap().diff().base.clone();
+    result.result = Err(review_core::Error::MissingObjects(vec![base]));
     host.complete(moves);
     host.draw();
 

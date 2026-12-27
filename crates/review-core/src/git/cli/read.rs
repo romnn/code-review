@@ -2,7 +2,7 @@
 //!
 //! What each answers is documented at [`Git`], or at [`Repo`] where that asks it by the same name.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use super::{Cli, diff_tree};
@@ -108,39 +108,45 @@ impl Cli<'_> {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::MissingObject`] when the repository lacks one of them, and an error when
+    /// Returns [`Error::MissingObjects`] when the repository lacks any of them, and an error when
     /// git fails.
     #[tracing::instrument(name = "git_closure", skip_all, fields(roots = roots.len()))]
     pub(super) fn closure(&self, roots: &[ObjectId]) -> Result<Vec<ObjectId>, Error> {
-        if roots.is_empty() {
-            return Ok(Vec::new());
-        }
-        if let Some(missing) = self.missing(roots)?.into_iter().next() {
-            return Err(Error::MissingObject(missing));
-        }
-        let input = object_lines(roots);
-        let output = self.run_with_input(
-            &[
-                "rev-list",
-                "--objects",
-                "--no-walk=unsorted",
-                "--missing=print",
-                "--stdin",
-            ],
-            input.as_bytes(),
-            &[0],
-        )?;
-        // `<object> [<path>]`, or `?<object>` for one the repository lacks.
-        String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .map(|line| {
-                let first = line.split(' ').next().unwrap_or_default();
-                match first.strip_prefix('?') {
-                    Some(missing) => Err(Error::MissingObject(ObjectId::parse(missing)?)),
-                    None => Ok(ObjectId::parse(first)?),
+        let mut missing = self.missing(roots)?;
+        let absent: HashSet<&ObjectId> = missing.iter().collect();
+        // Git lists nothing at all when it is given an object that is missing.
+        let present: Vec<ObjectId> = roots
+            .iter()
+            .filter(|root| !absent.contains(root))
+            .cloned()
+            .collect();
+        let mut reached = Vec::new();
+        if !present.is_empty() {
+            let output = self.run_with_input(
+                &[
+                    "rev-list",
+                    "--objects",
+                    "--no-walk=unsorted",
+                    "--missing=print",
+                    "--stdin",
+                ],
+                object_lines(&present).as_bytes(),
+                &[0],
+            )?;
+            // `<object> [<path>]`, or `?<object>` for one the repository lacks.
+            for line in String::from_utf8_lossy(&output.stdout).lines() {
+                let object = line.split(' ').next().unwrap_or_default();
+                match object.strip_prefix('?') {
+                    Some(object) => missing.push(ObjectId::parse(object)?),
+                    None => reached.push(ObjectId::parse(object)?),
                 }
-            })
-            .collect()
+            }
+        }
+        if missing.is_empty() {
+            Ok(reached)
+        } else {
+            Err(Error::MissingObjects(missing))
+        }
     }
 
     /// Returns the hash algorithm of the repository's objects, `sha1` or `sha256`.

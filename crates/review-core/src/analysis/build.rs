@@ -2745,7 +2745,7 @@ mod tests {
             texts: HashMap::new(),
             budget: MOVE_PROOF_BUDGET,
         };
-        assert!(matches!(proof.text(&absent), Err(Error::MissingObject(_))));
+        assert!(matches!(proof.text(&absent), Err(Error::MissingObjects(_))));
         let mut scripts = MoveSources {
             blobs: &mut blobs,
             parses: None,
@@ -2757,7 +2757,7 @@ mod tests {
         };
         assert!(matches!(
             scripts.parsed(&absent, Language::Rust),
-            Err(Error::MissingObject(_))
+            Err(Error::MissingObjects(_))
         ));
         std::fs::rename(hidden, object)?;
         assert!(failed.is_err());

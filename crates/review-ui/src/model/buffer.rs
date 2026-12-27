@@ -805,10 +805,18 @@ fn source(root: &Path, path: &str, lines: &FullText) -> Result<Source, Unanswere
     })
 }
 
-/// Whether the checkout holds on disk the tree `shown` of the snapshot on screen, recording
-/// nothing; runs in the background.
+/// Whether the checkout, while it is the same clone, holds on disk the tree `shown` of the
+/// snapshot on screen, recording nothing; runs in the background.
+///
+/// The review on screen says which tree that is, not the checkout's: only its archive is sure to
+/// have what a partial clone lacks.
 fn on_disk(parts: &Parts, shown: &review_core::ObjectId) -> Result<(), Unanswered> {
-    match checkout_of(parts)?.tree_on_disk() {
+    let tree = match checkout_of(parts)?.verify_clone() {
+        Ok(true) => parts.review.tree_on_disk(),
+        Ok(false) => Err(review_core::Error::CloneReplaced),
+        Err(err) => Err(err),
+    };
+    match tree {
         Ok(tree) if tree == *shown => Ok(()),
         Ok(_) => Err(Unanswered::Moved),
         Err(review_core::Error::GitBusy(busy)) => {

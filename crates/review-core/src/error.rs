@@ -60,9 +60,19 @@ pub enum Error {
     /// The caller stopped move and copy detection before the analysis could complete.
     #[error("analysis cancelled")]
     AnalysisCancelled,
-    /// An object needed for analysis is not in the repository.
-    #[error("object {0} is missing from the repository")]
-    MissingObject(ObjectId),
+    /// Objects a snapshot needs are not in the repository: all of them that are known, at least
+    /// one.
+    #[error("{} missing from the repository", missing(.0))]
+    MissingObjects(Vec<ObjectId>),
+    /// The remote of a partial clone did not give objects the clone lacks.
+    #[error("cannot get the files this partial clone lacks from {remote}")]
+    PartialClone {
+        /// The remote's name.
+        remote: String,
+        /// Why not.
+        #[source]
+        source: Box<Error>,
+    },
     /// The two snapshots share no history, or the shallow clone could not be deepened to find it.
     #[error("no merge base between {target} and {head}")]
     NoMergeBase {
@@ -253,6 +263,15 @@ pub enum Error {
     /// A front end's name for its view state is not a plain lowercase name.
     #[error("invalid front-end name {0:?}; use lowercase letters, digits, `-` and `_`")]
     InvalidFrontEnd(String),
+}
+
+/// The first of `objects`, and how many others there are.
+fn missing(objects: &[ObjectId]) -> String {
+    match objects {
+        [] => "an object is".to_owned(),
+        [one] => format!("object {one} is"),
+        [first, others @ ..] => format!("object {first} and {} more are", others.len()),
+    }
 }
 
 impl Error {

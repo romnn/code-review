@@ -189,7 +189,7 @@ pub enum BaseRef {
     /// The empty tree, because the clone is shallow and its history does not reach a commit
     /// `HEAD` shares with the branch named; fetching more history finds one.
     ///
-    /// A capture never fetches, so the comparison waits for the reviewer to.
+    /// A capture never fetches history, so the comparison waits for the reviewer to.
     Shallow {
         /// The branch, such as `origin/main`.
         name: String,
@@ -623,8 +623,8 @@ impl Review {
         };
         let head = capture.commit;
         let checkout = matches!(self.meta.target, ReviewTarget::Checkout { .. });
-        // The checkout's review never fetches while it captures: a fetch has no deadline, and
-        // the capture is what the window waits on. A review of the working tree against a
+        // The checkout's review fetches no history while it captures: a fetch has no deadline,
+        // and the capture is what the window waits on. A review of the working tree against a
         // fixed ref deepens a shallow clone, as a review of a range does.
         let deepen_from = if checkout {
             None

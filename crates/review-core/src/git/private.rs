@@ -117,7 +117,8 @@ impl PrivateRepo {
     }
 
     /// Makes `roots` and everything they reach but a commit's parents present, copying what
-    /// is missing from `from` in one pack.
+    /// is missing from `from` in one pack, and what `from` lacks as a partial clone from its
+    /// remote.
     ///
     /// A pack becomes visible as a whole, so a commit or a tree here always has everything it
     /// reaches, and a root already here is taken as whole: an import cut short leaves only a
@@ -125,10 +126,32 @@ impl PrivateRepo {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::MissingObject`] when `from` lacks an object, as after a garbage
-    /// collection or in a partial clone, and an error when git fails.
+    /// Returns [`Error::MissingObjects`] when `from` lacks an object, as after a garbage
+    /// collection, [`Error::PartialClone`] when its remote does not give what it lacks as a
+    /// partial clone, and an error when git fails.
     pub(crate) fn import(&self, from: &Repo, roots: &[ObjectId]) -> Result<(), Error> {
-        self.repo.git.import(self.place(), &from.place, roots)
+        self.retry_after_fetch(from, || {
+            self.repo.git.import(self.place(), &from.place, roots)
+        })
+    }
+
+    /// Does `copy`, which copies objects from `from`, and does it again once it found some missing
+    /// that `from` lacks as a partial clone and its remote has.
+    pub(super) fn retry_after_fetch<T>(
+        &self,
+        from: &Repo,
+        copy: impl Fn() -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        match copy() {
+            Err(Error::MissingObjects(missing)) => match from.promisor()? {
+                Some(remote) => {
+                    self.fetch_missing(from, remote, &missing)?;
+                    copy()
+                }
+                None => Err(Error::MissingObjects(missing)),
+            },
+            done => done,
+        }
     }
 
     /// Makes everything `roots` reach but a commit's parents present, as [`Self::import`] does,
@@ -146,7 +169,7 @@ impl PrivateRepo {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::MissingObject`] naming an object that is not, and an error when git
+    /// Returns [`Error::MissingObjects`] naming an object that is not, and an error when git
     /// fails.
     pub(crate) fn verify(&self, roots: &[ObjectId]) -> Result<(), Error> {
         self.repo.git.verify(self.place(), roots)

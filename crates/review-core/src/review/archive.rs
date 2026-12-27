@@ -41,7 +41,7 @@ impl Review {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::MissingObject`] when `repo` lacks an object such a snapshot reaches,
+    /// Returns [`Error::MissingObjects`] when `repo` lacks an object such a snapshot reaches,
     /// [`Error::ArchiveMismatch`] when the archive derives another history than `repo` on the
     /// first move, and an error when git or the log fails; the log and `repo` are left as they
     /// were.
@@ -76,7 +76,7 @@ impl Review {
         tracing::info_span!("import", snapshots = absent.len()).in_scope(|| {
             archive.import(repo, &absent)?;
             match archive.verify(checked) {
-                Err(Error::MissingObject(_)) => {
+                Err(Error::MissingObjects(_)) => {
                     archive.restore(repo, checked)?;
                     archive.verify(checked)
                 }

@@ -78,6 +78,7 @@ impl InstalledGit {
         Cli {
             version: self.version,
             place,
+            beside: None,
         }
     }
 }
@@ -96,6 +97,7 @@ pub(super) fn discover(path: &Path) -> Result<(Arc<dyn Git>, Place), Error> {
     let unversioned = Cli {
         version: Version::OLDEST,
         place: &place,
+        beside: None,
     };
     let git = InstalledGit {
         version: Version::installed(unversioned.unbound())?,
@@ -124,6 +126,24 @@ pub(super) fn discover(path: &Path) -> Result<(Arc<dyn Git>, Place), Error> {
 struct Cli<'a> {
     version: Version,
     place: &'a Place,
+    /// Another repository whose objects the commands read too, but not its settings; see
+    /// [`Self::beside`].
+    beside: Option<&'a Place>,
+}
+
+impl<'a> Cli<'a> {
+    /// Has the commands of this private repository, which may write no objects, read those of
+    /// `other` too.
+    ///
+    /// Asked for an object that a partial clone lacks, some versions of git try to fetch it and
+    /// fail for that. Here nothing says that `other` is a partial clone, so the object is only
+    /// missing.
+    fn beside(self, other: Cli<'a>) -> Self {
+        Self {
+            beside: Some(other.place),
+            ..self
+        }
+    }
 }
 
 impl Cli<'_> {
@@ -168,6 +188,10 @@ impl Cli<'_> {
     fn command(&self) -> Command {
         let mut command = self.unbound();
         self.bind(&mut command);
+        if let Some(other) = self.beside {
+            let objects = other.paths.common_dir.join("objects");
+            command.env("GIT_ALTERNATE_OBJECT_DIRECTORIES", quoted(&objects));
+        }
         command
     }
 
@@ -267,6 +291,11 @@ impl Cli<'_> {
                         lowered == unshared
                     }
                 });
+                // A private repository has all of what it has, whichever remote fills a partial clone.
+                let shared = shared
+                    && !(lowered.starts_with(b"remote.")
+                        && (lowered.ends_with(b".promisor")
+                            || lowered.ends_with(b".partialclonefilter")));
                 shared.then(|| ConfigEntry {
                     key: key.to_vec(),
                     value: value.to_vec(),
@@ -274,6 +303,19 @@ impl Cli<'_> {
             });
         Ok(entries.collect())
     }
+}
+
+/// `path` in quotes, as git reads one of a list whose separator it may hold.
+fn quoted(path: &Path) -> OsString {
+    let mut quoted = vec![b'"'];
+    for &byte in path.as_os_str().as_encoded_bytes() {
+        if matches!(byte, b'"' | b'\\') {
+            quoted.push(b'\\');
+        }
+        quoted.push(byte);
+    }
+    quoted.push(b'"');
+    os_string(&quoted)
 }
 
 /// `bytes` as an `OsString`: exactly on Unix, where any bytes are, and as UTF-8 elsewhere,
@@ -294,5 +336,6 @@ fn of(repo: &super::Repo) -> Cli<'_> {
     Cli {
         version: Version::installed(Command::new("git")).expect("git is installed"),
         place: &repo.place,
+        beside: None,
     }
 }

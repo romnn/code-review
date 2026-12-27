@@ -189,7 +189,7 @@ fn present<T>(
     oid: &ObjectId,
     what: &'static str,
 ) -> Result<T, Error> {
-    found(result, what)?.ok_or_else(|| Error::MissingObject(oid.clone()))
+    found(result, what)?.ok_or_else(|| Error::MissingObjects(vec![oid.clone()]))
 }
 
 fn oid(id: &ObjectId) -> Result<Oid, Error> {

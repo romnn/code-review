@@ -46,7 +46,7 @@ impl Libgit2 {
                         trees.insert(snapshot.clone(), tree);
                     }
                 }
-                Err(Error::MissingObject(_)) => {}
+                Err(Error::MissingObjects(_)) => {}
                 Err(_) => return HashMap::new(),
             }
         }
@@ -170,7 +170,7 @@ impl ReadBlobs for Repository {
     fn read(&mut self, id: &ObjectId) -> Result<Blob, Error> {
         let raw = oid(id)?;
         let Some((size, kind)) = header(self, raw)? else {
-            return Err(Error::MissingObject(id.clone()));
+            return Err(Error::MissingObjects(vec![id.clone()]));
         };
         if kind != ObjectType::Blob {
             return Err(Error::UnexpectedOutput {

@@ -31,7 +31,7 @@ impl Libgit2 {
         objects: Objects,
         extra_roots: &[ObjectId],
     ) -> Result<CapturedTree, Error> {
-        let clone = open(source)?;
+        let clone = open_beside(archive, source)?;
         let work_tree = checkout(source)?;
         let head = Self::commit_named(source, "HEAD")?;
         let staged = read_index(&clone, head.as_ref())?;
@@ -43,11 +43,7 @@ impl Libgit2 {
         // An object database that reads the archive's and writes only in memory.
         let what = "open the objects";
         let odb = Odb::new().map_err(failed(what))?;
-        let archived = archive.paths.git_dir.join("objects");
-        let path = archived
-            .to_str()
-            .ok_or_else(|| refused(what, format!("{} is not UTF-8", archived.display())))?;
-        odb.add_disk_alternate(path).map_err(failed(what))?;
+        add_objects_of(archive, &odb)?;
         odb.add_new_mempack_backend(IN_MEMORY_FIRST)
             .map_err(failed(what))?;
         match objects {
@@ -124,8 +120,8 @@ impl Libgit2 {
         })
     }
 
-    pub(super) fn judge_ignored_at(source: &Place) -> Result<Judge, Error> {
-        let repo = open(source)?;
+    pub(super) fn judge_ignored_at(archive: &Place, source: &Place) -> Result<Judge, Error> {
+        let repo = open_beside(archive, source)?;
         let work_tree = checkout(source)?;
         let head = Self::commit_named(source, "HEAD")?;
         let index = read_index(&repo, head.as_ref())?;
@@ -134,6 +130,24 @@ impl Libgit2 {
             tracked: Tracked::of(&index),
         })
     }
+}
+
+/// Opens the clone at `source` to read the objects of `archive` besides its own, where those are
+/// that a partial clone lacks.
+fn open_beside(archive: &Place, source: &Place) -> Result<Repository, Error> {
+    let clone = open(source)?;
+    add_objects_of(archive, &clone.odb().map_err(failed("open the objects"))?)?;
+    Ok(clone)
+}
+
+/// Has `odb` read the objects of `archive` too, which it notes only in memory.
+fn add_objects_of(archive: &Place, odb: &Odb<'_>) -> Result<(), Error> {
+    let what = "open the objects";
+    let objects = archive.paths.git_dir.join("objects");
+    let path = objects
+        .to_str()
+        .ok_or_else(|| refused(what, format!("{} is not UTF-8", objects.display())))?;
+    odb.add_disk_alternate(path).map_err(failed(what))
 }
 
 fn checkout(source: &Place) -> Result<&PathBuf, Error> {

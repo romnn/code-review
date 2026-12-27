@@ -6,7 +6,7 @@ use std::path::Path;
 
 use git2::{ObjectType, Oid, PackBuilder, Repository};
 
-use super::{Libgit2, failed, object_id, oid, open, present};
+use super::{Libgit2, failed, found, object_id, oid, open, present};
 use crate::error::Error;
 use crate::git::operations::Place;
 use crate::ids::ObjectId;
@@ -53,6 +53,7 @@ pub(super) fn closure(
     let odb = repo.odb().map_err(failed("open the objects"))?;
     let mut seen = HashSet::new();
     let mut objects = Vec::new();
+    let mut missing = Vec::new();
     let mut next: Vec<Reached> = Vec::new();
     for root in roots {
         next.push(Reached {
@@ -67,7 +68,10 @@ pub(super) fn closure(
             continue;
         }
         let id = object_id(object.id)?;
-        let (_, kind) = present(odb.read_header(object.id), &id, what)?;
+        let Some((_, kind)) = found(odb.read_header(object.id), what)? else {
+            missing.push(id);
+            continue;
+        };
         match kind {
             ObjectType::Commit => {
                 let commit = present(repo.find_commit(object.id), &id, what)?;
@@ -105,7 +109,11 @@ pub(super) fn closure(
         }
         objects.push(object);
     }
-    Ok(objects)
+    if missing.is_empty() {
+        Ok(objects)
+    } else {
+        Err(Error::MissingObjects(missing))
+    }
 }
 
 /// Copies `objects` from `from` into `to` in one pack, which shows as a whole.

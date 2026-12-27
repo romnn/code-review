@@ -110,7 +110,8 @@ impl PrivateRepo {
     /// # Errors
     ///
     /// Returns [`Error::GitBusy`] with [`Busy::Unmerged`] when the index has unmerged paths,
-    /// [`Error::MissingObject`] when `source` lacks an object its index or `HEAD` names, an
+    /// [`Error::MissingObjects`] when `source` lacks objects its index or `HEAD` names,
+    /// [`Error::PartialClone`] when its remote does not give what it lacks as a partial clone, an
     /// error for a bare repository, and an error when any git step fails.
     #[tracing::instrument(name = "capture_worktree", skip_all, fields(extra = extra_roots.len()))]
     pub(crate) fn capture_worktree(
@@ -123,10 +124,11 @@ impl PrivateRepo {
             head,
             filtered,
             unreadable,
-        } = self
-            .repo()
-            .git
-            .capture(self.place(), &source.place, Objects::Private, extra_roots)?;
+        } = self.retry_after_fetch(source, || {
+            self.repo()
+                .git
+                .capture(self.place(), &source.place, Objects::Private, extra_roots)
+        })?;
         let left_out = LeftOut {
             filtered: filtered.iter().map(|path| path_text(path)).collect(),
             unreadable: unreadable.iter().map(|path| path_text(path)).collect(),
@@ -179,6 +181,7 @@ impl PrivateRepo {
     /// Returns the tree a [`capture_worktree`](Self::capture_worktree) of `source` would record
     /// now, writing no commit and nothing into this repository: what it imports and writes goes
     /// with the directory it works in.
+    /// It fetches nothing either, so what a partial clone lacks is missing until a capture got it.
     ///
     /// # Errors
     ///

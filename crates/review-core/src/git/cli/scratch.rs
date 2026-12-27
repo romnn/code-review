@@ -50,7 +50,7 @@ impl Scratch {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::MissingObject`] when `source` lacks an object its index or `HEAD`
+    /// Returns [`Error::MissingObjects`] when `source` lacks an object its index or `HEAD`
     /// names, and an error for a bare repository or when git fails.
     #[tracing::instrument(name = "scratch_new", skip_all, fields(?objects))]
     pub(super) fn new(archive: Cli<'_>, source: Cli<'_>, objects: Objects) -> Result<Self, Error> {
@@ -177,6 +177,7 @@ impl Scratch {
         Cli {
             version: self.version,
             place: &self.place,
+            beside: None,
         }
     }
 

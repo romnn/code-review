@@ -159,10 +159,12 @@ fn read_response(stdout: &mut BufReader<ChildStdout>, oid: &ObjectId) -> Result<
     stdout.read_line(&mut header).map_err(io_error)?;
     let header = header.trim_end();
     if header.is_empty() {
-        return Err(ReadError::Desynced(Error::MissingObject(oid.clone())));
+        return Err(ReadError::Desynced(Error::MissingObjects(vec![
+            oid.clone(),
+        ])));
     }
     if header.ends_with(" missing") {
-        return Err(ReadError::Synced(Error::MissingObject(oid.clone())));
+        return Err(ReadError::Synced(Error::MissingObjects(vec![oid.clone()])));
     }
     let unexpected = || Error::UnexpectedOutput {
         program: "git",

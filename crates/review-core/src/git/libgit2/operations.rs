@@ -256,10 +256,10 @@ impl Git for Libgit2 {
 
     fn judge_ignored(
         &self,
-        _archive: PrivatePlace<'_>,
+        archive: PrivatePlace<'_>,
         source: &Place,
     ) -> Result<Box<dyn JudgeIgnored>, Error> {
-        Ok(Box::new(Self::judge_ignored_at(source)?))
+        Ok(Box::new(Self::judge_ignored_at(archive.get(), source)?))
     }
 
     fn write_empty_tree(&self, place: PrivatePlace<'_>) -> Result<ObjectId, Error> {

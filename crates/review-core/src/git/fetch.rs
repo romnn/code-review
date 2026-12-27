@@ -136,6 +136,47 @@ impl FetchRepo {
     }
 }
 
+impl PrivateRepo {
+    /// Fetches `missing`, which the partial clone `from` lacks, from its remote `remote`.
+    ///
+    /// `from` is left as it is, so another review fetches them again.
+    #[tracing::instrument(skip_all, fields(objects = missing.len()))]
+    pub(super) fn fetch_missing(
+        &self,
+        from: &Repo,
+        remote: String,
+        missing: &[ObjectId],
+    ) -> Result<(), Error> {
+        let fetched = FetchRepo::new(&self.scratch(), from)?;
+        let wants: Vec<String> = missing.iter().map(ToString::to_string).collect();
+        // The remote is told of nothing the clone has: it would take that for whole.
+        fetched
+            .fetch(&remote, &wants, None, None)
+            .and_then(|()| {
+                let from = &fetched.repo().place;
+                self.repo().git.import(self.place(), from, missing)
+            })
+            .map_err(|source| Error::PartialClone {
+                remote,
+                source: Box::new(source),
+            })
+    }
+}
+
+impl Repo {
+    /// Returns the remote that promised a partial clone the objects it lacks, or `None` for a
+    /// clone that is whole.
+    pub(super) fn promisor(&self) -> Result<Option<String>, Error> {
+        let promisors = self
+            .git
+            .config_matching(&self.place, r"^remote\..+\.promisor$")?;
+        Ok(promisors.iter().find_map(|(key, value)| {
+            let name = key.strip_prefix("remote.")?.strip_suffix(".promisor")?;
+            (value == "true").then(|| name.to_owned())
+        }))
+    }
+}
+
 impl Drop for FetchRepo {
     fn drop(&mut self) {
         // Every command that ran in it has exited; a repository left behind only takes space.

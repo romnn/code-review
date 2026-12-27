@@ -1243,7 +1243,7 @@ mod tests {
     }
 
     /// A missing blob in revision 2 surfaces only when revision 2 is consumed, after revision 1
-    /// completes and publishes, preserving the typed [`Error::MissingObject`] in both parallel and
+    /// completes and publishes, preserving the typed [`Error::MissingObjects`] in both parallel and
     /// inline modes.
     #[test]
     fn later_file_failure_surfaces_only_when_consumed_after_earlier_publishes() -> eyre::Result<()>
@@ -1316,9 +1316,14 @@ mod tests {
                 session,
             );
             match result {
-                Err(Error::MissingObject(oid)) => assert_eq!(oid.as_str(), missing_oid),
+                Err(Error::MissingObjects(oids)) => {
+                    assert_eq!(
+                        oids.iter().map(ObjectId::as_str).collect::<Vec<_>>(),
+                        [missing_oid.as_str()]
+                    );
+                }
                 other => panic!(
-                    "expected typed MissingObject for rev 2 (workers={workers}), got {other:?}"
+                    "expected typed MissingObjects for rev 2 (workers={workers}), got {other:?}"
                 ),
             }
             assert_eq!(

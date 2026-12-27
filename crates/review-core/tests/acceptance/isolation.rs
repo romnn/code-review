@@ -2,7 +2,10 @@
 //! live in cr's data, and what a review recorded stays readable whatever happens to the
 //! repository afterwards.
 
-use color_eyre::eyre;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+use color_eyre::eyre::{self, OptionExt as _};
 use googletest::prelude::*;
 use review_core::{Capture, Error, MarkVerdict, Repo, Review, ReviewTarget};
 
@@ -389,43 +392,143 @@ fn a_recorded_history_outlives_the_objects_it_was_read_from() -> eyre::Result<()
     Ok(())
 }
 
-/// A partial clone that lacks an object a snapshot reaches fails naming it, and fetches
-/// nothing.
-#[gtest]
-fn a_partial_clone_reports_the_object_it_lacks() -> eyre::Result<()> {
-    let origin = TestRepo::new()?;
-    origin.write("a.txt", "one\n")?;
-    let base = origin.commit("base")?;
-    origin.write("a.txt", "two\n")?;
-    origin.commit("two")?;
-    origin.git(&["config", "uploadpack.allowFilter", "true"])?;
-    let missing = origin.git(&["rev-parse", &format!("{base}:a.txt")])?;
-    let local = tempfile::tempdir()?;
-    let clone = local.path().join("clone");
-    origin.git(&[
-        "clone",
-        "--quiet",
-        "--filter=blob:none",
-        &format!("file://{}", origin.path().display()),
-        &clone.display().to_string(),
-    ])?;
-    let before = files(&clone.join(".git"))?;
-    let data = tempfile::tempdir()?;
-    let opened = Review::open(
-        data.path(),
-        Repo::discover(&clone)?,
+/// An origin with three versions of a file in a folder, and a clone of it made with some options.
+struct PartialClone {
+    origin: TestRepo,
+    clone: PathBuf,
+    /// The first of the three commits.
+    base: String,
+    _local: tempfile::TempDir,
+}
+
+impl PartialClone {
+    fn new(options: &[&str]) -> eyre::Result<Self> {
+        let origin = TestRepo::new()?;
+        origin.write("src/.gitignore", "*.log\n")?;
+        origin.write("docs/.gitignore", "*.tmp\n")?;
+        origin.write("src/lib.rs", "fn one() {}\n")?;
+        let base = origin.commit("one")?;
+        origin.write("src/lib.rs", "fn two() {}\n")?;
+        origin.commit("two")?;
+        origin.write("src/lib.rs", "fn three() {}\n")?;
+        origin.commit("three")?;
+        origin.git(&["config", "uploadpack.allowFilter", "true"])?;
+        let local = tempfile::tempdir()?;
+        let clone = local.path().join("clone");
+        let url = format!("file://{}", origin.path().display());
+        let into = clone.display().to_string();
+        origin.git(&[&["clone", "--quiet"], options, &[&url, &into]].concat())?;
+        Ok(Self {
+            origin,
+            clone,
+            base,
+            _local: local,
+        })
+    }
+
+    fn open(&self, data: &Path, target: ReviewTarget) -> eyre::Result<Review> {
+        Ok(Review::open(data, Repo::discover(&self.clone)?, target)?)
+    }
+
+    /// The review of two commits whose files the clone has not.
+    fn range(&self) -> ReviewTarget {
         ReviewTarget::Range {
-            base: base.clone(),
-            head: "main".to_owned(),
-        },
-    )?;
+            base: self.base.clone(),
+            head: "main~1".to_owned(),
+        }
+    }
+}
+
+/// A review in a partial clone gets the files and folders the clone lacks from its remote, into
+/// the review's own storage: the clone stays as it was, and a recorded review needs no remote.
+#[gtest]
+fn a_partial_clone_opens_what_it_lacks() -> eyre::Result<()> {
+    for filter in ["--filter=blob:none", "--filter=tree:0"] {
+        let partial = PartialClone::new(&[filter])?;
+        // The checkout's branch starts from the first version.
+        git_in(
+            &partial.clone,
+            &["update-ref", "refs/remotes/origin/main", &partial.base],
+        )?;
+        let before = files(&partial.clone.join(".git"))?;
+        let data = tempfile::tempdir()?;
+        let range = partial.open(data.path(), partial.range())?;
+        let checkout = Review::open_checkout(data.path(), Repo::discover(&partial.clone)?)?;
+        range.refresh()?;
+        checkout.refresh()?;
+        expect_that!(files(&partial.clone.join(".git"))?, eq(&before), "{filter}");
+
+        std::fs::remove_dir_all(partial.origin.path().join(".git"))?;
+        for review in [range, checkout] {
+            std::fs::remove_dir_all(review.dir().root().join("analysis"))?;
+            let review = Review::load(data.path(), review.key())?;
+            let history = review.history()?;
+            let revisions = history.revisions();
+            let recorded = revisions.last().ok_or_eyre("nothing recorded")?;
+            let analysis = review.analyze_recorded(recorded)?;
+            expect_that!(analysis.files.len(), eq(1), "{filter}");
+        }
+    }
+    Ok(())
+}
+
+/// A capture in a partial clone gets what only the index names: here a file in a folder that a
+/// sparse checkout leaves out, as the last commit had it, which `git reset --soft` took back.
+///
+/// Asking which tree is on disk, or what git ignores, gets nothing by itself: the archive stays as
+/// it is, and the answers come once a capture has what they need.
+#[gtest]
+fn a_sparse_partial_clone_captures_its_index() -> eyre::Result<()> {
+    let partial = PartialClone::new(&["--sparse", "--filter=blob:none"])?;
+    git_in(&partial.clone, &["reset", "--quiet", "--soft", "HEAD~1"])?;
+    let before = files(&partial.clone.join(".git"))?;
+    let data = tempfile::tempdir()?;
+    let review = Review::open_checkout(data.path(), Repo::discover(&partial.clone)?)?;
+    let archive = review.snapshots().git_dir().join("objects");
+    let empty = files(&archive)?;
     expect_that!(
-        opened.refresh(),
-        err(matches_pattern!(Error::MissingObject(eq(
-            &review_core::ObjectId::parse(&missing)?
-        ))))
+        review.tree_on_disk(),
+        err(matches_pattern!(Error::MissingObjects(_)))
     );
-    expect_that!(files(&clone.join(".git"))?, eq(&before));
+    expect_that!(review.ignore_rules().read().is_err(), eq(true));
+    expect_that!(files(&archive)?, eq(&empty));
+
+    review.refresh()?;
+    // The working tree is the last commit's.
+    let last = git_in(&partial.clone, &["rev-parse", "origin/main^{tree}"])?;
+    expect_that!(review.tree_on_disk()?.as_str(), eq(last.trim()));
+    let ignored = review.ignore_rules().read()?.ignored([
+        "src/a.log",
+        "src/a.tmp",
+        "docs/a.log",
+        "docs/a.tmp",
+    ])?;
+    let ignored: BTreeSet<&str> = ignored.iter().map(String::as_str).collect();
+    expect_that!(ignored, eq(&BTreeSet::from(["src/a.log", "docs/a.tmp"])));
+    let history = review.history()?;
+    let revisions = history.revisions();
+    let recorded = revisions.last().ok_or_eyre("nothing recorded")?;
+    let recorded = format!("{}^{{tree}}", recorded.head);
+    let recorded = git_in(review.snapshots().git_dir(), &["rev-parse", &recorded])?;
+    expect_that!(recorded.trim(), eq(last.trim()));
+    expect_that!(files(&partial.clone.join(".git"))?, eq(&before));
+    Ok(())
+}
+
+/// A partial clone whose remote is gone says what it needs the remote for.
+#[gtest]
+fn a_partial_clone_without_its_remote_says_so() -> eyre::Result<()> {
+    let partial = PartialClone::new(&["--filter=blob:none"])?;
+    std::fs::remove_dir_all(partial.origin.path().join(".git"))?;
+    let data = tempfile::tempdir()?;
+    let review = partial.open(data.path(), partial.range())?;
+    expect_that!(
+        review.refresh(),
+        err(matches_pattern!(Error::PartialClone {
+            remote: eq("origin"),
+            ..
+        }))
+    );
     Ok(())
 }
 

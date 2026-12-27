@@ -4,6 +4,9 @@
 
 - **The terminal app's log says when and where.** Each line of `review-tui.log` starts with its time
   and the checkout, pull request or range it is about, since every window writes to the same file.
+- **Reviews open in a partial clone.** After `git clone --filter=blob:none`, most reviews failed with
+  `object … is missing from the repository`. `cr` now gets the missing files from the remote, into the
+  review's own data, and leaves your clone as it is.
 - **`cr` can be built with libgit2 instead of running `git`.** `cargo install … --features libgit2`
   builds it in. It is off by default, and the [guide](docs/guide.md#building-from-source) lists what
   libgit2 cannot read.

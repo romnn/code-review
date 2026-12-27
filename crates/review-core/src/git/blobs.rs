@@ -63,7 +63,7 @@ impl BlobReader {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::MissingObject`] when the object does not exist, and an error when the
+    /// Returns [`Error::MissingObjects`] when the object does not exist, and an error when the
     /// object is not a blob or git fails.
     pub fn read(&mut self, oid: &ObjectId) -> Result<Blob, Error> {
         self.blobs.read(oid)
@@ -162,7 +162,7 @@ mod tests {
 
     impl ReadBlobs for Ended {
         fn read(&mut self, oid: &ObjectId) -> Result<Blob, Error> {
-            Err(Error::MissingObject(oid.clone()))
+            Err(Error::MissingObjects(vec![oid.clone()]))
         }
 
         fn is_alive(&self) -> bool {
