@@ -7,6 +7,7 @@ use std::sync::atomic::AtomicBool;
 use super::blobs::BatchReader;
 use super::check::BatchCheck;
 use super::ignore::IgnoreCheck;
+use super::read::Reached;
 use super::{InstalledGit, capture, import};
 use crate::error::Error;
 use crate::git::blobs::{ReadBlobs, SizeBlobs};
@@ -119,6 +120,11 @@ impl Git for InstalledGit {
 
     fn missing(&self, place: &Place, oids: &[ObjectId]) -> Result<Vec<ObjectId>, Error> {
         self.at(place).missing(oids)
+    }
+
+    fn lacking(&self, place: &Place, roots: &[ObjectId]) -> Result<Vec<ObjectId>, Error> {
+        let Reached { lacking, .. } = self.at(place).reached(roots)?;
+        Ok(lacking)
     }
 
     fn blob_size(&self, place: &Place, oid: &ObjectId) -> Result<u64, Error> {

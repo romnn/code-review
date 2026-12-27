@@ -1,5 +1,6 @@
 //! Copying objects from one repository into another.
 
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::io::Write;
 use std::path::Path;
@@ -24,6 +25,20 @@ impl Libgit2 {
         let mut objects = closure(&from, roots, &|_| false)?;
         objects.retain(|object| !odb.exists(object.id));
         copy(&to, &from, &objects)
+    }
+
+    pub(super) fn lacking_at(place: &Place, roots: &[ObjectId]) -> Result<Vec<ObjectId>, Error> {
+        let repo = open(place)?;
+        let odb = repo.odb().map_err(failed("open the objects"))?;
+        let lacking = RefCell::new(Vec::new());
+        closure(&repo, roots, &|id| {
+            let absent = !odb.exists(id);
+            if absent {
+                lacking.borrow_mut().push(id);
+            }
+            absent
+        })?;
+        lacking.into_inner().into_iter().map(object_id).collect()
     }
 
     pub(super) fn verify_at(place: &Place, roots: &[ObjectId]) -> Result<(), Error> {

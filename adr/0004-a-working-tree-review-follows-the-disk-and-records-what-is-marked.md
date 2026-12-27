@@ -96,8 +96,9 @@ processes left behind.
   changes nothing.
   Recorded snapshots are pinned by `refs/snap/<id>` in the archive; a capture stays for as long
   as anything holds the review's lease.
-  An object the reviewed repository lacks, as in a partial clone or after it collected one
-  during an import, fails the capture or the recording, naming it.
+  An object the reviewed repository lacks, as after it collected one during an import, fails the
+  capture or the recording, naming it.
+  What a partial clone lacks comes from its remote first, straight into the review's data.
 - **The archive keeps every recorded snapshot until the review is dropped, and nothing else
   longer than something needs it.**
   Nothing expires: a recorded revision stays readable, so review state carries along every

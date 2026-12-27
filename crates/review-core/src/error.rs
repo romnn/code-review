@@ -63,6 +63,15 @@ pub enum Error {
     /// An object needed for analysis is not in the repository.
     #[error("object {0} is missing from the repository")]
     MissingObject(ObjectId),
+    /// The remote of a partial clone did not give objects the clone lacks.
+    #[error("this partial clone lacks files the review needs, and cannot get them from {remote}")]
+    PartialClone {
+        /// The remote's name.
+        remote: String,
+        /// Why not.
+        #[source]
+        source: Box<Error>,
+    },
     /// The two snapshots share no history, or the shallow clone could not be deepened to find it.
     #[error("no merge base between {target} and {head}")]
     NoMergeBase {

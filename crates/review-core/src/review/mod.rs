@@ -912,6 +912,7 @@ impl Review {
                     // a partial or a damaged one, which only git finds out.
                     Err(
                         err @ (Error::MissingObject(_)
+                        | Error::PartialClone { .. }
                         | Error::NoMergeBase { .. }
                         | Error::CommandFailed { .. }),
                     ) => {
@@ -978,7 +979,7 @@ impl Review {
             .import(&self.repo, &[input.base.clone(), input.head.clone()])
         {
             Ok(()) => Ok(Some(input)),
-            Err(Error::MissingObject(_)) => Ok(None),
+            Err(Error::MissingObject(_) | Error::PartialClone { .. }) => Ok(None),
             Err(err) => Err(err),
         }
     }

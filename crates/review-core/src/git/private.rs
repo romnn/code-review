@@ -117,7 +117,8 @@ impl PrivateRepo {
     }
 
     /// Makes `roots` and everything they reach but a commit's parents present, copying what
-    /// is missing from `from` in one pack.
+    /// is missing from `from` in one pack, and what `from` lacks as a partial clone from its
+    /// remote.
     ///
     /// A pack becomes visible as a whole, so a commit or a tree here always has everything it
     /// reaches, and a root already here is taken as whole: an import cut short leaves only a
@@ -126,9 +127,28 @@ impl PrivateRepo {
     /// # Errors
     ///
     /// Returns [`Error::MissingObject`] when `from` lacks an object, as after a garbage
-    /// collection or in a partial clone, and an error when git fails.
+    /// collection, [`Error::PartialClone`] when its remote does not give what it lacks as a
+    /// partial clone, and an error when git fails.
     pub(crate) fn import(&self, from: &Repo, roots: &[ObjectId]) -> Result<(), Error> {
-        self.repo.git.import(self.place(), &from.place, roots)
+        let import = || self.repo.git.import(self.place(), &from.place, roots);
+        self.with_lacking(from, &|| roots.to_vec(), import)
+    }
+
+    /// Does `take`, which takes the `roots` and everything they reach but a commit's parents from
+    /// `from`, again whenever it found an object missing that this could fetch.
+    pub(super) fn with_lacking<T>(
+        &self,
+        from: &Repo,
+        roots: &dyn Fn() -> Vec<ObjectId>,
+        take: impl Fn() -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        loop {
+            match take() {
+                // A clone that lacks trees learns only from those what else it lacks.
+                Err(Error::MissingObject(_)) if self.fetch_lacking(from, &roots())? => {}
+                taken => return taken,
+            }
+        }
     }
 
     /// Makes everything `roots` reach but a commit's parents present, as [`Self::import`] does,

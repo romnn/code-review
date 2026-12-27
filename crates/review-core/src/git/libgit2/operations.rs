@@ -122,6 +122,10 @@ impl Git for Libgit2 {
         Self::missing_at(place, oids)
     }
 
+    fn lacking(&self, place: &Place, roots: &[ObjectId]) -> Result<Vec<ObjectId>, Error> {
+        Self::lacking_at(place, roots)
+    }
+
     fn blob_size(&self, place: &Place, oid: &ObjectId) -> Result<u64, Error> {
         Self::blob_size_at(place, oid)
     }

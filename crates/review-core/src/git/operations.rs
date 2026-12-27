@@ -86,6 +86,9 @@ pub(super) trait Git: std::fmt::Debug + Send + Sync + RefUnwindSafe {
 
     // Objects and trees
     fn missing(&self, place: &Place, oids: &[ObjectId]) -> Result<Vec<ObjectId>, Error>;
+    /// Returns what the repository lacks of `roots` and everything they reach but a commit's
+    /// parents, as far as the objects it has name it.
+    fn lacking(&self, place: &Place, roots: &[ObjectId]) -> Result<Vec<ObjectId>, Error>;
     fn blob_size(&self, place: &Place, oid: &ObjectId) -> Result<u64, Error>;
     fn read_blobs(&self, place: &Place) -> Result<Box<dyn ReadBlobs>, Error>;
     fn size_blobs(&self, place: &Place) -> Result<Box<dyn SizeBlobs>, Error>;

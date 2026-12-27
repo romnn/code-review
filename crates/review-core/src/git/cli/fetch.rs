@@ -30,16 +30,18 @@ impl Cli<'_> {
             "--no-write-commit-graph",
             "--no-filter",
             "--refmap=",
+            // A partial clone can lack more objects than a command line has room for.
+            "--stdin",
         ]
         .into_iter()
         .map(str::to_owned)
         .chain(deepen.map(|commits| format!("--deepen={commits}")))
         .collect();
         args.push(remote.to_owned());
-        args.extend(refspecs.iter().cloned());
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let mut command = self.git();
         self.place.policy.prepare_remote(&mut command);
-        Self::run_command(command, args)?;
+        Self::run_command_with_input(command, &args, refspecs.join("\n").as_bytes(), &[0])?;
         Ok(())
     }
 

@@ -25,6 +25,12 @@ impl DiffRenames {
     }
 }
 
+/// What some roots reach, by whether the repository has it.
+pub(super) struct Reached {
+    pub present: Vec<ObjectId>,
+    pub lacking: Vec<ObjectId>,
+}
+
 impl Cli<'_> {
     pub(super) fn current_common_dir(&self) -> Result<PathBuf, Error> {
         self.run_text(["rev-parse", "--path-format=absolute", "--git-common-dir"])
@@ -112,11 +118,22 @@ impl Cli<'_> {
     /// git fails.
     #[tracing::instrument(name = "git_closure", skip_all, fields(roots = roots.len()))]
     pub(super) fn closure(&self, roots: &[ObjectId]) -> Result<Vec<ObjectId>, Error> {
-        if roots.is_empty() {
-            return Ok(Vec::new());
+        let Reached { present, lacking } = self.reached(roots)?;
+        match lacking.into_iter().next() {
+            Some(missing) => Err(Error::MissingObject(missing)),
+            None => Ok(present),
         }
-        if let Some(missing) = self.missing(roots)?.into_iter().next() {
-            return Err(Error::MissingObject(missing));
+    }
+
+    /// Finds every object `roots` reach, themselves included, but a commit's parents; when it
+    /// lacks any root, those are all it finds.
+    pub(super) fn reached(&self, roots: &[ObjectId]) -> Result<Reached, Error> {
+        let mut reached = Reached {
+            present: Vec::new(),
+            lacking: self.missing(roots)?,
+        };
+        if roots.is_empty() || !reached.lacking.is_empty() {
+            return Ok(reached);
         }
         let input = object_lines(roots);
         let output = self.run_with_input(
@@ -131,16 +148,14 @@ impl Cli<'_> {
             &[0],
         )?;
         // `<object> [<path>]`, or `?<object>` for one the repository lacks.
-        String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .map(|line| {
-                let first = line.split(' ').next().unwrap_or_default();
-                match first.strip_prefix('?') {
-                    Some(missing) => Err(Error::MissingObject(ObjectId::parse(missing)?)),
-                    None => Ok(ObjectId::parse(first)?),
-                }
-            })
-            .collect()
+        for line in String::from_utf8_lossy(&output.stdout).lines() {
+            let first = line.split(' ').next().unwrap_or_default();
+            match first.strip_prefix('?') {
+                Some(missing) => reached.lacking.push(ObjectId::parse(missing)?),
+                None => reached.present.push(ObjectId::parse(first)?),
+            }
+        }
+        Ok(reached)
     }
 
     /// Returns the hash algorithm of the repository's objects, `sha1` or `sha256`.

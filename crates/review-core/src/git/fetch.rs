@@ -136,6 +136,54 @@ impl FetchRepo {
     }
 }
 
+impl PrivateRepo {
+    /// Fetches what `roots` reach but a commit's parents and neither this repository nor `from`
+    /// has, when `from` is a partial clone; returns whether it fetched anything.
+    ///
+    /// `from` is left as it is, so this fetches the same again for another review.
+    #[tracing::instrument(skip_all)]
+    pub(super) fn fetch_lacking(&self, from: &Repo, roots: &[ObjectId]) -> Result<bool, Error> {
+        let Some(remote) = from.promisor()? else {
+            return Ok(false);
+        };
+        // A root that is here has everything it reaches here.
+        let roots = self.repo().missing(roots)?;
+        let lacking = from.git.lacking(&from.place, &roots)?;
+        let lacking = self.repo().missing(&lacking)?;
+        if lacking.is_empty() {
+            return Ok(false);
+        }
+        let wants: Vec<String> = lacking.iter().map(ToString::to_string).collect();
+        let fetched = FetchRepo::new(&self.scratch(), from)?;
+        // The remote is told of nothing the clone has: it would take that for whole.
+        fetched
+            .fetch(&remote, &wants, None, None)
+            .and_then(|()| {
+                let from = &fetched.repo().place;
+                self.repo().git.import(self.place(), from, &lacking)
+            })
+            .map_err(|source| Error::PartialClone {
+                remote,
+                source: Box::new(source),
+            })?;
+        Ok(true)
+    }
+}
+
+impl Repo {
+    /// Returns the remote that promised a partial clone the objects it lacks, or `None` for a
+    /// clone that is whole.
+    fn promisor(&self) -> Result<Option<String>, Error> {
+        let promisors = self
+            .git
+            .config_matching(&self.place, r"^remote\..+\.promisor$")?;
+        Ok(promisors.iter().find_map(|(key, value)| {
+            let name = key.strip_prefix("remote.")?.strip_suffix(".promisor")?;
+            (value == "true").then(|| name.to_owned())
+        }))
+    }
+}
+
 impl Drop for FetchRepo {
     fn drop(&mut self) {
         // Every command that ran in it has exited; a repository left behind only takes space.

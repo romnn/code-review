@@ -192,9 +192,11 @@ kinds of git command run:
   to prompt (`Repo::forbid_prompts`), which runs them without the terminal or the console and
   asks no askpass helper; review-tui does, since a prompt would draw on the terminal it draws
   on.
-- Partial clones: no command fetches the objects a partial clone lacks, so a review that needs a
-  missing blob fails with the object it misses rather than reaching the network behind the
-  reviewer's back; so does an import during which the reviewed repository collected an object.
+- Partial clones: git never fetches an object on its own while the engine reads one. An import that
+  finds objects missing lists all the snapshot lacks and fetches them at once from the remote the
+  clone names as their source, into a transient repository and from there into the archive, so the
+  clone stays as it is. Without that remote the review fails and says so (`Error::PartialClone`). In a
+  whole clone, an import during which it collected an object fails with the object it misses.
   Once imported, a snapshot stays readable in the archive whatever the reviewed repository does,
   for analysis and browsing alike.
 

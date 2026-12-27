@@ -10,7 +10,7 @@ use git2::{
     AutotagOption, Direction, FetchOptions, Oid, ProxyOptions, Remote, RemoteCallbacks, Repository,
 };
 
-use super::import::write_pack;
+use super::import::{closure, write_pack};
 use super::{
     Libgit2, failed, found, login, object_id, oid, open, open_history, refused, settings, ssh,
 };
@@ -203,13 +203,14 @@ impl<'repo> Target<'repo> {
 }
 
 /// Copies the whole history of what `refspecs` name from the repository in the folder `from`
-/// into `to`, which libgit2 itself cannot do for a commit or a shallow history.
+/// into `to`, which libgit2 itself cannot do for an object or a shallow history.
 fn copy_from_folder(to: &Repository, from: &Path, refspecs: &[String]) -> Result<(), Error> {
     let what = "copy from another repository";
     let from = Repository::open(from).map_err(failed(what))?;
     let odb = to.odb().map_err(failed(what))?;
     let mut walk = from.revwalk().map_err(failed(what))?;
     let mut moved = Vec::new();
+    let mut parts = Vec::new();
     for refspec in refspecs {
         let refspec = refspec.strip_prefix('+').unwrap_or(refspec);
         let (source, target) = match refspec.split_once(':') {
@@ -220,6 +221,11 @@ fn copy_from_folder(to: &Repository, from: &Path, refspecs: &[String]) -> Result
             Ok(id) => id,
             Err(_) => from.refname_to_id(source).map_err(failed(what))?,
         };
+        if from.find_commit(id).is_err() {
+            // A tree or a file that a partial clone lacks.
+            parts.push(object_id(id)?);
+            continue;
+        }
         walk.push(id).map_err(failed(what))?;
         moved.extend(target.map(|target| (target.to_owned(), id)));
     }
@@ -231,6 +237,10 @@ fn copy_from_folder(to: &Repository, from: &Path, refspecs: &[String]) -> Result
             pack.insert_commit(id).map_err(failed(what))?;
             missing = true;
         }
+    }
+    for part in closure(&from, &parts, &|id| odb.exists(id))? {
+        pack.insert_object(part.id, None).map_err(failed(what))?;
+        missing = true;
     }
     if missing {
         write_pack(to, &mut pack)?;
