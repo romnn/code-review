@@ -13,7 +13,7 @@ use super::files::{os_path, read_rules, without_mark};
 use super::pattern::matcher;
 use super::scan::{Tracked, is_left_out};
 use super::settings::users_file;
-use super::{failed, found, object_id, refused};
+use super::{failed, refused};
 use crate::error::Error;
 use crate::git::ignore::JudgeIgnored;
 use crate::git::operations::Place;
@@ -70,26 +70,18 @@ impl Excludes {
             }
         }
         let sparse = config.get_bool("core.sparsecheckout").unwrap_or(false);
-        let mut lacking = Vec::new();
         for entry in index.iter() {
             let folder = entry.path.strip_suffix(b".gitignore");
             let on_disk = || work_tree.join(os_path(&entry.path)).symlink_metadata();
             if let Some(folder) = folder.filter(|path| path.is_empty() || path.ends_with(b"/"))
                 && is_left_out(&entry, sparse, on_disk().is_ok())
             {
-                let Some(blob) = found(clone.find_blob(entry.id), what)? else {
-                    lacking.push(object_id(entry.id)?);
-                    continue;
-                };
+                let blob = clone.find_blob(entry.id).map_err(failed(what))?;
                 let rules = excludes.rules(without_mark(blob.content()), folder.len())?;
                 excludes.left_out.insert(folder.to_vec(), rules);
             }
         }
-        if lacking.is_empty() {
-            Ok(excludes)
-        } else {
-            Err(Error::MissingObjects(lacking))
-        }
+        Ok(excludes)
     }
 
     /// The rules that hold in the working tree's root, the stronger last.

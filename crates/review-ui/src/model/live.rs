@@ -315,9 +315,9 @@ pub(crate) struct Live {
     again: Option<PendingCapture>,
     /// The newest capture that waits for the reviewer.
     waiting: Option<Box<Captured>>,
-    /// Whether the window said cr's data is full since the last capture that showed, so it
-    /// says so once.
-    full: bool,
+    /// Whether the window said why nothing can be captured since the last capture that showed,
+    /// so it says so once.
+    stuck: bool,
     /// Whether the watch's trouble was logged already, so it is logged once.
     troubled: bool,
     /// When the watched tree was last walked, by the watch's start or a periodic capture.
@@ -576,8 +576,14 @@ pub(super) enum Missed {
     Superseded,
     /// Git is busy in the checkout.
     Busy(Busy),
-    /// cr's data is full, so nothing was captured; the message says to drop reviews.
-    Full(String),
+    /// Nothing can be captured until the reviewer does something about it.
+    Stuck {
+        /// What the status line says: that cr's data is full, or which remote a partial clone
+        /// needs.
+        says: String,
+        /// The same with its causes, for the log.
+        why: String,
+    },
     /// What the review was read from was replaced.
     Replaced(Replaced),
     /// The capture failed, for this reason.
@@ -979,7 +985,7 @@ impl Model {
                 let Some(live) = &mut self.live else {
                     return;
                 };
-                live.full = false;
+                live.stuck = false;
                 if captured.observed < live.observed {
                     live.updating = true;
                     if !live.stirring {
@@ -1012,11 +1018,14 @@ impl Model {
             Err(Missed::Busy(busy)) => live.busy = Some(busy),
             // What shows stays, and the status line says why nothing new does, once and whenever
             // the reviewer asks.
-            Err(Missed::Full(full)) => {
+            Err(Missed::Stuck { says, why }) => {
                 // The capture the reviewer asked for may still follow this one.
                 let asked = again.is_none() && std::mem::take(&mut live.asked);
-                if !std::mem::replace(&mut live.full, true) || asked {
-                    self.fail(full);
+                if !std::mem::replace(&mut live.stuck, true) || asked {
+                    self.fail(says);
+                    self.effect(Effect::Log(format!(
+                        "could not capture the working tree: {why}"
+                    )));
                 }
             }
             Err(Missed::Replaced(replaced)) => {
@@ -1617,8 +1626,15 @@ fn live_capture(
             .map_err(|err| {
                 if let Some(replaced) = replaced(&err) {
                     Missed::Replaced(replaced)
-                } else if matches!(err, review_core::Error::StorageFull { .. }) {
-                    Missed::Full(err.to_string())
+                } else if matches!(
+                    err,
+                    review_core::Error::StorageFull { .. }
+                        | review_core::Error::PartialClone { .. }
+                ) {
+                    Missed::Stuck {
+                        says: err.to_string(),
+                        why: causes(&err),
+                    }
                 } else {
                     Missed::Failed(causes(&err))
                 }

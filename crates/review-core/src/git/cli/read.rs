@@ -112,41 +112,40 @@ impl Cli<'_> {
     /// git fails.
     #[tracing::instrument(name = "git_closure", skip_all, fields(roots = roots.len()))]
     pub(super) fn closure(&self, roots: &[ObjectId]) -> Result<Vec<ObjectId>, Error> {
-        let mut lacking = self.missing(roots)?;
-        let mut roots = roots.to_vec();
-        if !lacking.is_empty() {
-            // Git lists nothing at all when it is given an object that is missing.
-            let lacking: HashSet<&ObjectId> = lacking.iter().collect();
-            roots.retain(|root| !lacking.contains(root));
-        }
-        if roots.is_empty() && lacking.is_empty() {
-            return Ok(Vec::new());
-        }
-        let input = object_lines(&roots);
-        let output = self.run_with_input(
-            &[
-                "rev-list",
-                "--objects",
-                "--no-walk=unsorted",
-                "--missing=print",
-                "--stdin",
-            ],
-            input.as_bytes(),
-            &[0],
-        )?;
-        // `<object> [<path>]`, or `?<object>` for one the repository lacks.
+        let mut missing = self.missing(roots)?;
+        let absent: HashSet<&ObjectId> = missing.iter().collect();
+        // Git lists nothing at all when it is given an object that is missing.
+        let present: Vec<ObjectId> = roots
+            .iter()
+            .filter(|root| !absent.contains(root))
+            .cloned()
+            .collect();
         let mut reached = Vec::new();
-        for line in String::from_utf8_lossy(&output.stdout).lines() {
-            let first = line.split(' ').next().unwrap_or_default();
-            match first.strip_prefix('?') {
-                Some(missing) => lacking.push(ObjectId::parse(missing)?),
-                None => reached.push(ObjectId::parse(first)?),
+        if !present.is_empty() {
+            let output = self.run_with_input(
+                &[
+                    "rev-list",
+                    "--objects",
+                    "--no-walk=unsorted",
+                    "--missing=print",
+                    "--stdin",
+                ],
+                object_lines(&present).as_bytes(),
+                &[0],
+            )?;
+            // `<object> [<path>]`, or `?<object>` for one the repository lacks.
+            for line in String::from_utf8_lossy(&output.stdout).lines() {
+                let object = line.split(' ').next().unwrap_or_default();
+                match object.strip_prefix('?') {
+                    Some(object) => missing.push(ObjectId::parse(object)?),
+                    None => reached.push(ObjectId::parse(object)?),
+                }
             }
         }
-        if lacking.is_empty() {
+        if missing.is_empty() {
             Ok(reached)
         } else {
-            Err(Error::MissingObjects(lacking))
+            Err(Error::MissingObjects(missing))
         }
     }
 

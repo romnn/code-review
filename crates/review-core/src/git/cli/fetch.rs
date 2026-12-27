@@ -17,7 +17,8 @@ impl Cli<'_> {
         if let Some(source) = borrow {
             self.borrow(source)?;
         }
-        let mut args: Vec<String> = [
+        let deepen = deepen.map(|commits| format!("--deepen={commits}"));
+        let mut args = vec![
             "-c",
             "fetch.unpackLimit=1",
             "-c",
@@ -25,6 +26,7 @@ impl Cli<'_> {
             "fetch",
             "--quiet",
             "--no-tags",
+            "--no-prune-tags",
             "--no-write-fetch-head",
             "--no-recurse-submodules",
             "--no-write-commit-graph",
@@ -32,13 +34,9 @@ impl Cli<'_> {
             "--refmap=",
             // A partial clone can lack more objects than a command line has room for.
             "--stdin",
-        ]
-        .into_iter()
-        .map(str::to_owned)
-        .chain(deepen.map(|commits| format!("--deepen={commits}")))
-        .collect();
-        args.push(remote.to_owned());
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        ];
+        args.extend(deepen.as_deref());
+        args.push(remote);
         let mut command = self.git();
         self.place.policy.prepare_remote(&mut command);
         Self::run_command_with_input(command, &args, refspecs.join("\n").as_bytes(), &[0])?;

@@ -53,7 +53,7 @@ pub(super) fn closure(
     let odb = repo.odb().map_err(failed("open the objects"))?;
     let mut seen = HashSet::new();
     let mut objects = Vec::new();
-    let mut lacking = Vec::new();
+    let mut missing = Vec::new();
     let mut next: Vec<Reached> = Vec::new();
     for root in roots {
         next.push(Reached {
@@ -69,7 +69,7 @@ pub(super) fn closure(
         }
         let id = object_id(object.id)?;
         let Some((_, kind)) = found(odb.read_header(object.id), what)? else {
-            lacking.push(id);
+            missing.push(id);
             continue;
         };
         match kind {
@@ -109,10 +109,10 @@ pub(super) fn closure(
         }
         objects.push(object);
     }
-    if lacking.is_empty() {
+    if missing.is_empty() {
         Ok(objects)
     } else {
-        Err(Error::MissingObjects(lacking))
+        Err(Error::MissingObjects(missing))
     }
 }
 

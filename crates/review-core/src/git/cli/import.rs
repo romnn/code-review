@@ -21,6 +21,7 @@ pub(super) fn import(to: Cli<'_>, from: Cli<'_>, roots: &[ObjectId]) -> Result<(
     if roots.is_empty() {
         return Ok(());
     }
+    let from = to.beside(from);
     let unique = deduplicate(roots);
     if is_empty_object_db(to) {
         let objects = from.closure(&unique)?;
@@ -217,14 +218,14 @@ fn missing_closure(
     let mut seen: HashSet<ObjectId> = missing_roots.iter().cloned().collect();
     let mut frontier: Vec<ObjectId> = missing_roots.to_vec();
     let mut needed: Vec<ObjectId> = Vec::new();
-    let mut lacking: Vec<ObjectId> = Vec::new();
+    let mut missing: Vec<ObjectId> = Vec::new();
 
     while !frontier.is_empty() {
         let kinds = from_check.types(&frontier)?;
         let mut candidates: Vec<ObjectId> = Vec::new();
         for (oid, kind) in frontier.into_iter().zip(kinds) {
             let Some(kind) = kind else {
-                lacking.push(oid);
+                missing.push(oid);
                 continue;
             };
             needed.push(oid.clone());
@@ -261,10 +262,10 @@ fn missing_closure(
             .filter_map(|(oid, kind)| kind.is_none().then_some(oid))
             .collect();
     }
-    if lacking.is_empty() {
+    if missing.is_empty() {
         Ok(needed)
     } else {
-        Err(Error::MissingObjects(lacking))
+        Err(Error::MissingObjects(missing))
     }
 }
 
@@ -538,7 +539,7 @@ mod tests {
         // A missing object in the source fails loudly with `Error::MissingObjects`.
         let ghost = ObjectId::parse(&"ab".repeat(20))?;
         let err = private.import(&source, std::slice::from_ref(&ghost));
-        assert!(matches!(err, Err(Error::MissingObjects(lacking)) if lacking == [ghost]));
+        assert!(matches!(err, Err(Error::MissingObjects(missing)) if missing == [ghost]));
         Ok(())
     }
 

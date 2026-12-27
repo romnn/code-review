@@ -7,7 +7,8 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use git2::{
-    AutotagOption, Direction, FetchOptions, Oid, ProxyOptions, Remote, RemoteCallbacks, Repository,
+    AutotagOption, Direction, FetchOptions, ObjectType, Oid, ProxyOptions, Remote, RemoteCallbacks,
+    Repository,
 };
 
 use super::import::{closure, write_pack};
@@ -208,6 +209,7 @@ fn copy_from_folder(to: &Repository, from: &Path, refspecs: &[String]) -> Result
     let what = "copy from another repository";
     let from = Repository::open(from).map_err(failed(what))?;
     let odb = to.odb().map_err(failed(what))?;
+    let theirs = from.odb().map_err(failed(what))?;
     let mut walk = from.revwalk().map_err(failed(what))?;
     let mut moved = Vec::new();
     let mut parts = Vec::new();
@@ -221,8 +223,9 @@ fn copy_from_folder(to: &Repository, from: &Path, refspecs: &[String]) -> Result
             Ok(id) => id,
             Err(_) => from.refname_to_id(source).map_err(failed(what))?,
         };
-        if from.find_commit(id).is_err() {
-            // A tree or a file that a partial clone lacks.
+        // A partial clone asks for trees and files by themselves.
+        let (_, kind) = theirs.read_header(id).map_err(failed(what))?;
+        if matches!(kind, ObjectType::Tree | ObjectType::Blob) {
             parts.push(object_id(id)?);
             continue;
         }

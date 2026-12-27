@@ -65,7 +65,7 @@ pub enum Error {
     #[error("{} missing from the repository", missing(.0))]
     MissingObjects(Vec<ObjectId>),
     /// The remote of a partial clone did not give objects the clone lacks.
-    #[error("this partial clone lacks files the review needs, and cannot get them from {remote}")]
+    #[error("cannot get the files this partial clone lacks from {remote}")]
     PartialClone {
         /// The remote's name.
         remote: String,

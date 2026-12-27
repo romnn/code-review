@@ -177,6 +177,7 @@ impl Scratch {
         Cli {
             version: self.version,
             place: &self.place,
+            beside: None,
         }
     }
 

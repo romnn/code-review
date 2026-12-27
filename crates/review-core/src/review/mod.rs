@@ -912,7 +912,6 @@ impl Review {
                     // a partial or a damaged one, which only git finds out.
                     Err(
                         err @ (Error::MissingObjects(_)
-                        | Error::PartialClone { .. }
                         | Error::NoMergeBase { .. }
                         | Error::CommandFailed { .. }),
                     ) => {

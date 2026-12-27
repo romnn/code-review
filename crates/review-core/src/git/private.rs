@@ -130,27 +130,27 @@ impl PrivateRepo {
     /// collection, [`Error::PartialClone`] when its remote does not give what it lacks as a
     /// partial clone, and an error when git fails.
     pub(crate) fn import(&self, from: &Repo, roots: &[ObjectId]) -> Result<(), Error> {
-        self.with_lacking(from, || {
+        self.retry_after_fetch(from, || {
             self.repo.git.import(self.place(), &from.place, roots)
         })
     }
 
-    /// Does `take`, which copies objects from `from`, and if those of a partial clone are not all
-    /// there, fetches the others from its remote and does it again.
-    pub(super) fn with_lacking<T>(
+    /// Does `copy`, which copies objects from `from`, and does it again once it found some missing
+    /// that `from` lacks as a partial clone and its remote has.
+    pub(super) fn retry_after_fetch<T>(
         &self,
         from: &Repo,
-        take: impl Fn() -> Result<T, Error>,
+        copy: impl Fn() -> Result<T, Error>,
     ) -> Result<T, Error> {
-        match take() {
-            Err(Error::MissingObjects(lacking)) => match from.promisor()? {
+        match copy() {
+            Err(Error::MissingObjects(missing)) => match from.promisor()? {
                 Some(remote) => {
-                    self.fetch_lacking(from, remote, &lacking)?;
-                    take()
+                    self.fetch_missing(from, remote, &missing)?;
+                    copy()
                 }
-                None => Err(Error::MissingObjects(lacking)),
+                None => Err(Error::MissingObjects(missing)),
             },
-            taken => taken,
+            done => done,
         }
     }
 

@@ -137,24 +137,24 @@ impl FetchRepo {
 }
 
 impl PrivateRepo {
-    /// Fetches `lacking`, which the partial clone `from` lacks, from its remote `remote`.
+    /// Fetches `missing`, which the partial clone `from` lacks, from its remote `remote`.
     ///
     /// `from` is left as it is, so another review fetches them again.
-    #[tracing::instrument(skip_all, fields(objects = lacking.len()))]
-    pub(super) fn fetch_lacking(
+    #[tracing::instrument(skip_all, fields(objects = missing.len()))]
+    pub(super) fn fetch_missing(
         &self,
         from: &Repo,
         remote: String,
-        lacking: &[ObjectId],
+        missing: &[ObjectId],
     ) -> Result<(), Error> {
         let fetched = FetchRepo::new(&self.scratch(), from)?;
-        let wants: Vec<String> = lacking.iter().map(ToString::to_string).collect();
+        let wants: Vec<String> = missing.iter().map(ToString::to_string).collect();
         // The remote is told of nothing the clone has: it would take that for whole.
         fetched
             .fetch(&remote, &wants, None, None)
             .and_then(|()| {
                 let from = &fetched.repo().place;
-                self.repo().git.import(self.place(), from, lacking)
+                self.repo().git.import(self.place(), from, missing)
             })
             .map_err(|source| Error::PartialClone {
                 remote,
@@ -166,8 +166,6 @@ impl PrivateRepo {
 impl Repo {
     /// Returns the remote that promised a partial clone the objects it lacks, or `None` for a
     /// clone that is whole.
-    ///
-    /// What was fetched beside a clone and borrows its objects has that of the clone.
     pub(super) fn promisor(&self) -> Result<Option<String>, Error> {
         let promisors = self
             .git

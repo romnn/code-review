@@ -8014,9 +8014,10 @@ fn a_full_data_directory_says_so_once() {
     let dir = tempfile::tempdir().unwrap();
     let (mut host, repo) = live_host(dir.path());
     let full = || {
-        Err(super::live::Missed::Full(
-            "storage full: run `cr drop`".to_owned(),
-        ))
+        Err(super::live::Missed::Stuck {
+            says: "storage full: run `cr drop`".to_owned(),
+            why: "storage full: run `cr drop`".to_owned(),
+        })
     };
     let shown = host.model().view().map(|view| view.number());
 

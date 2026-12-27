@@ -124,7 +124,7 @@ impl PrivateRepo {
             head,
             filtered,
             unreadable,
-        } = self.with_lacking(source, || {
+        } = self.retry_after_fetch(source, || {
             self.repo()
                 .git
                 .capture(self.place(), &source.place, Objects::Private, extra_roots)
@@ -181,17 +181,16 @@ impl PrivateRepo {
     /// Returns the tree a [`capture_worktree`](Self::capture_worktree) of `source` would record
     /// now, writing no commit and nothing into this repository: what it imports and writes goes
     /// with the directory it works in.
-    /// Only what a partial clone lacks stays here, so that the next capture need not fetch it.
+    /// It fetches nothing either, so what a partial clone lacks is missing until a capture got it.
     ///
     /// # Errors
     ///
     /// Returns the errors of [`Self::capture_worktree`].
     pub(crate) fn capture_tree(&self, source: &Repo) -> Result<ObjectId, Error> {
-        let captured = self.with_lacking(source, || {
+        let captured =
             self.repo()
                 .git
-                .capture(self.place(), &source.place, Objects::Disposable, &[])
-        })?;
+                .capture(self.place(), &source.place, Objects::Disposable, &[])?;
         Ok(captured.tree)
     }
 }

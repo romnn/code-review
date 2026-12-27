@@ -2,6 +2,7 @@
 //! live in cr's data, and what a review recorded stays readable whatever happens to the
 //! repository afterwards.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use color_eyre::eyre::{self, OptionExt as _};
@@ -375,7 +376,7 @@ fn a_recorded_history_outlives_the_objects_it_was_read_from() -> eyre::Result<()
     Ok(())
 }
 
-/// An origin with three versions of a file in a folder, and a clone of it made with `filter`.
+/// An origin with three versions of a file in a folder, and a clone of it made with some options.
 struct PartialClone {
     origin: TestRepo,
     clone: PathBuf,
@@ -385,12 +386,10 @@ struct PartialClone {
 }
 
 impl PartialClone {
-    fn new(filter: &str) -> eyre::Result<Self> {
+    fn new(options: &[&str]) -> eyre::Result<Self> {
         let origin = TestRepo::new()?;
-        for folder in ["src", "docs"] {
-            origin.write(&format!("{folder}/.gitignore"), "*.log\n")?;
-            origin.write(&format!("{folder}/.gitattributes"), "*.md text\n")?;
-        }
+        origin.write("src/.gitignore", "*.log\n")?;
+        origin.write("docs/.gitignore", "*.tmp\n")?;
         origin.write("src/lib.rs", "fn one() {}\n")?;
         let base = origin.commit("one")?;
         origin.write("src/lib.rs", "fn two() {}\n")?;
@@ -400,13 +399,9 @@ impl PartialClone {
         origin.git(&["config", "uploadpack.allowFilter", "true"])?;
         let local = tempfile::tempdir()?;
         let clone = local.path().join("clone");
-        origin.git(&[
-            "clone",
-            "--quiet",
-            filter,
-            &format!("file://{}", origin.path().display()),
-            &clone.display().to_string(),
-        ])?;
+        let url = format!("file://{}", origin.path().display());
+        let into = clone.display().to_string();
+        origin.git(&[&["clone", "--quiet"], options, &[&url, &into]].concat())?;
         Ok(Self {
             origin,
             clone,
@@ -433,7 +428,7 @@ impl PartialClone {
 #[gtest]
 fn a_partial_clone_opens_what_it_lacks() -> eyre::Result<()> {
     for filter in ["--filter=blob:none", "--filter=tree:0"] {
-        let partial = PartialClone::new(filter)?;
+        let partial = PartialClone::new(&[filter])?;
         // The checkout's branch starts from the first version.
         git_in(
             &partial.clone,
@@ -461,42 +456,53 @@ fn a_partial_clone_opens_what_it_lacks() -> eyre::Result<()> {
     Ok(())
 }
 
-/// The rules of a folder that a sparse checkout leaves out are read in a partial clone too, and a
-/// capture gets what only the index names: here a file in that folder as the last commit had it,
-/// which `git reset --soft` took back.
+/// A capture in a partial clone gets what only the index names: here a file in a folder that a
+/// sparse checkout leaves out, as the last commit had it, which `git reset --soft` took back.
+///
+/// Asking which tree is on disk, or what git ignores, gets nothing by itself: the archive stays as
+/// it is, and the answers come once a capture has what they need.
 #[gtest]
 fn a_sparse_partial_clone_captures_its_index() -> eyre::Result<()> {
-    let partial = PartialClone::new("--filter=blob:none")?;
-    let sparse = partial.clone.with_file_name("sparse");
-    let origin = format!("file://{}", partial.origin.path().display());
-    let sparse_path = sparse.display().to_string();
-    let clone = ["clone", "--quiet", "--sparse", "--filter=blob:none"];
-    git_in(
-        &partial.clone,
-        &[&clone[..], &[&origin, &sparse_path]].concat(),
-    )?;
-    git_in(&sparse, &["reset", "--quiet", "--soft", "HEAD~1"])?;
-    let before = files(&sparse.join(".git"))?;
+    let partial = PartialClone::new(&["--sparse", "--filter=blob:none"])?;
+    git_in(&partial.clone, &["reset", "--quiet", "--soft", "HEAD~1"])?;
+    let before = files(&partial.clone.join(".git"))?;
     let data = tempfile::tempdir()?;
-    let review = Review::open_checkout(data.path(), Repo::discover(&sparse)?)?;
-    let ignored = review.ignore_rules().read()?;
-    let ignored = ignored.ignored(["src/a.log", "docs/a.log", "a.log"].into_iter())?;
-    expect_that!(ignored.contains("src/a.log"), eq(true));
-    expect_that!(ignored.len(), eq(2));
-    let on_disk = review.tree_on_disk()?;
-    review.refresh()?;
-    expect_that!(files(&sparse.join(".git"))?, eq(&before));
+    let review = Review::open_checkout(data.path(), Repo::discover(&partial.clone)?)?;
+    let archive = review.snapshots().git_dir().join("objects");
+    let empty = files(&archive)?;
+    expect_that!(
+        review.tree_on_disk(),
+        err(matches_pattern!(Error::MissingObjects(_)))
+    );
+    expect_that!(review.ignore_rules().read().is_err(), eq(true));
+    expect_that!(files(&archive)?, eq(&empty));
 
+    review.refresh()?;
     // The working tree is the last commit's.
-    let last = git_in(&sparse, &["rev-parse", "origin/main^{tree}"])?;
-    expect_that!(on_disk.as_str(), eq(last.trim()));
+    let last = git_in(&partial.clone, &["rev-parse", "origin/main^{tree}"])?;
+    expect_that!(review.tree_on_disk()?.as_str(), eq(last.trim()));
+    let ignored = review.ignore_rules().read()?.ignored([
+        "src/a.log",
+        "src/a.tmp",
+        "docs/a.log",
+        "docs/a.tmp",
+    ])?;
+    let ignored: BTreeSet<&str> = ignored.iter().map(String::as_str).collect();
+    expect_that!(ignored, eq(&BTreeSet::from(["src/a.log", "docs/a.tmp"])));
+    let history = review.history()?;
+    let revisions = history.revisions();
+    let recorded = revisions.last().ok_or_eyre("nothing recorded")?;
+    let recorded = format!("{}^{{tree}}", recorded.head);
+    let recorded = git_in(review.snapshots().git_dir(), &["rev-parse", &recorded])?;
+    expect_that!(recorded.trim(), eq(last.trim()));
+    expect_that!(files(&partial.clone.join(".git"))?, eq(&before));
     Ok(())
 }
 
 /// A partial clone whose remote is gone says what it needs the remote for.
 #[gtest]
 fn a_partial_clone_without_its_remote_says_so() -> eyre::Result<()> {
-    let partial = PartialClone::new("--filter=blob:none")?;
+    let partial = PartialClone::new(&["--filter=blob:none"])?;
     std::fs::remove_dir_all(partial.origin.path().join(".git"))?;
     let data = tempfile::tempdir()?;
     let review = partial.open(data.path(), partial.range())?;
