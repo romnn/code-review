@@ -60,18 +60,18 @@ impl Libgit2 {
 
         let files = Files::new(&memory, &staged, work_tree)?;
         let on_disk = Source::WorkTree(&files, &staged);
-        let mut on_disk = Attributes::open(source, &clone, on_disk)?;
+        let mut on_disk = Attributes::open(source, &memory, on_disk)?;
         let Changed {
             paths,
             deleted,
             mut unreadable,
         } = changed(source, &clone, &files, &staged, &mut on_disk)?;
         let mut views = vec![on_disk];
-        views.push(Attributes::open(source, &clone, Source::Index(&staged))?);
-        let committed = head.as_ref().map(|head| root_tree(&clone, head));
+        views.push(Attributes::open(source, &memory, Source::Index(&staged))?);
+        let committed = head.as_ref().map(|head| root_tree(&memory, head));
         let committed = committed.transpose()?;
         if let Some(tree) = &committed {
-            views.push(Attributes::open(source, &clone, Source::Commit(tree))?);
+            views.push(Attributes::open(source, &memory, Source::Commit(tree))?);
         }
         let filtered = filtered(views, &paths)?;
 

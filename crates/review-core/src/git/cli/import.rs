@@ -166,7 +166,7 @@ impl ObjectReader {
         self.stdout.read_line(&mut header).map_err(io_error)?;
         let header = header.trim_end();
         if header.ends_with(" missing") || header.is_empty() {
-            return Err(Error::MissingObject(oid.clone()));
+            return Err(Error::MissingObjects(vec![oid.clone()]));
         }
         let unexpected = || Error::UnexpectedOutput {
             program: "git",
@@ -217,13 +217,15 @@ fn missing_closure(
     let mut seen: HashSet<ObjectId> = missing_roots.iter().cloned().collect();
     let mut frontier: Vec<ObjectId> = missing_roots.to_vec();
     let mut needed: Vec<ObjectId> = Vec::new();
+    let mut lacking: Vec<ObjectId> = Vec::new();
 
     while !frontier.is_empty() {
         let kinds = from_check.types(&frontier)?;
         let mut candidates: Vec<ObjectId> = Vec::new();
         for (oid, kind) in frontier.into_iter().zip(kinds) {
             let Some(kind) = kind else {
-                return Err(Error::MissingObject(oid));
+                lacking.push(oid);
+                continue;
             };
             needed.push(oid.clone());
             if kind == ObjectKind::Blob {
@@ -259,7 +261,11 @@ fn missing_closure(
             .filter_map(|(oid, kind)| kind.is_none().then_some(oid))
             .collect();
     }
-    Ok(needed)
+    if lacking.is_empty() {
+        Ok(needed)
+    } else {
+        Err(Error::MissingObjects(lacking))
+    }
 }
 
 /// Extracts the root tree OID from a raw git commit object, ignoring its parent commits.
@@ -529,10 +535,10 @@ mod tests {
         private.import(&source, std::slice::from_ref(&second))?;
         private.verify(&[first, second])?;
 
-        // A missing object in the source fails loudly with `Error::MissingObject`.
+        // A missing object in the source fails loudly with `Error::MissingObjects`.
         let ghost = ObjectId::parse(&"ab".repeat(20))?;
         let err = private.import(&source, std::slice::from_ref(&ghost));
-        assert!(matches!(err, Err(Error::MissingObject(oid)) if oid == ghost));
+        assert!(matches!(err, Err(Error::MissingObjects(lacking)) if lacking == [ghost]));
         Ok(())
     }
 

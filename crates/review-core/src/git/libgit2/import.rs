@@ -1,13 +1,12 @@
 //! Copying objects from one repository into another.
 
-use std::cell::RefCell;
 use std::collections::HashSet;
 use std::io::Write;
 use std::path::Path;
 
 use git2::{ObjectType, Oid, PackBuilder, Repository};
 
-use super::{Libgit2, failed, object_id, oid, open, present};
+use super::{Libgit2, failed, found, object_id, oid, open, present};
 use crate::error::Error;
 use crate::git::operations::Place;
 use crate::ids::ObjectId;
@@ -25,20 +24,6 @@ impl Libgit2 {
         let mut objects = closure(&from, roots, &|_| false)?;
         objects.retain(|object| !odb.exists(object.id));
         copy(&to, &from, &objects)
-    }
-
-    pub(super) fn lacking_at(place: &Place, roots: &[ObjectId]) -> Result<Vec<ObjectId>, Error> {
-        let repo = open(place)?;
-        let odb = repo.odb().map_err(failed("open the objects"))?;
-        let lacking = RefCell::new(Vec::new());
-        closure(&repo, roots, &|id| {
-            let absent = !odb.exists(id);
-            if absent {
-                lacking.borrow_mut().push(id);
-            }
-            absent
-        })?;
-        lacking.into_inner().into_iter().map(object_id).collect()
     }
 
     pub(super) fn verify_at(place: &Place, roots: &[ObjectId]) -> Result<(), Error> {
@@ -68,6 +53,7 @@ pub(super) fn closure(
     let odb = repo.odb().map_err(failed("open the objects"))?;
     let mut seen = HashSet::new();
     let mut objects = Vec::new();
+    let mut lacking = Vec::new();
     let mut next: Vec<Reached> = Vec::new();
     for root in roots {
         next.push(Reached {
@@ -82,7 +68,10 @@ pub(super) fn closure(
             continue;
         }
         let id = object_id(object.id)?;
-        let (_, kind) = present(odb.read_header(object.id), &id, what)?;
+        let Some((_, kind)) = found(odb.read_header(object.id), what)? else {
+            lacking.push(id);
+            continue;
+        };
         match kind {
             ObjectType::Commit => {
                 let commit = present(repo.find_commit(object.id), &id, what)?;
@@ -120,7 +109,11 @@ pub(super) fn closure(
         }
         objects.push(object);
     }
-    Ok(objects)
+    if lacking.is_empty() {
+        Ok(objects)
+    } else {
+        Err(Error::MissingObjects(lacking))
+    }
 }
 
 /// Copies `objects` from `from` into `to` in one pack, which shows as a whole.

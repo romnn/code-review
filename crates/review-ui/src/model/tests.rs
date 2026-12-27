@@ -24745,9 +24745,8 @@ fn a_move_read_failure_leaves_the_diff_visible() {
     let Outcome::Moves(result) = &mut *moves.outcome else {
         panic!("the move job just ran");
     };
-    result.result = Err(review_core::Error::MissingObject(
-        host.model().view().unwrap().diff().base.clone(),
-    ));
+    let base = host.model().view().unwrap().diff().base.clone();
+    result.result = Err(review_core::Error::MissingObjects(vec![base]));
     host.complete(moves);
     host.draw();
 

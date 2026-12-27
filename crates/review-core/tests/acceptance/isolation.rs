@@ -445,6 +445,8 @@ fn a_partial_clone_opens_what_it_lacks() -> eyre::Result<()> {
 
         std::fs::remove_dir_all(partial.origin.path().join(".git"))?;
         for review in [range, checkout] {
+            std::fs::remove_dir_all(review.dir().root().join("analysis"))?;
+            let review = Review::load(data.path(), review.key())?;
             let history = review.history()?;
             let revisions = history.revisions();
             let recorded = revisions.last().ok_or_eyre("nothing recorded")?;
@@ -452,6 +454,33 @@ fn a_partial_clone_opens_what_it_lacks() -> eyre::Result<()> {
             expect_that!(analysis.files.len(), eq(1), "{filter}");
         }
     }
+    Ok(())
+}
+
+/// A capture gets what only the index names, too: here the file of a folder that a sparse
+/// checkout leaves out, as the last commit had it, which `git reset --soft` took back.
+#[gtest]
+fn a_sparse_partial_clone_captures_its_index() -> eyre::Result<()> {
+    let partial = PartialClone::new("--filter=blob:none")?;
+    let sparse = partial.clone.with_file_name("sparse");
+    let origin = format!("file://{}", partial.origin.path().display());
+    let sparse_path = sparse.display().to_string();
+    let clone = ["clone", "--quiet", "--sparse", "--filter=blob:none"];
+    git_in(
+        &partial.clone,
+        &[&clone[..], &[&origin, &sparse_path]].concat(),
+    )?;
+    git_in(&sparse, &["reset", "--quiet", "--soft", "HEAD~1"])?;
+    let before = files(&sparse.join(".git"))?;
+    let data = tempfile::tempdir()?;
+    let review = Review::open_checkout(data.path(), Repo::discover(&sparse)?)?;
+    let on_disk = review.tree_on_disk()?;
+    review.refresh()?;
+    expect_that!(files(&sparse.join(".git"))?, eq(&before));
+
+    // The working tree is the last commit's.
+    let last = git_in(&sparse, &["rev-parse", "origin/main^{tree}"])?;
+    expect_that!(on_disk.as_str(), eq(last.trim()));
     Ok(())
 }
 

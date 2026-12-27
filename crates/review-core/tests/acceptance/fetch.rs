@@ -234,7 +234,7 @@ fn a_partial_clone_reaches_its_remote_only_to_fetch() -> eyre::Result<()> {
         ("GIT_CONFIG", elsewhere.into_os_string()),
     ]);
     let read = repo.blob_reader()?.read(&blob);
-    assert_that!(read, err(matches_pattern!(Error::MissingObject(_))));
+    assert_that!(read, err(matches_pattern!(Error::MissingObjects(_))));
     assert!(
         repo.diff_tree(&base, &head).is_err(),
         "the rename was found"

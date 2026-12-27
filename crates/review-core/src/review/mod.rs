@@ -386,7 +386,7 @@ impl Review {
     /// Returns [`Error::InsideRepository`] for review storage inside `repo`,
     /// [`Error::KeyConflict`] when the key is stored for another target, such as a range ending
     /// at a branch named `WORKTREE` and a working-tree review against the same base, the errors
-    /// of moving a stored review into its archive, such as [`Error::MissingObject`], and an
+    /// of moving a stored review into its archive, such as [`Error::MissingObjects`], and an
     /// error when the storage cannot be created.
     pub fn open(data_dir: &Path, repo: Repo, target: ReviewTarget) -> Result<Self, Error> {
         Self::open_with(data_dir, repo, target, &mut || {})
@@ -911,7 +911,7 @@ impl Review {
                     // The remote answers, so the clone does not have all that its refs reach, as
                     // a partial or a damaged one, which only git finds out.
                     Err(
-                        err @ (Error::MissingObject(_)
+                        err @ (Error::MissingObjects(_)
                         | Error::PartialClone { .. }
                         | Error::NoMergeBase { .. }
                         | Error::CommandFailed { .. }),
@@ -979,7 +979,7 @@ impl Review {
             .import(&self.repo, &[input.base.clone(), input.head.clone()])
         {
             Ok(()) => Ok(Some(input)),
-            Err(Error::MissingObject(_) | Error::PartialClone { .. }) => Ok(None),
+            Err(Error::MissingObjects(_) | Error::PartialClone { .. }) => Ok(None),
             Err(err) => Err(err),
         }
     }

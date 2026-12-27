@@ -110,7 +110,7 @@ impl PrivateRepo {
     /// # Errors
     ///
     /// Returns [`Error::GitBusy`] with [`Busy::Unmerged`] when the index has unmerged paths,
-    /// [`Error::MissingObject`] when `source` lacks an object its index or `HEAD` names,
+    /// [`Error::MissingObjects`] when `source` lacks objects its index or `HEAD` names,
     /// [`Error::PartialClone`] when its remote does not give what it lacks as a partial clone, an
     /// error for a bare repository, and an error when any git step fails.
     #[tracing::instrument(name = "capture_worktree", skip_all, fields(extra = extra_roots.len()))]
@@ -119,19 +119,12 @@ impl PrivateRepo {
         source: &Repo,
         extra_roots: &[ObjectId],
     ) -> Result<WorktreeCapture, Error> {
-        let roots = || {
-            // What only the index names was added here, so a partial clone has it.
-            let head = source.git.commit_at(&source.place, "HEAD").ok().flatten();
-            head.into_iter()
-                .chain(extra_roots.iter().cloned())
-                .collect()
-        };
         let CapturedTree {
             tree,
             head,
             filtered,
             unreadable,
-        } = self.with_lacking(source, &roots, || {
+        } = self.with_lacking(source, || {
             self.repo()
                 .git
                 .capture(self.place(), &source.place, Objects::Private, extra_roots)
@@ -188,15 +181,17 @@ impl PrivateRepo {
     /// Returns the tree a [`capture_worktree`](Self::capture_worktree) of `source` would record
     /// now, writing no commit and nothing into this repository: what it imports and writes goes
     /// with the directory it works in.
+    /// Only what a partial clone lacks stays here, so that the next capture need not fetch it.
     ///
     /// # Errors
     ///
     /// Returns the errors of [`Self::capture_worktree`].
     pub(crate) fn capture_tree(&self, source: &Repo) -> Result<ObjectId, Error> {
-        let captured =
+        let captured = self.with_lacking(source, || {
             self.repo()
                 .git
-                .capture(self.place(), &source.place, Objects::Disposable, &[])?;
+                .capture(self.place(), &source.place, Objects::Disposable, &[])
+        })?;
         Ok(captured.tree)
     }
 }

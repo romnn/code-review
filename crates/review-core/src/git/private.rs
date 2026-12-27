@@ -126,28 +126,31 @@ impl PrivateRepo {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::MissingObject`] when `from` lacks an object, as after a garbage
+    /// Returns [`Error::MissingObjects`] when `from` lacks an object, as after a garbage
     /// collection, [`Error::PartialClone`] when its remote does not give what it lacks as a
     /// partial clone, and an error when git fails.
     pub(crate) fn import(&self, from: &Repo, roots: &[ObjectId]) -> Result<(), Error> {
-        let import = || self.repo.git.import(self.place(), &from.place, roots);
-        self.with_lacking(from, &|| roots.to_vec(), import)
+        self.with_lacking(from, || {
+            self.repo.git.import(self.place(), &from.place, roots)
+        })
     }
 
-    /// Does `take`, which takes the `roots` and everything they reach but a commit's parents from
-    /// `from`, again whenever it found an object missing that this could fetch.
+    /// Does `take`, which copies objects from `from`, and if those of a partial clone are not all
+    /// there, fetches the others from its remote and does it again.
     pub(super) fn with_lacking<T>(
         &self,
         from: &Repo,
-        roots: &dyn Fn() -> Vec<ObjectId>,
         take: impl Fn() -> Result<T, Error>,
     ) -> Result<T, Error> {
-        loop {
-            match take() {
-                // A clone that lacks trees learns only from those what else it lacks.
-                Err(Error::MissingObject(_)) if self.fetch_lacking(from, &roots())? => {}
-                taken => return taken,
-            }
+        match take() {
+            Err(Error::MissingObjects(lacking)) => match from.promisor()? {
+                Some(remote) => {
+                    self.fetch_lacking(from, remote, &lacking)?;
+                    take()
+                }
+                None => Err(Error::MissingObjects(lacking)),
+            },
+            taken => taken,
         }
     }
 
@@ -159,14 +162,16 @@ impl PrivateRepo {
     ///
     /// Returns the errors of [`Self::import`].
     pub(crate) fn restore(&self, from: &Repo, roots: &[ObjectId]) -> Result<(), Error> {
-        self.repo.git.restore(self.place(), &from.place, roots)
+        self.with_lacking(from, || {
+            self.repo.git.restore(self.place(), &from.place, roots)
+        })
     }
 
     /// Checks that `roots` and everything they reach but a commit's parents are here.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::MissingObject`] naming an object that is not, and an error when git
+    /// Returns [`Error::MissingObjects`] naming an object that is not, and an error when git
     /// fails.
     pub(crate) fn verify(&self, roots: &[ObjectId]) -> Result<(), Error> {
         self.repo.git.verify(self.place(), roots)
