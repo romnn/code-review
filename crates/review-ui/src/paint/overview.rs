@@ -556,10 +556,19 @@ fn inline(text: &Inline, palette: &Palette) -> Styled {
 }
 
 /// Formats seconds since the Unix epoch as `YYYY-MM-DD HH:MM` in UTC.
+fn format_time(seconds: u64) -> String {
+    short_time(&rfc3339(seconds))
+}
+
+/// Formats seconds since the Unix epoch as an RFC 3339 time, `YYYY-MM-DDTHH:MM:SSZ`.
 #[must_use]
-pub fn format_time(seconds: u64) -> String {
+pub fn rfc3339(seconds: u64) -> String {
     let days = i64::try_from(seconds / 86_400).unwrap_or(i64::MAX / 2);
-    let (hour, minute) = ((seconds % 86_400) / 3600, (seconds % 3600) / 60);
+    let (hour, minute, second) = (
+        (seconds % 86_400) / 3600,
+        (seconds % 3600) / 60,
+        seconds % 60,
+    );
     // Howard Hinnant's days-to-civil conversion.
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
@@ -570,7 +579,7 @@ pub fn format_time(seconds: u64) -> String {
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + i64::from(month <= 2);
-    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}")
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
 }
 
 /// Shortens an RFC 3339 time to `YYYY-MM-DD HH:MM`.
@@ -589,6 +598,7 @@ mod tests {
         assert_eq!(format_time(0), "1970-01-01 00:00");
         assert_eq!(format_time(946_684_800 + 3600), "2000-01-01 01:00");
         assert_eq!(format_time(1_709_251_200), "2024-03-01 00:00");
+        assert_eq!(rfc3339(1_709_251_199), "2024-02-29T23:59:59Z");
         assert_eq!(short_time("2026-01-02T03:04:05Z"), "2026-01-02 03:04");
     }
 }

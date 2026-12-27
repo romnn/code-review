@@ -69,6 +69,20 @@ impl Options {
     pub fn is_demo(&self) -> bool {
         self.demo || self.demo_revision.is_some()
     }
+
+    /// What the options have reviewed, for a log that several front ends write to: the directory
+    /// they start in, with the pull request or range if they name one, or the demo.
+    #[must_use]
+    pub fn subject(&self) -> String {
+        if self.is_demo() {
+            return "the demo".to_owned();
+        }
+        let directory = std::path::absolute(&self.repo).unwrap_or_else(|_| self.repo.clone());
+        match &self.target {
+            Some(target) => format!("{} {target}", directory.display()),
+            None => directory.display().to_string(),
+        }
+    }
 }
 
 /// The configuration as loaded, with where it is and what was wrong with it.
@@ -373,7 +387,24 @@ fn chain(err: &dyn Error) -> String {
 
 #[cfg(test)]
 mod tests {
+    use clap::{Args as _, FromArgMatches as _};
+
     use super::*;
+
+    /// A log line is about the directory the app started in, with the pull request or range it
+    /// was given, and never about that directory when the app shows the demo.
+    #[test]
+    fn a_log_line_names_what_is_reviewed() {
+        let subject = |arguments: &[&str]| {
+            let command = Options::augment_args(clap::Command::new("cr"));
+            let matches = command.get_matches_from([&["cr"], arguments].concat());
+            Options::from_arg_matches(&matches).unwrap().subject()
+        };
+        let here = std::env::current_dir().unwrap().display().to_string();
+        assert_eq!(subject(&[]), here);
+        assert_eq!(subject(&["12"]), format!("{here} 12"));
+        assert_eq!(subject(&["--demo"]), "the demo");
+    }
 
     /// A front end without a code size, a window of its own or a page viewer gets no keys for
     /// them, while review-gui keeps every key it can honor, each reads its own pane width, and

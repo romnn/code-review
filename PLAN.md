@@ -2525,8 +2525,8 @@ tools copy through XWayland with a window that never shows.
   credential helper that does not prompt answers as usual. A program told the terminal by its
   name, as gpg's pinentry is through `GPG_TTY`, can still open it.
 - **Diagnostics.** Nothing may be written over the screen, so diagnostics go to
-  `$XDG_STATE_HOME/code-review/review-tui.log` and are printed again on standard error once the
-  terminal is back.
+  `$XDG_STATE_HOME/code-review/review-tui.log`, each with its time and the checkout, pull request
+  or range it is about, and are printed again on standard error once the terminal is back.
 - **Images.** A changed image's comparison (see "Changed images" under review-gui) shows
   through `ratatui-image` with its default features off, only where the terminal is known to
   show images, without asking it anything

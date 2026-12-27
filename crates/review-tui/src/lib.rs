@@ -125,7 +125,7 @@ fn show(options: &Options) -> eyre::Result<()> {
             options.terminal.xdg_state_home.as_deref(),
             options.review.home.as_deref(),
         )
-        .map(log::LogFile::start)
+        .map(|path| log::LogFile::start(path, options.review.subject()))
     };
     let log = if options.qa {
         log::Log::direct()
