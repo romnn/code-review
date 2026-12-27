@@ -15,6 +15,9 @@ env:
     MISE_GITHUB_TOKEN: ${{ github.token }}
     MISE_AUTO_INSTALL: "0"
     MISE_HTTP_RETRIES: "12"
+    # Line tables keep files and lines in backtraces without the debug info for variables and
+    # types, which takes long to generate.
+    CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
     test:
@@ -53,9 +56,13 @@ jobs:
                   components: rust-analyzer
             # The Rust cache keeps Cargo's git checkouts, illumine's among them, with the grammars
             # and Helix queries its build script fetched into it.
+            #
+            # Only main saves it. Pull requests can restore main's cache, while their own would
+            # compete for the same storage and serve no other pull request.
             - uses: Swatinem/rust-cache@v2
               with:
                   cache-on-failure: true
+                  save-if: ${{ github.ref == 'refs/heads/main' }}
             # One run of every workspace member with every feature, PDF support included, except
             # `libgit2`, which takes the place of the installed git and has a run of its own.
             - name: Tests
