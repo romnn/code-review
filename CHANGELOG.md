@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.5.0
+
 - **The terminal app's log says when and where.** Each line of `review-tui.log` starts with its time
   and the checkout, pull request or range it is about, since every window writes to the same file.
 - **Reviews open in a partial clone.** After `git clone --filter=blob:none`, most reviews failed with
