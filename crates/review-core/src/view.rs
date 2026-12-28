@@ -52,15 +52,6 @@ pub struct Location {
     pub end_line: usize,
 }
 
-/// The units of a data file, split by whether its data view shows them whole.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct UnitsShown {
-    /// The units every change of which the data view shows, in the file's order.
-    pub whole: Vec<UnitId>,
-    /// The units with a change only the text shows, in the file's order.
-    pub text_only: Vec<UnitId>,
-}
-
 /// A stretch of one line of a file version, such as an object's key in a data file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LineBytes {
@@ -1528,8 +1519,8 @@ impl Changes<'_> {
             .collect()
     }
 
-    /// Splits the units of the JSON, TOML or YAML file shown at `path` into those its data view
-    /// shows whole and those it does not, for approving from that view.
+    /// Returns the units of the JSON, TOML or YAML file shown at `path` that its data view does not
+    /// show whole, in the file's order, for that view to list.
     ///
     /// `diff` is the comparison of `old` with `new`, the file's two versions, and `visible`
     /// says which of its edits, by index, the view shows; a chunk that changes a token of one
@@ -1553,16 +1544,16 @@ impl Changes<'_> {
     /// too, unless it ends a line.
     /// Every unit that is not a chunk needs the text.
     #[must_use]
-    pub fn units_shown(
+    pub fn units_only_in_text(
         &self,
         path: &str,
         old: &str,
         new: &str,
         diff: &crate::structure::StructuralDiff,
         visible: &dyn Fn(usize) -> bool,
-    ) -> UnitsShown {
+    ) -> Vec<UnitId> {
         let coverage = crate::structure::coverage::Coverage::new(old, new, diff, visible);
-        let mut shown = UnitsShown::default();
+        let mut only_in_text = Vec::new();
         for file in self
             .diff
             .files
@@ -1570,20 +1561,17 @@ impl Changes<'_> {
             .filter(|file| file.display_path() == path)
         {
             for &index in &file.units {
-                let whole = self
+                let shown = self
                     .diff
                     .unit(index)
                     .and_then(Unit::chunk)
                     .is_some_and(|chunk| coverage.shows(chunk));
-                let units = if whole {
-                    &mut shown.whole
-                } else {
-                    &mut shown.text_only
-                };
-                units.push(self.id(index));
+                if !shown {
+                    only_in_text.push(self.id(index));
+                }
             }
         }
-        shown
+        only_in_text
     }
 
     /// Returns the first unit of the file shown at `path` that changes one of `spans`, ranges

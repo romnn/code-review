@@ -223,17 +223,19 @@ fn units_shown_in(
     let history = review.history()?;
     let view = history.view(revision)?;
     let units = summaries(&history, revision)?;
-    let shown = view.units_shown(path, old, new, diff, &|index| {
+    let only_in_text = view.units_only_in_text(path, old, new, diff, &|index| {
         diff.edits.get(index).is_some_and(visible)
     });
-    let text = |ids: &[review_core::UnitId]| {
-        ids.iter()
-            .filter_map(|id| units.iter().find(|unit| unit.id == *id))
-            .map(|unit| format!("{}=>{}", unit.removed, unit.added))
-            .collect()
-    };
-    assert_eq!(shown.whole.len() + shown.text_only.len(), units.len());
-    Ok((text(&shown.whole), text(&shown.text_only)))
+    let (mut whole, mut text_only) = (Vec::new(), Vec::new());
+    for unit in units {
+        let text = format!("{}=>{}", unit.removed, unit.added);
+        if only_in_text.contains(&unit.id) {
+            text_only.push(text);
+        } else {
+            whole.push(text);
+        }
+    }
+    Ok((whole, text_only))
 }
 
 /// Every edit shows.

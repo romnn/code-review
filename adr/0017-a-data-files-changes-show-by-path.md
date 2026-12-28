@@ -1,4 +1,4 @@
-# 17. A data file's changes show by path, and approve what they show whole
+# 17. A data file's changes show by path, and Space there approves the file
 
 **Status:** accepted · **Date:** 2026-12-04
 
@@ -141,7 +141,7 @@ rendered, though a GitHub workflow's `${{ }}` is plain YAML text.
   file from any entry, as on its row in the files, whatever a summary of moves folds.
 - **What the view does not show whole is listed after its entries.** A unit is shown whole when its chunk's lines are those
   of the versions read, it changes no whitespace the formatting proof cannot judge, such as a
-  line ending, and then by its format's rule (`Changes::units_shown`). In JSON either it
+  line ending, and then by its format's rule (`Changes::units_only_in_text`). In JSON either it
   changes tokens, none of them inside an edit the view hides, or it only lays its text out anew
   inside a shown edit's key and value or the whitespace around them, as a value moved deeper is
   re-indented. The comparison accounts for every token that differs: one inside an edit
@@ -398,7 +398,7 @@ rendered, though a GitHub workflow's `${{ }}` is plain YAML text.
   `crates/review-core/src/structure/toml.rs`, `crates/review-core/src/structure/yaml.rs`,
   `crates/review-core/src/structure/compare.rs` (`Comparison::documents`),
   `crates/review-core/src/structure/coverage.rs`, `crates/review-core/src/view.rs`
-  (`units_shown`),
+  (`units_only_in_text`),
   `crates/review-core/src/structure/moves.rs`, `crates/review-core/src/view.rs`
   (`first_unit_showing`, `first_unit_changing`, `first_unit_touching`)
 - `crates/review-ui/src/model/data.rs` (`Model::toggle_data`, `Model::jump_to_text`,
@@ -406,7 +406,7 @@ rendered, though a GitHub workflow's `${{ }}` is plain YAML text.
   (`Model::review_target`)
 - `crates/review-ui/src/rows/data.rs` (`data_entries`, `fragment_entry`, `section`),
   `crates/review-ui/src/rows/packages.rs`,
-  `crates/review-ui/src/model/data.rs` (`Model::show_package_text`, `Model::packages_refusal`)
+  `crates/review-ui/src/model/data.rs` (`Model::show_package_text`)
 - `crates/review-ui/src/syntax/mod.rs` (`is_template`)
 - `crates/review-ui/src/paint/annotation.rs`, `crates/review-ui/src/paint/code.rs`
   (`Frame::Entry`)

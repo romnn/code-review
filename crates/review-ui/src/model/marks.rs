@@ -138,24 +138,19 @@ impl Model {
         let index = self.tree_index().ok_or_else(nothing)?;
         let node = self.tree.get(index).ok_or_else(nothing)?;
         if node.kind == review_core::tree::NodeKind::Directory {
-            // A folder acts only on what the installed folder view actually shows: the files the
-            // tree shows of it, without those a filter hides.
-            let files = self.folder_members(&node.path).unwrap_or_default();
-            if let Some(view) = installed
-                && let InstalledTarget::Folder(folder) = &view.target
-                && folder.path == node.path
-                && folder.files == files
-            {
-                return Ok(view.units.clone());
-            }
+            // A folder acts only on what its installed view shows: the files the tree shows of it,
+            // without those a filter hides.
             if self
                 .folder
                 .as_ref()
-                .is_some_and(|folder| folder.path == node.path && folder.files == files)
+                .is_none_or(|folder| folder.path != node.path)
             {
-                return Err(LOADING.to_owned());
+                return Err(NOT_SHOWN.to_owned());
             }
-            return Err(NOT_SHOWN.to_owned());
+            return installed
+                .filter(|view| view.target.matches_selection(self))
+                .map(|view| view.units.clone())
+                .ok_or_else(|| LOADING.to_owned());
         }
         if let Some(view) = installed
             && self.folder.is_none()
@@ -220,11 +215,11 @@ impl Model {
         let advance = (still_selected
             && frame.mode == Mode::Diff
             && verdict == MarkVerdict::Accepted
-            && !target.data)
-            .then(|| ApprovalAdvance {
-                approved: units.clone(),
-                after: self.hunks_after(),
-            });
+            && frame.data_entry.is_none())
+        .then(|| ApprovalAdvance {
+            approved: units.clone(),
+            after: self.hunks_after(),
+        });
         if !self.queue_mark(snapshot, units, verdict) {
             return;
         }

@@ -14,7 +14,7 @@ use crate::rows::{Fold, Hunk, Layout, Link};
 use crate::state::{self, Mark, Snapshot};
 use crate::text::{Selection, TextPos};
 
-/// What a front end drew: the lines of the buffer, the rows of the picker, and the messages.
+/// What a front end drew: the rows of the picker, and the messages.
 #[derive(Default)]
 pub struct FrameCoverage {
     /// Picker result rows.
@@ -132,7 +132,6 @@ pub(super) struct ReviewTarget {
     pub(super) change: Option<ShownRun>,
     pub(super) approve: MarkVerdict,
     pub(super) flag: MarkVerdict,
-    pub(super) data: bool,
 }
 
 impl PresentedFrame {
@@ -358,7 +357,6 @@ impl Model {
             change: self.frame_hunk().and_then(|hunk| hunk.change.clone()),
             approve: state::toggled(&badges, MarkVerdict::Accepted),
             flag: state::toggled(&badges, MarkVerdict::Flagged),
-            data: self.shows_data(),
         })
     }
 

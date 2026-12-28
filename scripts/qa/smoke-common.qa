@@ -48,7 +48,7 @@ expect "tinted":false
 
 # d shows a JSON file's changes by path. The demo's settings only took another layout in
 # revision 1, so the data is the same, and its one hunk shows only in the text view: Space
-# approves nothing there, and d shows the text again. A TOML file has a data view too: the
+# acts on the file all the same, and d shows the text again. A TOML file has a data view too: the
 # demo's manifest gains a dependency, shown as the line that declares it. So has a YAML file:
 # the chart's values change four values of its one document, each under its path from the
 # document and shown as the line that declares it, none left to the text. A Helm template is
