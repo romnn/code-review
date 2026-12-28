@@ -22,9 +22,11 @@ const LOOSE_OBJECTS: u64 = 6700;
 /// Packs beyond which a repository is due to be compacted, as git's `gc.autoPackLimit` has it.
 const PACKS: u64 = 50;
 
-/// The file whose presence says the repository was compacted once, written once a compaction
-/// is done, so a repository a compaction never finished, such as one a move from an earlier
-/// version filled with packs without deltas, is due.
+/// The file that names the packs the last compaction left, one per line, written once it is done,
+/// so a repository a compaction never finished, such as one a move from an earlier version filled
+/// with packs without deltas, is due.
+///
+/// Earlier versions left it empty.
 const COMPACTED: &str = "compacted";
 
 /// Where a compaction stands, for a test to cut it short there.
@@ -42,18 +44,35 @@ pub(crate) enum Step {
 impl PrivateRepo {
     /// Whether the repository is due to be compacted: when no compaction of it ever finished,
     /// when it holds more loose objects or packs than git's own thresholds for collecting
-    /// garbage allow, or, when space is `pressed`, when it holds more than one pack or any
-    /// loose object.
+    /// garbage allow, or, when space is `pressed`, when it holds anything but what the last
+    /// compaction left.
     pub(crate) fn compaction_due(&self, pressed: bool) -> Result<bool, Error> {
-        if !self.path().join(COMPACTED).exists() {
-            return Ok(true);
-        }
+        let marker = self.path().join(COMPACTED);
+        let left = match std::fs::read_to_string(&marker) {
+            Ok(left) => left,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+            Err(source) => return Err(Error::io("read", marker, source)),
+        };
         let ObjectCounts { loose, packs } = self.repo().git.object_counts(self.place())?;
         Ok(if pressed {
-            loose > 0 || packs > 1
+            loose > 0 || !self.packs()?.iter().map(String::as_str).eq(left.lines())
         } else {
             loose > LOOSE_OBJECTS || packs > PACKS
         })
+    }
+
+    /// The file names of the repository's packs, in order.
+    fn packs(&self) -> Result<Vec<String>, Error> {
+        let mut packs: Vec<String> = store::entries(&self.objects().join("pack"))?
+            .iter()
+            .filter(|file| {
+                file.extension()
+                    .is_some_and(|extension| extension == "pack")
+            })
+            .filter_map(|file| Some(file.file_name()?.to_str()?.to_owned()))
+            .collect();
+        packs.sort();
+        Ok(packs)
     }
 
     /// Packs every object `roots` reach, without a commit's parents, into one pack with deltas,
@@ -128,7 +147,10 @@ impl PrivateRepo {
                 store::remove_read_only(&directory)?;
             }
         }
-        store::write_atomic(&self.path().join(COMPACTED), b"")
+        store::write_atomic(
+            &self.path().join(COMPACTED),
+            self.packs()?.join("\n").as_bytes(),
+        )
     }
 }
 

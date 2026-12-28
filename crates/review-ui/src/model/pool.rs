@@ -33,8 +33,8 @@ pub(super) enum Lane {
     /// On a thread of its own, which nothing in the pool holds back: a save, which quitting
     /// waits for, the jobs that stop the engine or end the review in the window, the watch on
     /// the grant, which stops language servers once trust is gone, and a wait for something
-    /// outside the app, such as the working tree changing, a language server answering or `gh`
-    /// looking up a pull request.
+    /// outside the app, such as the working tree changing, a language server answering, `gh`
+    /// looking up a pull request, or git and the disk as the app cleans up other reviews.
     Own,
 }
 

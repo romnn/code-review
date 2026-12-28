@@ -19,7 +19,7 @@ use super::{Review, cache, revision_events};
 use crate::error::Error;
 use crate::git::PrivateRepo;
 use crate::ids::{ObjectId, ReviewKey};
-use crate::store::log::{LockGuard, LogTail};
+use crate::store::log::LogTail;
 use crate::store::{self, Lease, ReviewDir};
 
 /// How many bytes a data directory retains, its analysis caches and transient directories
@@ -145,13 +145,12 @@ fn maintain(dir: &ReviewDir, archive: &PrivateRepo, pressed: bool) -> Result<(),
         .map(|pin| pin.name)
         .collect();
     archive.delete_refs(&live)?;
-    let recorded = recorded(dir, archive)?;
-    unpin_unrecorded(archive, &recorded)?;
     if archive.compaction_due(pressed)? {
-        // The log says what stays, and pins only add to it, since a pin that cannot be read may be
-        // left out of the list without a word.
+        // What the log records and what is pinned both stay, since either may have been lost: a pin
+        // that cannot be read is left out of the list without a word, and a log restored from a
+        // backup may be older than the archive.
         // A snapshot that cannot be read ends the compaction before it removes anything.
-        let mut roots = recorded;
+        let mut roots = recorded(dir)?;
         let pins = archive.repo().refs_under("refs/")?;
         roots.extend(pins.into_iter().map(|pin| pin.target));
         roots.sort();
@@ -161,39 +160,13 @@ fn maintain(dir: &ReviewDir, archive: &PrivateRepo, pressed: bool) -> Result<(),
     Ok(())
 }
 
-/// The snapshots that the log of the review in `dir` records, whose archive is `archive`.
-///
-/// # Errors
-///
-/// Returns [`Error::LogReplaced`] for an archive with pins and a log without any record: opening
-/// a review writes one before it pins anything, so the log was lost, and nothing says any more
-/// which snapshots it recorded.
-fn recorded(dir: &ReviewDir, archive: &PrivateRepo) -> Result<Vec<ObjectId>, Error> {
-    let lock = LockGuard::acquire(&dir.lock())?;
-    let events = LogTail::new(dir).read_locked(&lock)?;
-    if events.is_empty() && !archive.repo().refs_under("refs/snap/")?.is_empty() {
-        return Err(Error::LogReplaced { path: dir.events() });
-    }
+/// The snapshots that the log of the review in `dir` records.
+fn recorded(dir: &ReviewDir) -> Result<Vec<ObjectId>, Error> {
+    let events = LogTail::new(dir).poll()?;
     let revisions = revision_events(&dir.events(), &events, 0)?.into_iter();
-    let mut recorded: Vec<ObjectId> = revisions
+    Ok(revisions
         .flat_map(|revision| [revision.base, revision.head])
-        .collect();
-    recorded.sort();
-    recorded.dedup();
-    Ok(recorded)
-}
-
-/// Removes the pins of snapshots that are not among those `recorded`, such as those of a recording
-/// that died before it appended its record.
-fn unpin_unrecorded(archive: &PrivateRepo, recorded: &[ObjectId]) -> Result<(), Error> {
-    let unrecorded: Vec<String> = archive
-        .repo()
-        .refs_under("refs/snap/")?
-        .into_iter()
-        .filter(|pin| recorded.binary_search(&pin.target).is_err())
-        .map(|pin| pin.name)
-        .collect();
-    archive.delete_refs(&unrecorded)
+        .collect())
 }
 
 /// How many bytes the files under `data_dir` hold, the reviews' analysis caches aside, which
@@ -451,8 +424,8 @@ pub(super) mod tests {
             Ok(Review::load(self.data.path(), self.review.key())?.history()?)
         }
 
-        /// Imports into the archive a commit the log does not record, pinned as a recording
-        /// that died before it appended its record leaves it, and returns it.
+        /// Imports into the archive a commit the log does not record, as a capture that a window
+        /// showed, and returns it.
         fn unrecorded(&self) -> eyre::Result<ObjectId> {
             let tree = git(self.repo.path(), &["rev-parse", "main^{tree}"])?;
             let commit = git(
@@ -462,7 +435,6 @@ pub(super) mod tests {
             let commit = ObjectId::parse(&commit)?;
             let archive = &self.review.archive;
             archive.import(&self.review.repo, std::slice::from_ref(&commit))?;
-            archive.update_refs(&[(self.review.pin_ref(&commit), commit.clone())])?;
             Ok(commit)
         }
 
@@ -810,34 +782,49 @@ pub(super) mod tests {
         Ok(())
     }
 
-    /// A review whose log was lost keeps what its archive has, as nothing says any more which
-    /// snapshots it recorded; one without pins either never recorded any, as older versions left
-    /// a review nobody marked, and keeps nothing.
+    /// A review whose log was lost, or restored from before its last revisions, keeps every
+    /// snapshot that is pinned.
     #[test]
-    fn a_review_without_a_log_keeps_what_is_pinned() -> eyre::Result<()> {
+    fn a_review_with_an_older_log_or_none_keeps_what_is_pinned() -> eyre::Result<()> {
         let left = Left::new()?;
         left.cleaner.clean_up(&left.dir, 0)?;
-        std::fs::remove_file(left.dir.events())?;
-        let settled = SETTLED.as_secs();
-        let cleaned = left.cleaner.clean_up(&left.dir, settled);
-        assert!(
-            matches!(cleaned, Err(Error::LogReplaced { .. })),
-            "{cleaned:?}"
-        );
-        for snapshot in &left.snapshots {
-            assert!(left.has(snapshot)?, "{snapshot}");
+        let log = std::fs::read_to_string(left.dir.events())?;
+        let first = log.find('\n').map_or(0, |end| end + 1);
+        for restored in [log.get(..first), None] {
+            match restored {
+                Some(restored) => std::fs::write(left.dir.events(), restored)?,
+                None => std::fs::remove_file(left.dir.events())?,
+            }
+            left.cleaner.clean_up(&left.dir, SETTLED.as_secs())?;
+            assert!(!left.has(&left.unrecorded)?);
+            for snapshot in &left.snapshots {
+                assert!(left.has(snapshot)?, "{snapshot}");
+            }
         }
+        Ok(())
+    }
 
+    /// An archive whose only pack holds nothing a review recorded, as earlier versions left one
+    /// nobody marked, is emptied.
+    #[test]
+    fn an_archive_that_nothing_needs_is_emptied() -> eyre::Result<()> {
+        let left = Left::new()?;
         let archive = left.cleaner.archive.sibling(&left.dir.archive())?;
+        left.cleaner.clean_up(&left.dir, 0)?;
+        left.cleaner.clean_up(&left.dir, SETTLED.as_secs())?;
+        assert_eq!(packs_of(&left.dir)?.len(), 1);
+
         let pins = archive.repo().refs_under("refs/snap/")?.into_iter();
         archive.delete_refs(&pins.map(|pin| pin.name).collect::<Vec<_>>())?;
-        left.cleaner.clean_up(&left.dir, settled)?;
+        std::fs::remove_file(left.dir.events())?;
+        std::fs::write(archive.path().join("compacted"), b"")?;
+        left.cleaner.clean_up(&left.dir, SETTLED.as_secs())?;
         assert_eq!(packs_of(&left.dir)?.len(), 0);
         Ok(())
     }
 
-    /// Opening a review ends the time nobody had it open, which starts anew once a cleanup finds
-    /// it closed again.
+    /// Opening a review ends the time nobody had it open, and a cleanup leaves the review it runs
+    /// for alone.
     #[test]
     fn an_open_ends_the_time_nobody_had_a_review_open() -> eyre::Result<()> {
         let recorded = Recorded::new(1)?;

@@ -3,9 +3,11 @@
 ## Unreleased
 
 - **Finished reviews give their disk space back.** `cr` cleaned up after a review only when you opened
-  that review again. An app now does it for every review nobody opened for a day, in the background.
+  that review again. Now each start of an app does it for every review nobody opened for a day, in the
+  background.
 - **A branch that follows `main` finds its pull request.** After `git switch -c topic origin/main` and
   a push without `-u`, `cr` refused the pull request `gh` found and compared with the default branch.
+
 ## v0.5.0
 
 - **The terminal app's log says when and where.** Each line of `review-tui.log` starts with its time

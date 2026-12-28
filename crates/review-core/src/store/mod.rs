@@ -98,8 +98,9 @@ impl ReviewDir {
     /// Returns the path of when a cleanup first found that nobody has the review open.
     ///
     /// Only a holder of the review's lease alone writes or reads it, and every open removes it
-    /// under the lease, so it never dates from before the review was last open, however that
-    /// ended, and a review without one counts as open until now.
+    /// under the lease, so it does not date from before the review was last open, however that
+    /// ended, unless an earlier version opened it, and a review without one counts as open until
+    /// now.
     #[must_use]
     pub(crate) fn idle(&self) -> PathBuf {
         self.root.join("idle.json")

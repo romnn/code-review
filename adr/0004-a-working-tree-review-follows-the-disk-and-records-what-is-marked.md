@@ -103,9 +103,10 @@ processes left behind.
   longer than something needs it.**
   Nothing expires: a recorded revision stays readable, so review state carries along every
   link of the history.
-  What the log does not record goes once nothing uses it: captures a window showed, `HEAD`
-  imported for a capture, and a `refs/snap/` pin a recording wrote before it died without
-  appending its record.
+  What the log does not record and no `refs/snap/` pin names goes once nothing uses it: captures a
+  window showed, and `HEAD` imported for a capture.
+  A pin the log does not record stays: a recording that died before it appended its record leaves
+  one, but so does a log that was lost or restored from an older backup.
 - **Only a holder of the review's lease alone removes anything.**
   Each review has a lease, `locks/<digest>.lock` in the data directory, named for the name of
   its directory as the filesystem resolves it, the key encoded in ASCII, in lowercase, so a
@@ -131,16 +132,16 @@ processes left behind.
   `scratch/` leads out of it.
 - **An app cleans up the reviews nobody opens any more.**
   Once the review it opened shows, an app goes over the other reviews of the data directory in one
-  background job, and does for each whose lease it gets alone, without waiting, what an open of it
-  would, whatever became of its checkout: the archive is maintained by itself, reading no clone's
-  configuration.
+  job on a thread of its own, and does for each whose lease it gets alone, without waiting, what an
+  open of it would, whatever became of its checkout: the archive is maintained by itself, reading no
+  clone's configuration.
   It writes since when nobody has the review open into the review's `idle.json`, which every open
   removes under the lease, and compacts the archive a day after, whatever git's thresholds say: a
   review in daily use keeps what its windows showed, which its next capture needs again.
   So nothing is written as a window closes, a crash leaves nothing stale, and a review an earlier
   version left counts from when it is first seen.
-  An archive with pins whose log has no record is left as it is, since the log was lost and the pins
-  are all that says what it recorded.
+  Versions before this one leave the file as it is, so a review they opened since is compacted a day
+  after it was first found closed, which costs its next capture an import.
 - **Compaction stages a pack, and cr installs it.**
   `git pack-objects` packs everything the recorded snapshots reach, without their parents,
   with deltas, into a directory of its own under `scratch/`, as one pack whatever the clone's
@@ -156,7 +157,8 @@ processes left behind.
   An open compacts an archive that no compaction finished yet, as after a move into it, whose
   packs have no deltas, and one that holds more loose objects or packs than git's own
   `gc.auto` and `gc.autoPackLimit` allow; while the data directory is over its limit, any
-  archive with more than one pack or a loose object.
+  archive that holds other packs than the last compaction left, which its `compacted` file names,
+  or a loose object.
 - **Probes add nothing to the archive.** Asking which tree is on disk, or what git ignores,
   imports and writes into an object database of the probe's own under `scratch/`, which reads
   the archive's as an alternate and goes with the probe.
@@ -331,12 +333,12 @@ processes left behind.
   open that compacted it took 0.86 s, where an open with nothing due takes 22 ms.
   The window that open is for waits for the compaction; quitting never compacts.
   A compaction needs room for the new pack before the old ones go.
-  It drops what windows showed along with everything else no `refs/snap/` pin reaches, so the
-  first capture after it imports `HEAD` again.
+  It drops what windows showed along with everything else neither the log nor a `refs/snap/` pin
+  reaches, so the first capture after it imports `HEAD` again.
 - A review that is always open somewhere is not compacted until nothing has it open, and its
   archive grows by a pack per capture meanwhile.
-- On a data directory of 49 archives and 8.0 GB, the first cleanup took 86 s in the background and
-  left 4.2 GB; most of what went belonged to two reviews that were never opened again. Compacting
+- On a data directory of 49 archives and 8.0 GB, the first cleanup took 25 s in the background and
+  left 3.7 GB; half of what went belonged to two reviews that were never opened again. Compacting
   the largest archive, 1.7 GB, takes 3 s, which an open of that review waits for. Quitting does not
   wait for a cleanup.
 - A capture imports `HEAD`'s objects once per commit; checking which objects of the index it
