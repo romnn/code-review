@@ -1254,9 +1254,10 @@ Rules:
 Retention keeps storage bounded by what review state needs
 ([ADR 4](adr/0004-a-working-tree-review-follows-the-disk-and-records-what-is-marked.md)):
 
-- **Every recorded snapshot stays until `cr drop`.** Nothing expires; what the log does not
-  record goes once nothing uses it.
-- **Only an open that has the review to itself removes anything.** Each review has a lease,
+- **Every recorded snapshot stays as long as its review.** What the log does not record goes once
+  nothing uses it. A review goes with `cr drop`, or once nobody opened it for `[review] keep_days`,
+  60 by default; `"forever"` keeps every review.
+- **Only a holder of the review's lease alone removes anything.** Each review has a lease,
   `locks/<digest>.lock` in the data directory, named for its encoded key in lowercase, which
   everything that uses the review holds shared: windows, commands, probes, blob readers and
   every job a window queued. An open that can take it exclusively without waiting removes the
@@ -1265,6 +1266,11 @@ Retention keeps storage bounded by what review state needs
   the archive when it is due, lets go, and starts over as an open that maintained nothing,
   under the lease held shared. An open that finds the review in use does none of it.
   Maintenance follows no symbolic link out of the data directory.
+- **An app cleans up the reviews nobody has open.** Once its own review shows, it does for each other
+  review of the data directory whose lease it gets without waiting what an open of it would, also
+  without its checkout, compacts it once nobody had it open for a day, and removes it once that is
+  `keep_days`. `idle.json` says since when nobody has the review open: the cleanup writes it and every
+  open removes it.
 - **Compaction stages a pack and cr installs it.** `git pack-objects` packs what the recorded
   snapshots reach, without their parents, into a directory under `scratch/`, as exactly one
   pack whatever the clone's configuration; once the snapshots are whole in that pack alone, cr

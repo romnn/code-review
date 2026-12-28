@@ -25,6 +25,7 @@ mod trust;
 pub use checkout::{Ancestry, BaseRef, Subject};
 pub use info::{Commit, PullRequest, ReviewInfo};
 pub use live::{Capture, LiveCapture};
+pub use retention::CleanedUp;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

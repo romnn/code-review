@@ -99,10 +99,10 @@ processes left behind.
   An object the reviewed repository lacks, as after it collected one during an import, fails the
   capture or the recording, naming it.
   What a partial clone lacks comes from its remote first, straight into the review's data.
-- **The archive keeps every recorded snapshot until the review is dropped, and nothing else
-  longer than something needs it.**
-  Nothing expires: a recorded revision stays readable, so review state carries along every
-  link of the history.
+- **The archive keeps every recorded snapshot as long as the review, and nothing else longer than
+  something needs it.**
+  No revision expires on its own: a recorded one stays readable, so review state carries along
+  every link of the history.
   What the log does not record and no `refs/snap/` pin names goes once nothing uses it: captures a
   window showed, and `HEAD` imported for a capture.
   A pin the log does not record stays: a recording that died before it appended its record leaves
@@ -142,6 +142,16 @@ processes left behind.
   version left counts from when it is first seen.
   Versions before this one leave the file as it is, so a review they opened since is compacted a day
   after it was first found closed, which costs its next capture an import.
+- **A review nobody opens for 60 days is removed whole.**
+  The same cleanup removes it as `cr drop` does, its marks and notes included, and the app's log
+  names it.
+  `[review] keep_days` in the configuration file sets another number of days, and `"forever"` keeps
+  every review; the cleanup reads the file as it starts, and removes nothing when the file has a
+  mistake anywhere, since that may be where the reviewer asked to keep them.
+  The days count from `idle.json`, or from the log's last record when that is later, as when an
+  earlier version, which leaves `idle.json` as it is, marked something, or when the clock was wrong as
+  the review was found closed.
+  A clock set two months ahead still expires what nobody has open.
 - **Compaction stages a pack, and cr installs it.**
   `git pack-objects` packs everything the recorded snapshots reach, without their parents,
   with deltas, into a directory of its own under `scratch/`, as one pack whatever the clone's
@@ -355,8 +365,8 @@ processes left behind.
   repository as they were.
 - Once the data directory holds 10 GiB, captures, new revisions and walkthroughs are refused
   until the reviewer opens reviews with space to reclaim with nothing else having them open,
-  or drops reviews; a window opens on its review's last recorded revision, and nothing
-  expires on its own.
+  or drops reviews, or until reviews expire; a window opens on its review's last recorded
+  revision.
 - Each review leaves an empty lease file in `locks/`, also once dropped, so a drop never races
   an open over which file is the lease.
 - A pull request's refresh reads the remote's advertised tips before reusing local objects.

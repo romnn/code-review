@@ -242,8 +242,8 @@ pub(super) enum Outcome {
     PullRequest(Box<Looked>),
     /// The watch on the working tree stopped.
     Unwatched,
-    /// The reviews nobody has open were cleaned up, but for these reasons.
-    CleanedUp(Vec<String>),
+    /// The reviews nobody has open were cleaned up.
+    CleanedUp(review_core::CleanedUp),
     /// The engine stopped, as the app quits.
     Disposed,
 }
@@ -596,10 +596,17 @@ impl Model {
             Outcome::PullRequest(looked) => self.looked_up(*looked),
             Outcome::Revoked => self.revoked(),
             Outcome::MovesCached | Outcome::Unwatched => {}
-            Outcome::CleanedUp(problems) => {
-                for problem in problems {
+            Outcome::CleanedUp(cleaned) => {
+                for review in cleaned.expired {
                     self.effect(Effect::Log(format!(
-                        "could not clean up a saved review: {problem}"
+                        "removed the review {review}, which nobody opened for as long as reviews \
+                         are kept"
+                    )));
+                }
+                for problem in cleaned.problems {
+                    self.effect(Effect::Log(format!(
+                        "could not clean up a saved review: {}",
+                        super::live::causes(&problem)
                     )));
                 }
             }

@@ -10969,8 +10969,9 @@ fn checkout_host(dir: &Path) -> (Host, std::path::PathBuf) {
     (host, repo)
 }
 
-/// Opening a review looks after the others nobody has open: a cleanup writes down that they are
-/// closed, and leaves the one in the window alone.
+/// Opening a review looks after the others nobody has open: a cleanup writes down that one is
+/// closed, and later removes it once the days of the configuration file, as it is then, are over,
+/// which the log says; it leaves the one in the window alone.
 #[test]
 fn opening_a_review_cleans_up_the_others() {
     let dir = tempfile::tempdir().unwrap();
@@ -10983,13 +10984,34 @@ fn opening_a_review_cleans_up_the_others() {
         },
     )
     .unwrap();
+    let key = other.key().clone();
     let closed = other.dir().root().to_path_buf();
     // ast-grep-ignore: no-explicit-drop
     drop(other);
 
-    let host = Host::open_loaded(loaded, settings());
+    let mut host = Host::open_loaded(loaded, settings());
     assert!(closed.join("idle.json").exists());
     assert!(!host.review.dir().root().join("idle.json").exists());
+
+    // As if both were ninety days ago.
+    let long_ago = std::time::SystemTime::now() - Duration::from_hours(24 * 90);
+    std::fs::write(closed.join("idle.json"), "0").unwrap();
+    let log = std::fs::File::options()
+        .write(true)
+        .open(closed.join("events.jsonl"))
+        .unwrap();
+    log.set_modified(long_ago).unwrap();
+    let config = dir.path().join("config.toml");
+    host.update(|model| model.settings.config_path = Some(config.clone()));
+    for (keep, stays) in [("91", true), ("90", false)] {
+        std::fs::write(&config, format!("review.keep_days = {keep}")).unwrap();
+        host.update(Model::clean_up_reviews);
+        host.settle();
+        assert_eq!(closed.exists(), stays, "kept for {keep} days");
+    }
+    let said =
+        format!("removed the review {key}, which nobody opened for as long as reviews are kept");
+    assert!(host.logged.contains(&said), "{:?}", host.logged);
 }
 
 /// The overview's revisions are those of the capture on screen each time it opens.

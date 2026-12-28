@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Breaking:** a review nobody opened for 60 days is removed, its marks and notes included. The days
+  start counting with this version. To keep reviews longer, set `keep_days` under `[review]` in
+  `~/.config/code-review/config.toml` to another number, or to `"forever"`.
+
 ## v0.5.1
 
 - **Space counts on the first press.** In the whole file (`=`), on a `Cargo.lock`'s packages, on a

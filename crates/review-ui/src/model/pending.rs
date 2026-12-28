@@ -878,13 +878,16 @@ impl Model {
         self.clean_up_reviews();
     }
 
-    /// Cleans up the saved reviews nobody has open, once as the app starts, on a thread of its own:
-    /// it mostly waits for git and the disk, and can take a minute the first time, which nothing the
-    /// review in the window needs may wait for.
-    fn clean_up_reviews(&mut self) {
-        self.spawn_with(Lane::Own, Subject::Always(Because::Upkeep), |parts| {
-            let problems = parts.review.clean_up_others();
-            Outcome::CleanedUp(problems.iter().map(|err| causes(err)).collect())
+    /// Cleans up the saved reviews nobody has open, once as the app starts, and removes those that
+    /// expired by what the configuration file says as it does.
+    ///
+    /// It runs on a thread of its own: it mostly waits for git and the disk, and can take a minute
+    /// the first time, which nothing the review in the window needs may wait for.
+    pub(super) fn clean_up_reviews(&mut self) {
+        let config = self.settings.config_path.clone();
+        self.spawn_with(Lane::Own, Subject::Always(Because::Upkeep), move |parts| {
+            let keep = crate::config::keep(config.as_deref());
+            Outcome::CleanedUp(parts.review.clean_up_others(keep))
         });
     }
 
