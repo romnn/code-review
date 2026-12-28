@@ -559,6 +559,25 @@ mod pull_requests {
         Ok(())
     }
 
+    /// The pull request `gh` finds is the branch's, whatever the branch pulls: one that follows
+    /// `main` and was pushed under its own name, as after `git switch -c feature origin/main` and a
+    /// push without `-u`, or under another name, as a refspec has it.
+    #[gtest]
+    fn a_branch_that_follows_main_has_the_pull_request_it_was_pushed_for() -> eyre::Result<()> {
+        let test = feature_repo()?;
+        test.git(&["config", "branch.feature.remote", "origin"])?;
+        test.git(&["config", "branch.feature.merge", "refs/heads/main"])?;
+        let scratch = tempfile::tempdir()?;
+        let mut repo = Repo::discover(test.path())?;
+        for head in ["feature", "published/feature"] {
+            answering_gh(&mut repo, scratch.path(), head)?;
+            let found = github::for_checkout(&repo, Duration::from_secs(30))?
+                .ok_or_else(|| eyre::eyre!("HEAD is on a branch"))?;
+            expect_that!(found.pull_request.map(|found| found.number), some(eq(7)));
+        }
+        Ok(())
+    }
+
     /// A branch renamed after its pull request was opened keeps it: it still pulls the branch
     /// the pull request is from.
     #[gtest]
@@ -595,54 +614,43 @@ mod pull_requests {
         Ok(())
     }
 
-    /// An answer during which the branch was pointed elsewhere may be for another, so it is
-    /// refused as raced; one that is not the branch's own pull request is refused as such,
-    /// since asking again gets the same answer from a branch that `gh` resolves elsewhere;
-    /// while `HEAD` is detached, `gh` is not asked at all.
+    /// An answer during which the branch was pointed elsewhere, or the checkout switched to another
+    /// one and back, may be for another, so it is refused as raced, whether it found a pull request
+    /// or none; while `HEAD` is detached, `gh` is not asked at all.
     #[gtest]
     fn a_lookup_during_which_the_branch_moved_is_refused() -> eyre::Result<()> {
         let test = feature_repo()?;
+        test.git(&["branch", "other"])?;
         let scratch = tempfile::tempdir()?;
         let mut repo = Repo::discover(test.path())?;
         let json = pull_request_json("feature", "OPEN");
-        fake_gh(
-            &mut repo,
-            scratch.path(),
-            &formatdoc! {r"
-                git config branch.feature.merge refs/heads/elsewhere
-                cat <<'JSON'
-                {json}
-                JSON
-            "},
-        )?;
-        expect_that!(
-            github::for_checkout(&repo, Duration::from_secs(30)),
-            err(matches_pattern!(Error::Raced(_)))
-        );
+        let answer = formatdoc! {r"
+            cat <<'JSON'
+            {json}
+            JSON
+        "};
+        let nothing = "echo 'no pull requests found for branch' >&2; exit 1";
+        let there_and_back = "git checkout --quiet other; git checkout --quiet feature";
+        for (moves, answers) in [
+            (
+                "git config branch.feature.merge refs/heads/elsewhere",
+                answer.as_str(),
+            ),
+            (there_and_back, answer.as_str()),
+            (there_and_back, nothing),
+        ] {
+            let script = formatdoc! {"
+                {moves}
+                {answers}
+            "};
+            fake_gh(&mut repo, scratch.path(), &script)?;
+            expect_that!(
+                github::for_checkout(&repo, Duration::from_secs(30)),
+                err(matches_pattern!(Error::Raced(_))),
+                "{moves}"
+            );
+        }
 
-        // A branch switched away and back while `gh` ran looks the same before and after, but
-        // `gh` answered for the other: a pull request from another head than the branch pulls
-        // is not its own.
-        test.git(&["config", "branch.feature.merge", "refs/heads/feature"])?;
-        answering_gh(&mut repo, scratch.path(), "elsewhere")?;
-        expect_that!(
-            github::for_checkout(&repo, Duration::from_secs(30)),
-            err(matches_pattern!(Error::UnexpectedOutput { .. }))
-        );
-        test.git(&["config", "branch.feature.merge", "refs/pull/8/head"])?;
-        answering_gh(&mut repo, scratch.path(), "feature")?;
-        expect_that!(
-            github::for_checkout(&repo, Duration::from_secs(30)),
-            err(matches_pattern!(Error::UnexpectedOutput { .. }))
-        );
-        test.git(&["config", "--unset", "branch.feature.merge"])?;
-        answering_gh(&mut repo, scratch.path(), "other-name")?;
-        expect_that!(
-            github::for_checkout(&repo, Duration::from_secs(30)),
-            err(matches_pattern!(Error::UnexpectedOutput { .. }))
-        );
-
-        std::fs::remove_file(scratch.path().join("gh-cwd"))?;
         test.git(&["checkout", "--quiet", "--detach"])?;
         answering_gh(&mut repo, scratch.path(), "feature")?;
         expect_that!(

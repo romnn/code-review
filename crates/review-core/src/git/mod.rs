@@ -49,7 +49,7 @@ pub(crate) use policy::{COMMAND_CONFIG, COMMAND_ENV, CommandPolicy};
 pub(crate) use private::{PrivateRepo, refuse_inside};
 pub(crate) use session::{GitSession, TreeMap};
 pub use snapshot::{LeftOut, WorktreeCapture};
-pub(crate) use state::IndexStamp;
+pub(crate) use state::FileStamp;
 pub use state::{BranchIdentity, Busy, Head};
 
 use crate::error::Error;

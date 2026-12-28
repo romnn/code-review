@@ -23,9 +23,10 @@ pub struct Head {
 /// What decides which pull request a branch has: the branch, where it pulls from and pushes
 /// to, and the commits it is at there, which a push moves.
 ///
-/// A pull request belongs to the remote branch a local one tracks, which may have another
-/// name, such as `topic` for a local `review-topic`, or be a pull request's own ref, as
-/// `gh pr checkout` sets up; so two branches are the same only when all of this is.
+/// A pull request is of the remote branch a local one is pushed to, which is not always the one it
+/// pulls, such as `main` for a branch made from it, nor of the same name; or the branch pulls the
+/// pull request's own ref, as `gh pr checkout` sets up. So two branches are the same only when all
+/// of this is.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct BranchIdentity {
     /// The local branch, such as `feat/x`.
@@ -46,13 +47,11 @@ pub struct BranchIdentity {
 }
 
 impl BranchIdentity {
-    /// Whether `other` pulls from and pushes to the same as this branch, so it has the same
-    /// pull request: equal but for the commits it is at there, which every push and fetch moves,
-    /// and for the local name while the branch pulls a ref of its own, so a branch renamed
-    /// locally keeps its pull request, and two that pull the same ref share it.
+    /// Whether `other` is this branch, pulling from and pushing to the same, so it has the same
+    /// pull request: equal but for the commits it is at there, which every push and fetch moves.
     #[must_use]
     pub fn tracks_the_same(&self, other: &Self) -> bool {
-        (self.merge.is_some() || self.branch == other.branch)
+        self.branch == other.branch
             && self.remote == other.remote
             && self.merge == other.merge
             && self.push_remote == other.push_remote
@@ -105,10 +104,9 @@ const BUSY_MARKERS: [(&str, Busy); 7] = [
     ("BISECT_LOG", Busy::Bisect),
 ];
 
-/// The real index's modification time and size, which every command that writes the index
-/// changes.
+/// The modification time and size of a file git writes, which every command that writes it changes.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct IndexStamp {
+pub(crate) struct FileStamp {
     modified: SystemTime,
     len: u64,
 }
@@ -189,8 +187,19 @@ impl Repo {
     }
 
     /// Returns the real index's stamp, or `None` when there is no index.
-    pub(crate) fn index_stamp(&self) -> Result<Option<IndexStamp>, Error> {
-        let path = self.git_dir().join("index");
+    pub(crate) fn index_stamp(&self) -> Result<Option<FileStamp>, Error> {
+        self.stamp("index")
+    }
+
+    /// Returns the stamp of what `HEAD` is, which every switch writes anew, so one there and back
+    /// shows too.
+    pub(crate) fn head_stamp(&self) -> Result<Option<FileStamp>, Error> {
+        self.stamp("HEAD")
+    }
+
+    /// Returns the stamp of the file `name` in the git directory, or `None` when there is none.
+    fn stamp(&self, name: &str) -> Result<Option<FileStamp>, Error> {
+        let path = self.git_dir().join(name);
         let metadata = match std::fs::metadata(&path) {
             Ok(metadata) => metadata,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -199,7 +208,7 @@ impl Repo {
         let modified = metadata
             .modified()
             .map_err(|source| Error::io("read", &path, source))?;
-        Ok(Some(IndexStamp {
+        Ok(Some(FileStamp {
             modified,
             len: metadata.len(),
         }))
@@ -222,13 +231,13 @@ mod tests {
         }
     }
 
-    /// The local name counts only for a branch that pulls nothing: one renamed while it pulls
-    /// the same ref tracks the same, and so do two that pull it.
+    /// Two branches that pull the same ref, such as `main`, are each pushed under their own name.
     #[test]
-    fn the_local_name_counts_only_without_a_merge_ref() {
-        let topic = tracking("topic", Some("refs/heads/topic"));
-        assert!(topic.tracks_the_same(&tracking("renamed", Some("refs/heads/topic"))));
-        assert!(!topic.tracks_the_same(&tracking("topic", Some("refs/heads/other"))));
+    fn a_branch_tracks_the_same_only_under_its_own_name() {
+        let topic = tracking("topic", Some("refs/heads/main"));
+        assert!(topic.tracks_the_same(&tracking("topic", Some("refs/heads/main"))));
+        assert!(!topic.tracks_the_same(&tracking("other", Some("refs/heads/main"))));
+        assert!(!topic.tracks_the_same(&tracking("topic", Some("refs/heads/topic"))));
         assert!(!tracking("a", None).tracks_the_same(&tracking("b", None)));
         assert!(tracking("a", None).tracks_the_same(&tracking("a", None)));
     }
