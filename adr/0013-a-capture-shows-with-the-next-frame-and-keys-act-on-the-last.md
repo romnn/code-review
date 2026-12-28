@@ -108,8 +108,7 @@ read no unit may show as reviewed.
   folds, copies, searches, or marks uses those operands. Applying it checks that its destination
   still applies. Relative movement uses the presented navigator and advances its pending
   position for every press. Enter after movement in the same batch still opens the hunk or file
-  the frame showed. An off-screen diff hunk can be revealed by Space and marked once its
-  selection and a row show together ([ADR 15](0015-a-folders-diff-takes-the-keys-across-its-files.md)).
+  the frame showed.
   A held review key carries the capture identity as well as its subject. Enter in either
   picker follows the same rule and does nothing until the selected result for the current
   query appears in a presented frame. Opening another overlay closes the picker.

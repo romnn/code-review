@@ -882,7 +882,7 @@ hides, such as `L14 · snapshot · 1 added line hidden`, which Enter expands in 
 `Cargo.lock` alone reads as its packages' changes, one quiet row each,
 `serde 1.0.216 → 1.0.217`, `+ foo 0.3.1`, `− bar 2.0.0` or `serde 1.0.217 · checksum changed`,
 paired by name and source, then how many hunks change it outside these packages, in place of its
-text in either view. Enter on a row shows its text, and the rows mark nothing
+text in either view. Enter on a row shows its text, and the review keys mark the whole file
 ([ADR 17](adr/0017-a-data-files-changes-show-by-path.md)). Collapsed units still need a mark; the
 UI offers one action to mark a whole category, and every category stays visible as a count.
 
@@ -1714,9 +1714,10 @@ it, muted, so it never reads as code.
   fast enough.
 - **Keys act on what shows.** Every mark resolves its target from the screen in one place:
   in the tree, the file under the cursor must be the file whose diff shows; in the diff, the
-  rows must be the selected file's and the selected hunk must be on screen (one scrolled away
-  is shown first, and the next press marks it); in the buffer, only a buffer of the selected
-  file has hunks, and Space first shows one that removes or replaces lines in the diff. Every way a file comes to show (the tree, `n`, following a move, a picker)
+  rows must be the selected file's; in the buffer, only a buffer of the selected file has hunks.
+  The first press marks the selected hunk, wherever its rows are and whatever the view leaves out
+  of it, and never moves the view instead: the reviewer decides when they have seen enough. Every
+  way a file comes to show (the tree, `n`, following a move, a picker)
   goes through one function that also reveals it in the tree, clearing a filter that hides it
   and unfolding its folders. A diff search selects the hunk that holds its match, or the
   nearest one for unchanged code.

@@ -74,7 +74,7 @@ rendered, though a GitHub workflow's `${{ }}` is plain YAML text.
   whose packages are the same shows its text under a line saying so, the read classed as a
   fallback once it completes, and one in a format not read, without a name and a version as
   strings for every package, or listing a package twice shows it under why.
-- **Enter on a package shows its text there; the packages mark nothing.** Each row is a stop for
+- **Enter on a package shows its text there; the review keys mark the whole file.** Each row is a stop for
   `j` and `k`, and Find searches them, a match selecting its row as a click does. Enter shows
   the text at the first hunk that changes what changed of the package, its members that differ
   or the record only one version has, in the new version and then in the old one, and shows the
@@ -83,10 +83,8 @@ rendered, though a GitHub workflow's `${{ }}` is plain YAML text.
   when the text is; on the count, at the first hunk it counts. Showing the text turns the
   packages off for that file, as `d`
   does, in either view; `d` shows them again, and switching the view keeps the selected
-  package. A package's checksum, source and dependencies stay folded, and one unit may hold
-  several packages' changes, so the packages show no unit whole and mark nothing: a review key
-  on them shows the text instead, at the selected package's hunk in the diff and where the text
-  was left from the files, where the keys mark as on any text.
+  package. One unit may hold several packages' changes, so no package marks on its own: a review
+  key on any of them marks the whole file, as on its row in the files, and the packages stay.
 - **Enter shows the code of the hunk it shows the text at, from any data view,** unfolding it
   where the reviewer folded it or it folds as approved, and expanding a noise file's rule, so
   the hunk it lands on shows what it changes.

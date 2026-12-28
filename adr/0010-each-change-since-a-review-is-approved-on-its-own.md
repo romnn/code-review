@@ -62,14 +62,12 @@ diff that can align differently whenever either side changes.
   whose changes all wait so is no stop. Once saved, the rows show what is left, the selection
   kept as itself and where it was on screen. A refusal rereads the review and is reported as a
   failed save naming the run's file and line, and the selection stays where the reviewer is. Flags, resets and file and folder marks act on whole units. A
-  unit the reviewer folds is one hunk, and Space there unfolds it at its first run rather than
-  approving it whole. A unit that shows whole stays one stop. The file's meter counts units.
+  unit the reviewer folds is one hunk, and Space there approves it whole. A unit that shows whole stays one stop. The file's meter counts units.
 - **The review buffer marks a unit's runs, not the whole unit,** the lines Space acts on there.
-  It shows the new version only, so Space approves nothing there that removes or replaces lines,
-  a run or a whole unit alike: it leaves for the hunk in the diff, unfolded, where the next press
-  approves it. The diff shows nothing until the hunk's code is laid out, so no press acts on a
-  fold row in between. A mark at the removed lines would not do, since it does not say what they
-  were.
+- **The first Space approves, wherever it is pressed.** In the buffer, which shows the new version
+  only, on a folded unit and on a hunk scrolled away, Space once showed the code instead and
+  approved on the next press. Rejected: the reviewer decides how closely to look, and a key that
+  sometimes moves the view and sometimes approves makes every press need a check.
 - **Text a partial approval left is in no file,** so its lines have no line numbers or syntax
   colors of a head; lines a whole mark approved keep both. The comparison names where its
   baseline comes from, `ReviewedBaseline::Head` or `Partial`, which the app's and `cr show`'s
@@ -92,5 +90,5 @@ diff that can align differently whenever either side changes.
 - `crates/review-core/src/view.rs` (`Delta::approving`, `ReviewedBaseline`, `ShownRun`)
 - `crates/review-core/src/review/mod.rs` (`Review::approve_run`)
 - `crates/review-ui/src/rows/mod.rs` (`Hunk`, `Shown`)
-- `crates/review-ui/src/model/marks.rs` (`approve_change`, `unfold_changes`, `show_in_diff`)
+- `crates/review-ui/src/model/marks.rs` (`approve_change`)
 - PLAN.md, "Carrying state across revisions" and "Views"

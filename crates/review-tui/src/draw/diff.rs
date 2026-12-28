@@ -10,8 +10,6 @@
 //! The tool's own rows (hunk headers, gaps, notes and moves) sit on their bands without a
 //! gutter.
 
-use std::ops::Range;
-
 use ratatui::layout::Rect;
 use review_ui::color::{Hsla, Rgba};
 use review_ui::frame::List;
@@ -41,13 +39,13 @@ const GAP_LEAD: u16 = 3;
 
 /// The diff's rows under [`file_header`], or the card of a state without rows.
 ///
-/// Returns the text of the tool's own rows for selection and the painted screen rows.
+/// Returns the text of the tool's own rows for selection.
 pub fn draw(
     painter: &mut Painter<'_>,
     model: &Model,
     palette: &Palette,
     panes: &Panes,
-) -> (DrawnText, Range<usize>) {
+) -> DrawnText {
     let list = panes.list;
     let background = opaque(palette.background);
     painter.fill(list, background);
@@ -60,7 +58,7 @@ pub fn draw(
     };
     let text_offset = text_offset(model);
     let mut drawn = DrawnText::default();
-    for (index, y) in visible.clone().zip(list.top()..list.bottom()) {
+    for (index, y) in visible.zip(list.top()..list.bottom()) {
         let Some(row) = model.rows.row_on_screen(index) else {
             break;
         };
@@ -87,7 +85,7 @@ pub fn draw(
     if let Some(card) = header::diff_state(model, palette) {
         state_card(painter, palette, list, &card);
     }
-    (drawn, visible)
+    drawn
 }
 
 /// How far the diff's code has moved left, in whole cells.

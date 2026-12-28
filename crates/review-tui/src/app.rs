@@ -1319,7 +1319,6 @@ impl App {
         let frame = self
             .model()
             .frame_targets(&review_ui::model::FrameCoverage {
-                diff: drawn.diff,
                 buffer,
                 picker,
                 said: drawn.said,
@@ -1731,15 +1730,14 @@ mod tests {
         for failed in [Failure::Flush, Failure::End] {
             failure.set(failed);
             assert!(crate::terminal::draw(&mut terminal, &mut app).is_err());
-            app.update(|model| model.key(Action::ToggleApprove, false));
+            app.update(|model| model.key(Action::ToggleBuffer, false));
             assert_eq!(app.model().mode, Mode::Buffer);
         }
 
-        // Space acts on the buffer once a frame showed it: the hunk replaces lines, so it goes
-        // to the diff.
+        // The key that opened the buffer closes it once a frame showed it.
         failure.set(Failure::None);
         crate::terminal::draw(&mut terminal, &mut app).unwrap();
-        app.update(|model| model.key(Action::ToggleApprove, false));
+        app.update(|model| model.key(Action::ToggleBuffer, false));
         assert_eq!(app.model().mode, Mode::Diff);
     }
 

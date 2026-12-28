@@ -133,7 +133,6 @@ pub struct Scene<'a> {
 
 pub struct DrawnFrame {
     pub text: Vec<(Pane, DrawnText)>,
-    pub diff: Range<usize>,
     /// How far the frame shows the messages on the status line.
     pub said: u64,
 }
@@ -175,17 +174,17 @@ pub fn frame(
         divider_line(&mut painter, &palette, divider);
     }
     let compared = comparison.zip(panes.comparison);
-    let (header, notes, diff) = if model.mode == Mode::Buffer && model.buffer.is_some() {
+    let (header, notes) = if model.mode == Mode::Buffer && model.buffer.is_some() {
         let header = buffer::header_row(&mut painter, model, &palette, panes.header);
         buffer::draw(&mut painter, model, &palette, panes);
-        (header, DrawnText::default(), 0..0)
+        (header, DrawnText::default())
     } else {
         let header = diff::file_header(&mut painter, model, &palette, panes.header);
-        let (notes, diff) = diff::draw(&mut painter, model, &palette, panes);
+        let notes = diff::draw(&mut painter, model, &palette, panes);
         if let Some((shown, placed)) = compared {
             compare::draw(&mut painter, &palette, shown, &placed);
         }
-        (header, notes, diff)
+        (header, notes)
     };
     if let Some(find) = panes.find {
         bars::find_bar(&mut painter, model, &palette, find, editor);
@@ -239,7 +238,7 @@ pub fn frame(
     if let (Some((shown, placed)), Some(mut images), None) = (compared, images, model.overlay) {
         compare::images(buffer, shown, &placed, &mut images);
     }
-    DrawnFrame { text, diff, said }
+    DrawnFrame { text, said }
 }
 
 /// Draws the overlay that is open over the panes, and returns where its text is.
