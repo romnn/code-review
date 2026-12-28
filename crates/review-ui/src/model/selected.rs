@@ -1149,7 +1149,11 @@ impl Model {
             Some((*start, self.hunk_rows.get(at)?))
         });
         let offset = match same {
-            Some((start, rows)) => Some(*target + scroll::rows(rows.start) - scroll::rows(start)),
+            Some((start, rows)) => {
+                let moved = *target + scroll::rows(rows.start) - scroll::rows(start);
+                // Folded, a hunk taller than the view would end above it.
+                Some(moved.min(scroll::rows(rows.end) - 1.0))
+            }
             None => key
                 .as_ref()
                 .and_then(|key| key.find_line(&self.rows))

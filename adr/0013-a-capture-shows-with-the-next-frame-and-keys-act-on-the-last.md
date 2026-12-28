@@ -109,9 +109,8 @@ read no unit may show as reviewed.
   still applies. Relative movement uses the presented navigator and advances its pending
   position for every press. Enter after movement in the same batch still opens the hunk or file
   the frame showed.
-  A held review key carries the capture identity as well as its subject. Enter in either
-  picker follows the same rule and does nothing until the selected result for the current
-  query appears in a presented frame. Opening another overlay closes the picker.
+  Enter in either picker follows the same rule and does nothing until the selected result for the
+  current query appears in a presented frame. Opening another overlay closes the picker.
 - **The front end publishes the record at its presentation boundary.** The terminal publishes
   after flushing its output and ending the synchronized update. The desktop schedules a platform
   draw before GPUI can present changed targets. The callback forces that draw, and the following

@@ -16771,6 +16771,49 @@ fn space_in_the_buffer_approves_at_once() {
     }
 }
 
+/// Approving the last open hunk at its end, taller than the screen and above an approved one the
+/// reviewer opened, leaves the row it folds to in view rather than the hunk that moves up.
+#[test]
+fn approving_a_tall_hunk_at_its_end_keeps_it_in_view() {
+    let dir = tempfile::tempdir().unwrap();
+    let same = "same\n".repeat(20);
+    let base = format!("{same}{same}");
+    let long = |label: &str| {
+        (0..100).fold(String::new(), |lines, line| {
+            lines + &format!("{label} {line}\n")
+        })
+    };
+    let head = format!("{}{same}{}{same}", long("first"), long("second"));
+    let (review, _repo) = worktree_review_of(dir.path(), &[("a.txt", &base)], &[("a.txt", &head)]);
+    let mut host = Host::open_with(review, settings());
+    host.update(|model| model.show_file("a.txt"));
+    host.settle();
+    host.dispatch(Action::FocusDiff);
+    host.update(|model| model.select_hunk_at_once(1));
+    host.review_frame();
+    host.dispatch(Action::ToggleApprove);
+    host.settle();
+    host.update(|model| model.select_hunk_at_once(1));
+    host.present_current();
+    host.dispatch(Action::ToggleFold);
+    host.settle();
+    assert!(host.model().hunk_rows[1].len() >= 100, "opened again");
+
+    host.update(|model| {
+        model.select_hunk_at_once(0);
+        let end = scroll::rows(model.hunk_rows[0].end);
+        model.drag_list_to(List::Diff, end - 10.0);
+        model.go_to(cursor::On::Hunk(model.rows.hunks[0].clone()));
+    });
+    host.review_frame();
+    host.dispatch(Action::ToggleApprove);
+    host.settle();
+    host.review_frame();
+    let model = host.model();
+    assert_eq!(model.hunk_rows[0].len(), 1, "approved, it folds");
+    assert!(hunk_drawn(model, 0));
+}
+
 /// Keys that come before the frame after `=` act on the frame before it: a fold leaves the
 /// buffer open, and Space approves that frame's hunk.
 #[test]

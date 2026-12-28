@@ -950,7 +950,7 @@ branch when one exists. Otherwise it is the last revision recorded.
    same change of a run of the same base lines, its head lines the older head's at the same
    place in the change and its change distinguishable as a whole unit's must be, is a
    **piece** of the older unit, its head lines placed alike. It inherits the older unit's review state, but it is not the
-   whole unit, so no delta, note or held key follows it, and the reformatted lines need review.
+   whole unit, so no delta or note follows it, and the reformatted lines need review.
    Lines inserted inside the re-indent reopen it, as they can put its lines in another scope,
    unless they are blank lines, which the formatting proof counts as formatting.
 

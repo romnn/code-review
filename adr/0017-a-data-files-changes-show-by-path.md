@@ -136,7 +136,7 @@ rendered, though a GitHub workflow's `${{ }}` is plain YAML text.
   or after whitespace, as approval reads comments too, and `?` an explicit key only before
   whitespace, so `?probe` is a plain key; anything else falls back, so every byte of a version
   is inside a value or one of those.
-- **The review keys in a data view act on every unit it shows whole.** Its rows belong to no
+- **The review keys in a view by path act on every unit it shows whole.** Its rows belong to no
   hunk, so no bars, badges, ruler marks or hunk headers show. Space, `!` and `u`, in
   the diff or on its file in the files, approve, flag or reset at once all the units of the file
   whose every change the view shows, as on a file in the files, and the status line says how
@@ -292,8 +292,9 @@ rendered, though a GitHub workflow's `${{ }}` is plain YAML text.
 
 ## Consequences
 
-- A data file's changes read by meaning, and approving from them approves only lines whose
-  every change they show; what they leave to the text stays open and listed.
+- A data file's changes read by meaning, and approving from a view by path approves only lines
+  whose every change it shows; what it leaves to the text stays open and listed. A lockfile's
+  packages approve the whole file, what changes outside them included.
 - The data view shows no layout, so whitespace that comes with a changed token is approved with
   it, such as a blank line inserted beside an added member: JSON gives whitespace no meaning,
   and a unit that only lays its text out away from every change still needs the text.

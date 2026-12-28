@@ -544,7 +544,8 @@ impl Model {
             return true;
         }
         self.refresh_tree();
-        self.rebuild();
+        // An approved hunk folds, maybe above what the reviewer looks at.
+        self.rebuild_in_place();
         self.next_save();
         true
     }
