@@ -152,23 +152,42 @@ processes left behind.
   was behind as the review was found closed.
   A clock set two months ahead still expires what nobody has open, and an old copy of a review's
   directory put back in its place brings its old time along.
-- **Compaction stages a pack, and cr installs it.**
-  `git pack-objects` packs everything the recorded snapshots reach, without their parents,
-  with deltas, into a directory of its own under `scratch/`, as one pack whatever the clone's
-  configuration says; it must print exactly one pack whose pack and index are both there,
-  and the snapshots are checked to be whole in that pack alone.
-  Only then does cr flush the pack and its index to disk, move them beside the packs they
-  replace, over any file with their names, the index last, make the moves durable, through
-  to the disk on Windows and by syncing the directory on Unix, and remove those packs and
-  every loose object.
+- **Compaction stages packs, and cr installs them.**
+  Everything the recorded snapshots reach, without their parents, is packed with deltas into a
+  directory of its own under `scratch/`, whatever the clone's configuration says, and the snapshots
+  are checked to be whole in the staged packs alone.
+  Only then does cr flush the packs and their indexes to disk, move them beside the packs they
+  replace, over any file with their names, each index last, make the moves durable, through
+  to the disk on Windows and by syncing the directory on Unix, and remove the replaced packs
+  and every loose object.
   Git deletes nothing in the archive, so a compaction killed at any point leaves every
   recorded snapshot readable: before the move the old packs hold everything, after it the new
   one does, and the next open that has the review to itself sweeps what was left.
   An open compacts an archive that no compaction finished yet, as after a move into it, whose
-  packs have no deltas, and one that holds more loose objects or packs than git's own
-  `gc.auto` and `gc.autoPackLimit` allow; while the data directory is over its limit, any
-  archive that holds other packs than the last compaction left, which its `compacted` file names,
-  or a loose object.
+  packs have no deltas, and one that holds more loose objects, or more packs since the last
+  compaction, whose own the `compacted` file names, than git's `gc.auto` and `gc.autoPackLimit`
+  allow; while the data directory is over its limit, any archive that holds something new.
+- **Closed reviews share packs of files, each through a hard link of its own.**
+  Most of an archive is the repository's unchanged files, which every other review of it, from
+  whichever clone, has too.
+  A compaction puts the files into a pack of their own when they are worth one, 16 MiB, and commits,
+  trees and what is left into another.
+  The cleanup of closed reviews first links the packs of other archives that hold blobs alone, at
+  least three quarters of their bytes files the archive needs, the one with the most first, and packs
+  only what they lack; an archive's own such packs stay on the same terms.
+  Every archive thus holds all it needs in its own directory, and the file system counts who has a
+  pack: dropping, compacting or expiring one review takes nothing from another, and nothing has to
+  be closed or collected.
+  Blobs alone are shared because a blob reaches nothing: an import takes a tree or a commit it finds
+  as whole, so a shared one could hide that what it reaches is missing.
+  A pack never changes once written, so linking needs no lease of the review it comes from.
+  What is linked is compared with its object IDs, a review's own pack too, and is what is installed,
+  so a damaged pack never takes the place of a sound copy; one that cannot be read is passed over.
+  Damage to a shared pack on the disk is damage to every review that has it, as with any single copy.
+  Windows and file systems without hard links share nothing: on Windows a pack that another review
+  reads can be neither replaced nor removed, under any of its names.
+  An open that compacts its own review looks at no other, since a window waits for it; such a review
+  shares only once something new makes it due again.
 - **Probes add nothing to the archive.** Asking which tree is on disk, or what git ignores,
   imports and writes into an object database of the probe's own under `scratch/`, which reads
   the archive's as an alternate and goes with the probe.
@@ -351,6 +370,11 @@ processes left behind.
   left 3.7 GB; half of what went belonged to two reviews that were never opened again. Compacting
   the largest archive, 1.7 GB, takes 3 s, which an open of that review waits for. Quitting does not
   wait for a cleanup.
+- With sharing, one cleanup of the same directory, then of 61 closed reviews, took 66 s and left
+  1.1 GB in 66 packs, 16 of them links to two; every object once would take 0.9 GB.
+  A review started since keeps its own copy, a few hundred megabytes on a large repository, until a
+  day after it is closed.
+- The limit counts a shared pack once. Versions before this one count it once per review.
 - A capture imports `HEAD`'s objects once per commit; checking which objects of the index it
   lacks costs a few milliseconds on a checkout of 13,000 files.
 - Each addition walks the data directory first: 9 ms for one of 336 MB in about 30,000 files,
@@ -434,8 +458,13 @@ processes left behind.
   object it finds through an alternate anew whenever a command writes one equal to it, so
   every capture would still write to the reviewed repository; reading a split index there
   dates its shared file anew too.
-- **Mirror clones, a cache database or deduplication across reviews:** one archive per review,
-  git's packs and refs, the log and the existing locks suffice.
+- **Mirror clones or a cache database:** one archive per review, git's packs and refs, the log and
+  the existing locks suffice.
+- **One object database for all reviews, read through alternates:** it stores every object once, but
+  something has to remove what no review needs any more, for which it has to know every review's
+  snapshots and every window that relies on an object it found there; with some window always open,
+  that is a protocol of its own, and losing the database would lose every review.
+- **Block cloning by the file system** (`FICLONE` and the like) in place of hard links: ext4 has none.
 - **Expiring recorded snapshots older than the earliest one review state refers to.** A
   history with a gap needs an expired revision in replay, in the views and in every carry,
   for a saving a delta repack already makes: recorded snapshots share most objects.

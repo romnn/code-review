@@ -12,7 +12,7 @@ use crate::error::Error;
 use crate::git::blobs::{ReadBlobs, SizeBlobs};
 use crate::git::ignore::JudgeIgnored;
 use crate::git::operations::{
-    CapturedTree, ConfigEntry, Git, Identity, ObjectCounts, Objects, PathAttribute, Place,
+    CapturedTree, ConfigEntry, Git, Identity, Objects, PathAttribute, Place, Reached,
 };
 use crate::git::private::PrivatePlace;
 use crate::git::{DiffRenames, GrepLine, RawChange, RefEntry, TreeBlob};
@@ -279,17 +279,33 @@ impl Git for InstalledGit {
             .write_commit(tree, parent, identity, message)
     }
 
-    fn object_counts(&self, place: PrivatePlace<'_>) -> Result<ObjectCounts, Error> {
-        self.at(place.get()).object_counts()
+    fn loose_objects(&self, place: PrivatePlace<'_>) -> Result<u64, Error> {
+        self.at(place.get()).loose_objects()
+    }
+
+    fn reach(&self, place: PrivatePlace<'_>, roots: &[ObjectId]) -> Result<Vec<Reached>, Error> {
+        self.at(place.get()).reach(roots)
     }
 
     fn stage_pack(
         &self,
         place: PrivatePlace<'_>,
-        roots: &[ObjectId],
+        objects: &[&Reached],
         staged: &Path,
     ) -> Result<String, Error> {
-        self.at(place.get()).stage_pack(roots, staged)
+        self.at(place.get()).stage_pack(objects, staged)
+    }
+
+    fn blobs_alone(
+        &self,
+        place: PrivatePlace<'_>,
+        objects: &Path,
+    ) -> Result<Option<Vec<(ObjectId, u64)>>, Error> {
+        self.at(place.get()).blobs_alone(objects)
+    }
+
+    fn check_alone(&self, place: PrivatePlace<'_>, objects: &Path) -> Result<(), Error> {
+        self.at(place.get()).check_alone(objects)
     }
 
     fn verify_alone(

@@ -1,38 +1,55 @@
 //! Packing a private repository's objects.
 
 use std::path::Path;
+use std::process::Command;
 
 use super::Cli;
 use super::read::object_lines;
 use crate::error::Error;
-use crate::git::operations::ObjectCounts;
+use crate::git::operations::Reached;
 use crate::ids::ObjectId;
 use crate::store;
 
 impl Cli<'_> {
-    pub(super) fn object_counts(&self) -> Result<ObjectCounts, Error> {
+    pub(super) fn loose_objects(&self) -> Result<u64, Error> {
         let output = Self::run_command(self.command(), ["count-objects", "-v"])?;
-        let count = |name: &str| {
-            String::from_utf8_lossy(&output.stdout)
-                .lines()
-                .find_map(|line| line.strip_prefix(name)?.trim().parse::<u64>().ok())
-                .unwrap_or_default()
-        };
-        Ok(ObjectCounts {
-            loose: count("count:"),
-            packs: count("packs:"),
-        })
+        let counts = String::from_utf8_lossy(&output.stdout);
+        let count = counts.lines().find_map(|line| line.strip_prefix("count:"));
+        Ok(count
+            .and_then(|count| count.trim().parse().ok())
+            .unwrap_or_default())
     }
 
-    pub(super) fn stage_pack(&self, roots: &[ObjectId], staged: &Path) -> Result<String, Error> {
-        // With the path each object is at, by which git pairs the versions of a file to
-        // delta one against the other.
+    pub(super) fn reach(&self, roots: &[ObjectId]) -> Result<Vec<Reached>, Error> {
+        // Each object with the path it is at.
         let listed = Self::run_command_with_input(
             self.command(),
             &["rev-list", "--objects", "--no-walk=unsorted", "--stdin"],
             object_lines(roots).as_bytes(),
             &[0],
         )?;
+        let described = Self::run_command_with_input(
+            self.command(),
+            &[
+                "cat-file",
+                "--buffer",
+                "--batch-check=%(objectname) %(objecttype) %(objectsize) %(rest)",
+            ],
+            &listed.stdout,
+            &[0],
+        )?;
+        let lines = described.stdout.split(|&byte| byte == b'\n');
+        lines.filter(|line| !line.is_empty()).map(reached).collect()
+    }
+
+    pub(super) fn stage_pack(&self, objects: &[&Reached], staged: &Path) -> Result<String, Error> {
+        let mut listed = Vec::new();
+        for object in objects {
+            listed.extend_from_slice(object.oid.as_str().as_bytes());
+            listed.push(b' ');
+            listed.extend_from_slice(&object.path);
+            listed.push(b'\n');
+        }
         store::create_dir(staged)?;
         let mut pack = self.command();
         self.durable(&mut pack);
@@ -48,25 +65,86 @@ impl Cli<'_> {
                 "--delta-base-offset",
                 &staged.join("pack").to_string_lossy(),
             ],
-            &listed.stdout,
+            &listed,
             &[0],
         )?;
         written_pack(&written.stdout, staged)
     }
 
     pub(super) fn verify_alone(&self, objects: &Path, roots: &[ObjectId]) -> Result<(), Error> {
-        let mut alone = self.command();
-        alone
-            .env("GIT_OBJECT_DIRECTORY", objects)
-            .env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES");
         Self::run_command_with_input(
-            alone,
+            self.alone(objects),
             &["rev-list", "--objects", "--no-walk=unsorted", "--stdin"],
             object_lines(roots).as_bytes(),
             &[0],
         )?;
         Ok(())
     }
+
+    pub(super) fn blobs_alone(
+        &self,
+        objects: &Path,
+    ) -> Result<Option<Vec<(ObjectId, u64)>>, Error> {
+        let listed = Self::run_command(
+            self.alone(objects),
+            [
+                "cat-file",
+                "--buffer",
+                "--batch-all-objects",
+                "--batch-check=%(objectname) %(objecttype) %(objectsize)",
+            ],
+        )?;
+        let lines = listed.stdout.split(|&byte| byte == b'\n');
+        lines
+            .filter(|line| !line.is_empty())
+            .map(|line| {
+                let Reached { oid, blob, .. } = reached(line)?;
+                Ok(blob.map(|size| (oid, size)))
+            })
+            .collect()
+    }
+
+    pub(super) fn check_alone(&self, objects: &Path) -> Result<(), Error> {
+        for file in store::entries(&objects.join("pack"))? {
+            if file.extension().is_some_and(|extension| extension == "idx") {
+                let mut verify = self.alone(objects);
+                verify.arg("verify-pack").arg(file);
+                Self::run_command(verify, [] as [&str; 0])?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Returns a git command that has the object database `objects` alone.
+    fn alone(&self, objects: &Path) -> Command {
+        let mut command = self.command();
+        command
+            .env("GIT_OBJECT_DIRECTORY", objects)
+            .env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES");
+        command
+    }
+}
+
+/// The object a `line` of `cat-file --batch-check` describes: its ID, type and size, and the path
+/// it is at, if the line goes on.
+fn reached(line: &[u8]) -> Result<Reached, Error> {
+    let mut words = line.splitn(4, |&byte| byte == b' ');
+    let mut word = || String::from_utf8_lossy(words.next().unwrap_or_default());
+    let (oid, kind, size) = (word(), word(), word());
+    let unexpected = || Error::UnexpectedOutput {
+        program: "git",
+        command: "cat-file".to_owned(),
+        detail: String::from_utf8_lossy(line).into_owned(),
+    };
+    Ok(Reached {
+        oid: ObjectId::parse(&oid)?,
+        blob: match &*kind {
+            "blob" => Some(size.parse().map_err(|_| unexpected())?),
+            "tree" | "commit" | "tag" => None,
+            _ => return Err(unexpected()),
+        },
+        path: words.next().unwrap_or_default().to_vec(),
+    })
 }
 
 /// The name, `pack-<hash>`, of the one pack `pack-objects` wrote into `staged`, by what it

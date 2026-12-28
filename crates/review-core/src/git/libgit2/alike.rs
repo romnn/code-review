@@ -896,8 +896,10 @@ fn which_signs_count() -> eyre::Result<()> {
     Ok(())
 }
 
-/// A private repository made by either holds the same objects, and packs them into a pack that is
-/// whole by itself, without the parents of its commits and the commits of its submodules.
+/// A private repository made by either holds the same objects, lists them alike, and packs them
+/// into a pack that is whole by itself, without the parents of its commits and the commits of its
+/// submodules; a pack of its files alone is told from one with anything else, and a damaged one
+/// from a sound one.
 #[test]
 fn what_is_kept() -> eyre::Result<()> {
     let folder = tempfile::tempdir()?;
@@ -915,7 +917,13 @@ fn what_is_kept() -> eyre::Result<()> {
         private.delete_refs(&["refs/code-review/two".to_owned(), "refs/none".to_owned()])?;
         let staged = folder.path().join(format!("{name}-staged"));
         let (git_impl, at) = (&private.repo().git, private.place());
-        let pack = git_impl.stage_pack(at, &roots, &staged.join("pack"))?;
+        let mut reached = git_impl.reach(at, &roots)?;
+        let pack = git_impl.stage_pack(
+            at,
+            &reached.iter().collect::<Vec<_>>(),
+            &staged.join("pack"),
+        )?;
+        reached.sort_by(|one, other| one.oid.cmp(&other.oid));
         assert!(staged.join(format!("pack/{pack}.idx")).is_file(), "{name}");
         git_impl.verify_alone(at, &staged, &roots)?;
         let index = staged.join(format!("pack/{pack}.idx"));
@@ -932,7 +940,31 @@ fn what_is_kept() -> eyre::Result<()> {
         objects.sort();
         let commits = objects.iter().filter(|object| object.ends_with("commit"));
         assert_eq!(commits.count(), roots.len(), "{name} packs no parents");
-        kept.push((objects, git(private.path(), &["for-each-ref"])?));
+        assert_eq!(git_impl.blobs_alone(at, &staged)?, None, "{name}");
+        let files: Vec<_> = reached
+            .iter()
+            .filter(|object| object.blob.is_some())
+            .collect();
+        let apart = folder.path().join(format!("{name}-files"));
+        let pack = git_impl.stage_pack(at, &files, &apart.join("pack"))?;
+        let mut blobs = git_impl.blobs_alone(at, &apart)?.ok_or_eyre("only files")?;
+        blobs.sort();
+        git_impl.check_alone(at, &apart)?;
+        let pack = apart.join(format!("pack/{pack}.pack"));
+        let mut damaged = std::fs::read(&pack)?;
+        let middle = damaged.len() / 2;
+        for byte in damaged.iter_mut().skip(middle).take(4) {
+            *byte = !*byte;
+        }
+        crate::store::make_writable(&pack)?;
+        std::fs::write(&pack, damaged)?;
+        assert!(git_impl.check_alone(at, &apart).is_err(), "{name}");
+        kept.push((
+            objects,
+            reached,
+            blobs,
+            git(private.path(), &["for-each-ref"])?,
+        ));
     }
     assert_eq!(kept.first(), kept.last());
     Ok(())

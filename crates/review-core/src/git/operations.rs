@@ -191,15 +191,28 @@ pub(super) trait Git: std::fmt::Debug + Send + Sync + RefUnwindSafe {
         identity: &Identity,
         message: &str,
     ) -> Result<ObjectId, Error>;
-    fn object_counts(&self, place: PrivatePlace<'_>) -> Result<ObjectCounts, Error>;
-    /// Writes every object `roots` reach, without a commit's parents, into one pack with deltas
-    /// in the directory `staged`, which it creates, and returns the pack's name, `pack-<hash>`.
+    /// How many loose objects a private repository holds.
+    fn loose_objects(&self, place: PrivatePlace<'_>) -> Result<u64, Error>;
+    /// Lists every object `roots` reach, themselves included, without a commit's parents.
+    fn reach(&self, place: PrivatePlace<'_>, roots: &[ObjectId]) -> Result<Vec<Reached>, Error>;
+    /// Writes `objects` into one pack with deltas in the directory `staged`, which it creates, and
+    /// returns the pack's name, `pack-<hash>`.
     fn stage_pack(
         &self,
         place: PrivatePlace<'_>,
-        roots: &[ObjectId],
+        objects: &[&Reached],
         staged: &Path,
     ) -> Result<String, Error>;
+    /// Returns the blobs that the object database `objects` alone holds, each with its size, or
+    /// `None` when it holds any other object.
+    fn blobs_alone(
+        &self,
+        place: PrivatePlace<'_>,
+        objects: &Path,
+    ) -> Result<Option<Vec<(ObjectId, u64)>>, Error>;
+    /// Checks that every object the packs of the object database `objects` name is there with the
+    /// content its ID says.
+    fn check_alone(&self, place: PrivatePlace<'_>, objects: &Path) -> Result<(), Error>;
     /// Checks that the object database `objects` alone holds every one of `roots` whole.
     fn verify_alone(
         &self,
@@ -344,8 +357,13 @@ pub(super) struct Identity {
     pub unix_seconds: i64,
 }
 
-/// How many loose objects and packs a repository holds.
-pub(super) struct ObjectCounts {
-    pub loose: u64,
-    pub packs: u64,
+/// An object of a private repository.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Reached {
+    pub oid: ObjectId,
+    /// The path a tree has it at, by which git pairs the versions of a file to delta one against
+    /// the other, or nothing for a commit or a root tree.
+    pub path: Vec<u8>,
+    /// The size of a blob, or `None` for any other object.
+    pub blob: Option<u64>,
 }

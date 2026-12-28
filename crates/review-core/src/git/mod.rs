@@ -26,6 +26,7 @@ mod policy;
 mod private;
 mod refs;
 mod session;
+mod share;
 mod snapshot;
 mod state;
 
@@ -48,6 +49,7 @@ use operations::{AttributeValue, Git, PathAttribute, Place};
 pub(crate) use policy::{COMMAND_CONFIG, COMMAND_ENV, CommandPolicy};
 pub(crate) use private::{PrivateRepo, refuse_inside};
 pub(crate) use session::{GitSession, TreeMap};
+pub(crate) use share::SharedPacks;
 pub use snapshot::{LeftOut, WorktreeCapture};
 pub(crate) use state::FileStamp;
 pub use state::{BranchIdentity, Busy, Head};

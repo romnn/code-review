@@ -1,17 +1,19 @@
 //! Keeping a private repository to what its refs reach: every snapshot they pin, whole and
-//! without its parents, in one pack with deltas.
+//! without its parents, in packs with deltas, of which those of files may be shared.
 //!
 //! Only a process that holds the review's lease alone compacts, so nothing else reads or writes
 //! the repository meanwhile (see [`crate::store::InUse`]).
-//! Git only writes the new pack, into a directory of its own; cr installs it beside the packs it
-//! replaces and only then removes those and the loose objects, so a compaction cut short at any
+//! Git only writes the new packs, into a directory of their own; cr installs them beside the packs
+//! they replace and only then removes those and the loose objects, so a compaction cut short at any
 //! point leaves every pinned object readable.
 
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::path::Path;
 
 use super::PrivateRepo;
-use super::operations::ObjectCounts;
+use super::operations::Reached;
+use super::share::{self, SharedPacks, WORTH};
 use crate::error::Error;
 use crate::ids::ObjectId;
 use crate::store;
@@ -20,7 +22,7 @@ use crate::store;
 const LOOSE_OBJECTS: u64 = 6700;
 
 /// Packs beyond which a repository is due to be compacted, as git's `gc.autoPackLimit` has it.
-const PACKS: u64 = 50;
+const PACKS: usize = 50;
 
 /// The file that names the packs the last compaction left, one per line, written once it is done,
 /// so a repository a compaction never finished, such as one a move from an earlier version filled
@@ -33,11 +35,11 @@ const COMPACTED: &str = "compacted";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(test, derive(strum::EnumIter))]
 pub(crate) enum Step {
-    /// The new pack is written in its own directory; nothing is installed.
+    /// The new packs are in a directory of their own; nothing is installed.
     Staged,
-    /// The new pack is installed beside the packs it replaces.
+    /// The new packs are installed beside the packs they replace.
     Installed,
-    /// One of the packs it replaces is removed.
+    /// One of the packs they replace is removed.
     Removed,
 }
 
@@ -48,38 +50,34 @@ impl PrivateRepo {
     /// compaction left.
     pub(crate) fn compaction_due(&self, pressed: bool) -> Result<bool, Error> {
         let marker = self.path().join(COMPACTED);
-        let left = match std::fs::read_to_string(&marker) {
+        let left = match std::fs::read(&marker) {
             Ok(left) => left,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(true),
             Err(source) => return Err(Error::io("read", marker, source)),
         };
-        let ObjectCounts { loose, packs } = self.repo().git.object_counts(self.place())?;
+        let left: Vec<&[u8]> = left.split(|&byte| byte == b'\n').collect();
+        let packs = share::names(&self.objects().join("pack"))?;
+        let packs = packs.iter().map(|name| format!("{name}.pack"));
+        let new = packs
+            .filter(|name| !left.contains(&name.as_bytes()))
+            .count();
+        let loose = self.repo().git.loose_objects(self.place())?;
         Ok(if pressed {
-            loose > 0 || !self.packs()?.iter().map(String::as_str).eq(left.lines())
+            loose > 0 || new > 0
         } else {
-            loose > LOOSE_OBJECTS || packs > PACKS
+            loose > LOOSE_OBJECTS || new > PACKS
         })
     }
 
-    /// The file names of the repository's packs, in order.
-    fn packs(&self) -> Result<Vec<String>, Error> {
-        let mut packs: Vec<String> = store::entries(&self.objects().join("pack"))?
-            .iter()
-            .filter(|file| {
-                file.extension()
-                    .is_some_and(|extension| extension == "pack")
-            })
-            .filter_map(|file| Some(file.file_name()?.to_str()?.to_owned()))
-            .collect();
-        packs.sort();
-        Ok(packs)
-    }
-
-    /// Packs every object `roots` reach, without a commit's parents, into one pack with deltas,
-    /// and removes every other pack and loose object; the caller holds the review's lease alone.
+    /// Keeps every object `roots` reach, without a commit's parents, in as few packs with deltas as
+    /// sharing allows, and removes every other pack and loose object; the caller holds the review's
+    /// lease alone.
     ///
-    /// Git writes the pack into a directory under [`Self::scratch`], where it is checked to
-    /// hold every root whole; cr then installs it and only then removes what it replaces.
+    /// The packs that already hold most of the files, here or among `shared`, are linked.
+    /// Git writes the files they lack into a pack others may link, when those are worth one, and
+    /// the rest into another.
+    /// All of that happens in a directory under [`Self::scratch`], where the packs are checked to
+    /// hold every root whole; cr then installs them and only then removes what they replace.
     /// `step` runs at each [`Step`], and an error it returns ends the compaction there, as
     /// when cr is killed, leaving the directory for the next open to sweep.
     ///
@@ -89,49 +87,74 @@ impl PrivateRepo {
     pub(crate) fn compact(
         &self,
         roots: &[ObjectId],
+        shared: &mut SharedPacks,
         step: &mut dyn FnMut(Step) -> Result<(), Error>,
     ) -> Result<(), Error> {
         let pack_dir = self.objects().join("pack");
-        let kept = if roots.is_empty() {
-            None
-        } else {
+        let mut kept: Vec<String> = Vec::new();
+        if !roots.is_empty() {
+            let git = &self.repo().git;
             let staged = self.scratch().join(crate::random::hex(12));
             let staged_packs = staged.join("pack");
-            let name = self
-                .repo()
-                .git
-                .stage_pack(self.place(), roots, &staged_packs)?;
+            let reached = git.reach(self.place(), roots)?;
+            let mut files: HashMap<ObjectId, u64> = reached
+                .iter()
+                .filter_map(|object| Some((object.oid.clone(), object.blob?)))
+                .collect();
+            let linked = self.link_shared(shared, &mut files, &staged)?;
+            let apart = files.values().sum::<u64>() >= WORTH;
+            let (files, rest): (Vec<&Reached>, Vec<&Reached>) = reached
+                .iter()
+                .filter(|object| object.blob.is_none() || files.contains_key(&object.oid))
+                .partition(|object| apart && object.blob.is_some());
+            let mut written = Vec::new();
+            for objects in [files, rest] {
+                if !objects.is_empty() {
+                    written.push(git.stage_pack(self.place(), &objects, &staged_packs)?);
+                }
+            }
             step(Step::Staged)?;
-            self.repo().git.verify_alone(self.place(), &staged, roots)?;
-            // What was checked replaces whatever has its name, the index last, since git takes
-            // a pack for one once its index is there.
-            for extension in ["pack", "rev", "idx"] {
-                let file = format!("{name}.{extension}");
-                let from = staged_packs.join(&file);
-                if from.exists() {
-                    install(&from, &pack_dir.join(&file))?;
+            git.verify_alone(self.place(), &staged, roots)?;
+            // What was checked replaces whatever has its name.
+            // Another review's pack is on disk already.
+            for name in linked
+                .iter()
+                .filter(|pack| !pack.own)
+                .map(|pack| &pack.name)
+            {
+                for file in share::files(name) {
+                    rename(&staged_packs.join(&file), &pack_dir.join(&file))?;
+                }
+            }
+            for name in &written {
+                for extension in ["pack", "rev", "idx"] {
+                    let file = format!("{name}.{extension}");
+                    let from = staged_packs.join(&file);
+                    if from.exists() {
+                        install(&from, &pack_dir.join(&file))?;
+                    }
                 }
             }
             sync_dir(&pack_dir)?;
             step(Step::Installed)?;
             store::remove_read_only(&staged)?;
-            Some(name)
-        };
+            kept = linked
+                .into_iter()
+                .map(|pack| pack.name)
+                .chain(written)
+                .collect();
+        }
         let files = store::entries(&pack_dir)?;
-        let mut replaced: Vec<&OsStr> = files
-            .iter()
-            .filter(|file| {
-                file.extension()
-                    .is_some_and(|extension| extension == "pack")
-            })
-            .filter_map(|file| file.file_stem())
-            .filter(|name| kept.as_deref().is_none_or(|kept| *name != kept))
-            .collect();
-        replaced.sort();
-        for name in replaced {
+        for name in share::names(&pack_dir)? {
+            if kept.contains(&name) {
+                continue;
+            }
             // The index first, so git stops taking the pack for one before it goes.
-            store::remove_read_only(&pack_dir.join(name).with_extension("idx"))?;
-            for file in files.iter().filter(|file| file.file_stem() == Some(name)) {
+            store::remove_read_only(&pack_dir.join(&name).with_extension("idx"))?;
+            for file in files
+                .iter()
+                .filter(|file| file.file_stem() == Some(OsStr::new(&name)))
+            {
                 store::remove_read_only(file)?;
             }
             step(Step::Removed)?;
@@ -147,10 +170,10 @@ impl PrivateRepo {
                 store::remove_read_only(&directory)?;
             }
         }
-        store::write_atomic(
-            &self.path().join(COMPACTED),
-            self.packs()?.join("\n").as_bytes(),
-        )
+        // In order, as the version before this one compares them.
+        kept.sort();
+        let kept: Vec<String> = kept.iter().map(|name| format!("{name}.pack")).collect();
+        store::write_atomic(&self.path().join(COMPACTED), kept.join("\n").as_bytes())
     }
 }
 
@@ -173,7 +196,7 @@ fn install(from: &Path, to: &Path) -> Result<(), Error> {
 cfg_select! {
     windows => {
         /// Moves the file `from` to `to`, replacing any file there, with the move itself on disk.
-        fn rename(from: &Path, to: &Path) -> Result<(), Error> {
+        pub(super) fn rename(from: &Path, to: &Path) -> Result<(), Error> {
             use std::os::windows::ffi::OsStrExt as _;
 
             use windows_sys::Win32::Storage::FileSystem::{
@@ -211,7 +234,7 @@ cfg_select! {
     }
     _ => {
         /// Moves the file `from` to `to`, replacing any file there.
-        fn rename(from: &Path, to: &Path) -> Result<(), Error> {
+        pub(super) fn rename(from: &Path, to: &Path) -> Result<(), Error> {
             std::fs::rename(from, to).map_err(|source| Error::io("move", from, source))
         }
     }
