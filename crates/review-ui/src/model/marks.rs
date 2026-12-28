@@ -489,6 +489,8 @@ impl Model {
             self.select_hunk(next);
             return;
         }
+        // The approved hunk may have folded under the view; it stays in sight.
+        self.reveal_hunk();
         if self.folded_open_file().is_some() {
             self.stands(FOLDED_LEFT);
         }
@@ -544,8 +546,7 @@ impl Model {
             return true;
         }
         self.refresh_tree();
-        // An approved hunk folds, maybe above what the reviewer looks at.
-        self.rebuild_in_place();
+        self.rebuild();
         self.next_save();
         true
     }

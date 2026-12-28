@@ -1478,6 +1478,7 @@ mod tests {
             window
                 .update(cx, |app, _, _| {
                     assert_eq!(app.mode, Mode::Diff);
+                    assert!(app.hunk().is_some());
                     app.hunk_units()
                 })
                 .unwrap()
