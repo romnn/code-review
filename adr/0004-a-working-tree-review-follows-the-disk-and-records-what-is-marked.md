@@ -370,8 +370,8 @@ processes left behind.
   left 3.7 GB; half of what went belonged to two reviews that were never opened again. Compacting
   the largest archive, 1.7 GB, takes 3 s, which an open of that review waits for. Quitting does not
   wait for a cleanup.
-- With sharing, 1.1 GB of it are left after one cleanup of 66 s, where every object once would take
-  0.9 GB: 16 of 66 packs are links to two of them.
+- With sharing, one cleanup of the same directory, then of 61 closed reviews, took 66 s and left
+  1.1 GB in 66 packs, 16 of them links to two; every object once would take 0.9 GB.
   A review started since keeps its own copy, a few hundred megabytes on a large repository, until a
   day after it is closed.
 - The limit counts a shared pack once. Versions before this one count it once per review.

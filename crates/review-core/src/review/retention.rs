@@ -186,12 +186,12 @@ fn retained(data_dir: &Path) -> Result<u64, Error> {
 }
 
 /// How many bytes the files at or under `path` hold but those under `skipped`, symbolic links
-/// counted as themselves, and a file that several reviews share only where it is first found,
-/// which `shared` keeps.
+/// counted as themselves, and a file that several reviews share only where it is first met, as
+/// `met` says.
 fn bytes_under(
     path: &Path,
     skipped: &HashSet<PathBuf>,
-    shared: &mut HashSet<FileId>,
+    met: &mut HashSet<(u64, u64)>,
 ) -> Result<u64, Error> {
     if skipped.contains(path) {
         return Ok(0);
@@ -203,34 +203,27 @@ fn bytes_under(
         Err(source) => return Err(Error::io("read", path, source)),
     };
     if !metadata.is_dir() {
-        let counted = shared.insert(file_id(path, &metadata));
+        let counted = first_met(&metadata, met);
         return Ok(if counted { metadata.len() } else { 0 });
     }
     let mut total = 0;
     for entry in store::entries(path)? {
-        total += bytes_under(&entry, skipped, shared)?;
+        total += bytes_under(&entry, skipped, met)?;
     }
     Ok(total)
 }
 
-cfg_select! {
-    unix => {
-        /// What tells one file from another, by whichever of its names it was found.
-        type FileId = (u64, u64);
-
-        /// The ID of the file at `_path`, whose metadata is `metadata`.
-        fn file_id(_path: &Path, metadata: &std::fs::Metadata) -> FileId {
+/// Whether the file of `metadata` was not met under another of its names, by those in `met`. Only
+/// on Unix do reviews share files.
+fn first_met(metadata: &std::fs::Metadata, met: &mut HashSet<(u64, u64)>) -> bool {
+    cfg_select! {
+        unix => {
             use std::os::unix::fs::MetadataExt as _;
-            (metadata.dev(), metadata.ino())
+            met.insert((metadata.dev(), metadata.ino()))
         }
-    }
-    _ => {
-        /// The path of a file, which has one name where reviews share none.
-        type FileId = PathBuf;
-
-        /// The ID of the file at `path`.
-        fn file_id(path: &Path, _metadata: &std::fs::Metadata) -> FileId {
-            path.to_owned()
+        _ => {
+            let _ = (metadata, met);
+            true
         }
     }
 }
@@ -257,7 +250,7 @@ impl Review {
             .map(|root| ReviewDir::listed(data_dir, root))
             .filter(|dir| store::contained(data_dir, &dir.archive()))
             .collect();
-        let mut shared = SharedPacks::of(reviews.iter().map(ReviewDir::archive));
+        let mut shared = SharedPacks::of(data_dir, reviews.iter().map(ReviewDir::archive));
         for dir in reviews {
             match self.clean_up(&dir, keep, store::now_seconds(), &mut shared) {
                 Ok(expired) => cleaned.expired.extend(expired),
@@ -1359,6 +1352,7 @@ pub(super) mod tests {
     #[cfg(unix)]
     mod sharing {
         use std::collections::BTreeMap;
+        use std::os::unix::fs::MetadataExt as _;
 
         use super::*;
 
@@ -1386,7 +1380,8 @@ pub(super) mod tests {
         /// Cleans up the reviews in `dirs` twice, as they are found closed and a day after.
         fn settle(cleaner: &Review, dirs: &[&ReviewDir]) -> eyre::Result<()> {
             for now in [0, SETTLED.as_secs()] {
-                let mut shared = SharedPacks::of(dirs.iter().map(|dir| dir.archive()));
+                let archives = dirs.iter().map(|dir| dir.archive());
+                let mut shared = SharedPacks::of(cleaner.dir.data_dir(), archives);
                 for dir in dirs {
                     cleaner.clean_up(dir, None, now, &mut shared)?;
                 }
@@ -1404,12 +1399,13 @@ pub(super) mod tests {
         }
 
         /// The files of the packs of the review in `dir`, each with the number that names it on disk.
-        fn pack_files(dir: &ReviewDir) -> eyre::Result<BTreeMap<String, FileId>> {
+        fn pack_files(dir: &ReviewDir) -> eyre::Result<BTreeMap<String, (u64, u64)>> {
             let files = store::entries(&dir.archive().join("objects/pack"))?;
             let files = files.iter().map(|file| {
                 let name = file.file_name().and_then(|name| name.to_str());
                 let name = name.ok_or_else(|| eyre::eyre!("a name"))?;
-                Ok((name.to_owned(), file_id(file, &std::fs::metadata(file)?)))
+                let file = std::fs::metadata(file)?;
+                Ok((name.to_owned(), (file.dev(), file.ino())))
             });
             files.collect()
         }
@@ -1464,7 +1460,14 @@ pub(super) mod tests {
             let twice = [&one, &two].map(|dir| dir.archive().join("objects/pack").join(pack));
             let mut met = HashSet::new();
             let counted = twice.map(|name| bytes_under(&name, &HashSet::new(), &mut met));
-            assert_eq!(counted.map(Result::unwrap_or_default), [file.len(), 0]);
+            let [first, again] = counted;
+            assert_eq!([first?, again?], [file.len(), 0]);
+            for dir in dirs {
+                let left = std::fs::read_to_string(dir.archive().join("compacted"))?;
+                let mut packs = pack_files(dir)?.into_keys().collect::<Vec<_>>();
+                packs.retain(|name| Path::new(name).extension() == Some("pack".as_ref()));
+                assert_eq!(left.lines().collect::<Vec<_>>(), packs, "named in order");
+            }
 
             let before = [pack_files(&one)?, pack_files(&two)?, pack_files(&other)?];
             settle(&left.cleaner, &dirs)?;
@@ -1514,6 +1517,28 @@ pub(super) mod tests {
             assert!(whole(&left.cleaner, &index)?);
             assert_eq!(shared_files(&one, &index)?, shared);
 
+            // Another's packs are elsewhere, where they stay as they are.
+            let packs = one.archive().join("objects/pack");
+            let elsewhere = tempfile::tempdir()?;
+            let elsewhere = elsewhere.path().join("pack");
+            let copied = std::process::Command::new("cp")
+                .arg("-a")
+                .args([&packs, &elsewhere])
+                .status()?;
+            assert!(copied.success());
+            let aside = one.archive().join("aside");
+            std::fs::rename(&packs, &aside)?;
+            std::os::unix::fs::symlink(&elsewhere, &packs)?;
+            let away = closed(data, TEXT, "fn away() {}\n")?;
+            for now in [0, SETTLED.as_secs()] {
+                let mut shared_packs = SharedPacks::of(data, [one.archive()]);
+                left.cleaner.clean_up(&away, None, now, &mut shared_packs)?;
+            }
+            assert_eq!(shared_files(&one, &away)?, Vec::<String>::new());
+            assert!(whole(&left.cleaner, &away)?);
+            std::fs::remove_file(&packs)?;
+            std::fs::rename(&aside, &packs)?;
+
             // Another's is a symbolic link, and then damaged.
             let moved = data.join("moved");
             let pack = common(&one, ".pack");
@@ -1533,7 +1558,7 @@ pub(super) mod tests {
             Ok(())
         }
 
-        /// A compaction that takes over another review's pack and is cut short anywhere leaves both
+        /// A compaction that takes over another review's pack and is cut short at a step leaves both
         /// reviews whole, and the next one finishes it.
         #[test]
         fn a_compaction_cut_short_while_sharing_loses_nothing() -> eyre::Result<()> {
@@ -1544,7 +1569,7 @@ pub(super) mod tests {
             for cut in Step::iter() {
                 let two = closed(data, TEXT, &format!("fn at() {{ \"{cut:?}\" }}\n"))?;
                 let archive = left.cleaner.archive.sibling(&two.archive())?;
-                let mut shared = SharedPacks::of([one.archive()]);
+                let mut shared = SharedPacks::of(data, [one.archive()]);
                 let ended = archive.compact(&recorded(&two)?, &mut shared, &mut |step| {
                     if step == cut {
                         Err(Error::Raced("compaction"))

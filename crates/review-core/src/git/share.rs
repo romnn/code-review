@@ -29,12 +29,15 @@ pub(crate) struct SharedPacks {
 }
 
 impl SharedPacks {
-    /// The packs of the private repositories at `repositories`, or none on Windows, where a pack
-    /// that another review reads can be neither replaced nor removed under any of its names.
-    pub(crate) fn of(repositories: impl IntoIterator<Item = PathBuf>) -> Self {
+    /// The packs of the private repositories at `repositories`, but for those a symbolic link leads
+    /// out of the data directory `data_dir`, or none on Windows, where a pack that another review
+    /// reads can be neither replaced nor removed under any of its names.
+    pub(crate) fn of(data_dir: &Path, repositories: impl IntoIterator<Item = PathBuf>) -> Self {
         let directories = repositories.into_iter().map(|at| at.join("objects/pack"));
         Self {
-            directories: directories.filter(|_| cfg!(unix)).collect(),
+            directories: directories
+                .filter(|packs| cfg!(unix) && store::contained(data_dir, packs))
+                .collect(),
             known: HashMap::new(),
         }
     }
@@ -93,7 +96,8 @@ impl PrivateRepo {
         let format = needed.keys().next().map(|oid| oid.as_str().len());
         let mut packs: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
         for directory in std::iter::once(&own).chain(&shared.directories) {
-            for name in names(directory)? {
+            // What cannot be listed offers nothing.
+            for name in names(directory).unwrap_or_default() {
                 if name.strip_prefix("pack-").map(str::len) == format {
                     packs.entry(name).or_default().push(directory.clone());
                 }
@@ -104,15 +108,16 @@ impl PrivateRepo {
             if !shared.known.contains_key(name) {
                 let blobs = directories.iter().find_map(|directory| {
                     let alone = link(name, directory, &looked)?;
-                    git.blobs_alone(self.place(), &alone).ok()
+                    let blobs = git.blobs_alone(self.place(), &alone).ok()?;
+                    // An older git lists nothing of a pack whose index is damaged.
+                    (blobs != Some(Vec::new())).then_some(blobs)
                 });
                 shared.known.insert(name.clone(), blobs.flatten());
             }
         }
 
         let mut linked = Vec::new();
-        // The pack that holds the most goes first, so archives with the same files settle on the
-        // same packs.
+        // The pack that holds the most goes first.
         while let Some(name) = shared.best(packs.keys(), needed) {
             let directories = packs.remove(&name).unwrap_or_default();
             let sound = directories.into_iter().find_map(|directory| {

@@ -170,6 +170,8 @@ impl PrivateRepo {
                 store::remove_read_only(&directory)?;
             }
         }
+        // In order, as the version before this one compares them.
+        kept.sort();
         let kept: Vec<String> = kept.iter().map(|name| format!("{name}.pack")).collect();
         store::write_atomic(&self.path().join(COMPACTED), kept.join("\n").as_bytes())
     }
