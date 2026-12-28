@@ -4,6 +4,8 @@
 //! - `review.json`: what the review targets and in which repository.
 //! - `review.lock`: serializes state transitions.
 //! - `synced.json`: when the review last read its target's state, written atomically.
+//! - `idle.json`: since when nobody has the review open, while nobody does; see
+//!   [`ReviewDir::idle`].
 //! - `analysis/<base>-<head>.json`: content-addressed analyses, written atomically.
 //! - `analysis/<base>-<head>--<base>-<head>.json`: content-addressed correspondences.
 //! - `view/<front-end>.json`: each front end's own view state, such as folded folders, written
@@ -50,7 +52,6 @@ impl ReviewDir {
     }
 
     /// Returns the directory `root` of a review under `data_dir`, as listed there.
-    #[cfg(test)]
     pub(crate) fn listed(data_dir: &Path, root: PathBuf) -> Self {
         Self {
             data: data_dir.to_path_buf(),
@@ -92,6 +93,17 @@ impl ReviewDir {
     #[must_use]
     pub fn synced(&self) -> PathBuf {
         self.root.join("synced.json")
+    }
+
+    /// Returns the path of when a cleanup first found that nobody has the review open.
+    ///
+    /// Only a holder of the review's lease alone writes or reads it, and every open removes it
+    /// under the lease, so it does not date from before the review was last open, however that
+    /// ended, unless an earlier version opened it, and a review without one counts as open until
+    /// now.
+    #[must_use]
+    pub(crate) fn idle(&self) -> PathBuf {
+        self.root.join("idle.json")
     }
 
     /// Returns the path of the review's archive of snapshots.

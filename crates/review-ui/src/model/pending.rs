@@ -875,6 +875,17 @@ impl Model {
         }
         self.request_syntax();
         self.start_live(follows, opening);
+        self.clean_up_reviews();
+    }
+
+    /// Cleans up the saved reviews nobody has open, once as the app starts, on a thread of its own:
+    /// it mostly waits for git and the disk, and can take a minute the first time, which nothing the
+    /// review in the window needs may wait for.
+    fn clean_up_reviews(&mut self) {
+        self.spawn_with(Lane::Own, Subject::Always(Because::Upkeep), |parts| {
+            let problems = parts.review.clean_up_others();
+            Outcome::CleanedUp(problems.iter().map(|err| causes(err)).collect())
+        });
     }
 
     /// Shows the file, or the folder, that showed before, laid out anew, while the tree still

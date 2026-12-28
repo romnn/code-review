@@ -160,6 +160,8 @@ pub(super) enum Because {
     /// branch's pull request, or the end of the watch; a capture checks for itself which
     /// snapshot it was compared with, and a lookup which branch it asked about.
     Live,
+    /// It cleans up reviews other than the one in the window.
+    Upkeep,
     /// It stops the engine as the app quits, which quitting waits for.
     Stop,
     /// It reads trust in the engine's language servers' owner, or revokes it there, which
@@ -240,6 +242,8 @@ pub(super) enum Outcome {
     PullRequest(Box<Looked>),
     /// The watch on the working tree stopped.
     Unwatched,
+    /// The reviews nobody has open were cleaned up, but for these reasons.
+    CleanedUp(Vec<String>),
     /// The engine stopped, as the app quits.
     Disposed,
 }
@@ -520,6 +524,7 @@ impl Model {
             | Outcome::Captured(_)
             | Outcome::Moves(_)
             | Outcome::MovesCached
+            | Outcome::CleanedUp(_)
             | Outcome::PullRequest(_)
             | Outcome::Unwatched
             | Outcome::Disposed => {}
@@ -591,6 +596,13 @@ impl Model {
             Outcome::PullRequest(looked) => self.looked_up(*looked),
             Outcome::Revoked => self.revoked(),
             Outcome::MovesCached | Outcome::Unwatched => {}
+            Outcome::CleanedUp(problems) => {
+                for problem in problems {
+                    self.effect(Effect::Log(format!(
+                        "could not clean up a saved review: {problem}"
+                    )));
+                }
+            }
             Outcome::Disposed => self.closed(),
         }
     }

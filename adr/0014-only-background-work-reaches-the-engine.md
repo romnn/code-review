@@ -69,7 +69,8 @@ state.
   review's verification, move and copy completion, fetches), which never takes the last worker. So a replay of the
   whole history never keeps what shows waiting for a worker: at worst it waits for another
   job that shows to end. A job that waits outside the app (for the working tree, a language
-  server, or `gh` looking up a pull request, one at a time), a save, the jobs that stop the
+  server, or `gh` looking up a pull request, one at a time), the cleanup of the other reviews as an
+  app starts, a save, the jobs that stop the
   engine or end the review in the window, a revocation, and the watch on the grant, which
   must stop the servers within its interval, each run on a thread of their own, which nothing
   in the pool holds back.

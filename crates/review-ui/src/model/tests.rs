@@ -7471,6 +7471,9 @@ fn a_move_source_running_out_of_time_reaches_the_shown_file() {
     let opening = host.run_job();
     host.complete(opening);
     host.draw();
+    // The cleanup of the other reviews.
+    let cleanup = host.run_newest_job();
+    host.complete(cleanup);
     assert_eq!(host.model().selected.as_deref(), Some("a.rs"));
     assert_eq!(
         host.jobs.len(),
@@ -7533,6 +7536,9 @@ fn the_selected_file_and_a_worker_highlight_at_once() {
     let opening = host.run_job();
     host.complete(opening);
     host.draw();
+    // The cleanup of the other reviews.
+    let cleanup = host.run_newest_job();
+    host.complete(cleanup);
     let selected = host.model().selected.clone().unwrap();
     let other = if selected == "a.rs" { "b.rs" } else { "a.rs" };
     // The opening read the texts; both files' highlights start, the selected one's first.
@@ -7576,6 +7582,9 @@ fn a_cancelled_highlight_is_highlighted_again() {
     let opening = host.run_job();
     host.complete(opening);
     host.draw();
+    // The cleanup of the other reviews.
+    let cleanup = host.run_newest_job();
+    host.complete(cleanup);
     let first = host.model().selected.clone().unwrap();
     assert_eq!(
         host.jobs.len(),
@@ -10950,6 +10959,29 @@ fn checkout_host(dir: &Path) -> (Host, std::path::PathBuf) {
     let host = Host::open_loaded(loaded, settings());
     assert!(host.model().following(), "the checkout's review follows it");
     (host, repo)
+}
+
+/// Opening a review looks after the others nobody has open: a cleanup writes down that they are
+/// closed, and leaves the one in the window alone.
+#[test]
+fn opening_a_review_cleans_up_the_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let (loaded, repo) = open_checkout(dir.path());
+    let other = Review::open(
+        &dir.path().join("data"),
+        review_core::Repo::discover(&repo).unwrap(),
+        ReviewTarget::Worktree {
+            base: "HEAD".to_owned(),
+        },
+    )
+    .unwrap();
+    let closed = other.dir().root().to_path_buf();
+    // ast-grep-ignore: no-explicit-drop
+    drop(other);
+
+    let host = Host::open_loaded(loaded, settings());
+    assert!(closed.join("idle.json").exists());
+    assert!(!host.review.dir().root().join("idle.json").exists());
 }
 
 /// The overview's revisions are those of the capture on screen each time it opens.

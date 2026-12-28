@@ -7,7 +7,7 @@ use std::sync::Arc;
 use super::Repo;
 #[cfg(doc)]
 use super::operations::CloneContext;
-use super::operations::{Place, SCRATCH};
+use super::operations::{Place, RepoPaths, SCRATCH};
 use crate::error::Error;
 use crate::ids::ObjectId;
 use crate::store::InUse;
@@ -81,6 +81,34 @@ impl PrivateRepo {
             Err(err) => return Err(Error::io("read", attributes, err)),
         }
         Ok(private)
+    }
+
+    /// Opens the private repository at `path`, an absolute path, that serves another clone, to
+    /// maintain it, whatever became of that clone: its commands run in the repository itself and
+    /// read its own configuration alone.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when there is no repository at `path`.
+    pub(crate) fn sibling(&self, path: &Path) -> Result<Self, Error> {
+        let git = Arc::clone(&self.repo.git);
+        let place = Place {
+            paths: RepoPaths {
+                work_tree: None,
+                git_dir: path.to_path_buf(),
+                common_dir: path.to_path_buf(),
+            },
+            policy: self.repo.place.policy.clone(),
+            clone: None,
+        };
+        let format = git.object_format(&place)?;
+        Ok(Self {
+            repo: Repo {
+                git,
+                place: Arc::new(place.private(path, Vec::new(), format)),
+                lease: None,
+            },
+        })
     }
 
     /// The repository, holding the review it is the archive of open with `lease`, which every
