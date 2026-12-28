@@ -1,27 +1,34 @@
 //! What cr keeps, and for how long: every revision a review recorded until the review is
 //! dropped, and of everything else only what something still needs.
 //!
-//! Only an open that holds the review's lease alone removes anything: nothing else has the
+//! Only a holder of the review's lease alone removes anything: nothing else has the
 //! review open then, so nothing reads or writes what it removes (see [`store::InUse`]).
 //! It removes what captures, probes, fetches, older versions and drops left, compacts the
-//! review's archive when it is due or the data directory is over its limit, and only then lets
-//! others in; an open that finds the review open elsewhere leaves all of that for a later one.
+//! review's archive when it is due, and only then lets others in; one that finds the review open
+//! elsewhere leaves all of that for a later one.
+//! An open maintains its own review, and [`Review::clean_up_others`] those nobody opens any more.
 //! What would grow what the data directory retains, a capture, a new revision or a walkthrough,
 //! is refused while it retains more than its limit.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
+use super::archive::CUTOVER;
 use super::{Review, cache, revision_events};
 use crate::error::Error;
 use crate::git::PrivateRepo;
 use crate::ids::{ObjectId, ReviewKey};
-use crate::store::log::LogTail;
+use crate::store::log::{LockGuard, LogTail};
 use crate::store::{self, Lease, ReviewDir};
 
 /// How many bytes a data directory retains, its analysis caches and transient directories
 /// aside, before an addition is refused.
 pub(super) const RETAINED_LIMIT: u64 = 10 << 30;
+
+/// How long nobody has a review open before its archive is compacted whatever git's thresholds
+/// say: one in daily use keeps what its windows showed, which its next capture needs again.
+const SETTLED: Duration = Duration::from_hours(24);
 
 impl Review {
     /// Opens the review in `dir` with `open`, holding its lease shared: when nothing else has
@@ -48,7 +55,10 @@ impl Review {
             return Ok(None);
         };
         if lease.try_exclusive()? {
-            let maintained = open().and_then(|review| maintain(dir, &review.archive, review.limit));
+            let maintained = open().and_then(|review| {
+                let pressed = retained(dir.data_dir())? > review.limit;
+                maintain(dir, &review.archive, pressed)
+            });
             if let Err(err) = maintained {
                 // What maintenance cannot do is left for a later open.
                 // ast-grep-ignore: no-explicit-drop
@@ -68,6 +78,13 @@ impl Review {
         if !dir.root().exists() {
             return Ok(None);
         }
+        let idle = dir.idle();
+        match std::fs::remove_file(&idle) {
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+                return Err(Error::io("remove", idle, err));
+            }
+            _ => {}
+        }
         let review = open()?;
         Ok(Some(Self {
             archive: review.archive.leased(in_use),
@@ -77,12 +94,12 @@ impl Review {
 }
 
 /// Maintains the review in `dir`, whose archive is `archive`, while its lease is held alone:
-/// removes what nothing can use any more, and compacts the archive when it is due or the data
-/// directory retains more than `limit`.
+/// removes what nothing can use any more, and compacts the archive when it is due, or when it
+/// has anything to compact while `pressed`.
 ///
 /// It removes nothing a symbolic link leads it to, and runs no git where one leads.
 #[tracing::instrument(skip_all)]
-fn maintain(dir: &ReviewDir, archive: &PrivateRepo, limit: u64) -> Result<(), Error> {
+fn maintain(dir: &ReviewDir, archive: &PrivateRepo, pressed: bool) -> Result<(), Error> {
     let data_dir = dir.data_dir();
     let contained = |path: &Path| store::contained(data_dir, path);
     let left = [
@@ -128,9 +145,9 @@ fn maintain(dir: &ReviewDir, archive: &PrivateRepo, limit: u64) -> Result<(), Er
         .map(|pin| pin.name)
         .collect();
     archive.delete_refs(&live)?;
-    let recorded = recorded(dir)?;
+    let recorded = recorded(dir, archive)?;
     unpin_unrecorded(archive, &recorded)?;
-    if archive.compaction_due(retained(data_dir)? > limit)? {
+    if archive.compaction_due(pressed)? {
         // The log says what stays, and pins only add to it, since a pin that cannot be read may be
         // left out of the list without a word.
         // A snapshot that cannot be read ends the compaction before it removes anything.
@@ -144,9 +161,19 @@ fn maintain(dir: &ReviewDir, archive: &PrivateRepo, limit: u64) -> Result<(), Er
     Ok(())
 }
 
-/// The snapshots that the log of the review in `dir` records.
-fn recorded(dir: &ReviewDir) -> Result<Vec<ObjectId>, Error> {
-    let events = LogTail::new(dir).poll()?;
+/// The snapshots that the log of the review in `dir` records, whose archive is `archive`.
+///
+/// # Errors
+///
+/// Returns [`Error::LogReplaced`] for an archive with pins and a log without any record: opening
+/// a review writes one before it pins anything, so the log was lost, and nothing says any more
+/// which snapshots it recorded.
+fn recorded(dir: &ReviewDir, archive: &PrivateRepo) -> Result<Vec<ObjectId>, Error> {
+    let lock = LockGuard::acquire(&dir.lock())?;
+    let events = LogTail::new(dir).read_locked(&lock)?;
+    if events.is_empty() && !archive.repo().refs_under("refs/snap/")?.is_empty() {
+        return Err(Error::LogReplaced { path: dir.events() });
+    }
     let revisions = revision_events(&dir.events(), &events, 0)?.into_iter();
     let mut recorded: Vec<ObjectId> = revisions
         .flat_map(|revision| [revision.base, revision.head])
@@ -208,6 +235,51 @@ fn bytes_under(path: &Path, skipped: &HashSet<PathBuf>) -> Result<u64, Error> {
 }
 
 impl Review {
+    /// Cleans up the other reviews of this one's data directory that nobody has open, and
+    /// returns what kept any from being cleaned.
+    ///
+    /// Each is maintained as an open that has it to itself does, and compacted once nobody had it
+    /// open for a day, whatever became of its checkout.
+    /// It waits for no review; an open of the one it is cleaning waits until it is done.
+    #[tracing::instrument(skip_all)]
+    pub fn clean_up_others(&self) -> Vec<Error> {
+        let data_dir = self.dir.data_dir();
+        let reviews = match store::entries(&data_dir.join("reviews")) {
+            Ok(reviews) => reviews,
+            Err(err) => return vec![err],
+        };
+        reviews
+            .into_iter()
+            .filter_map(|root| {
+                self.clean_up(&ReviewDir::listed(data_dir, root), store::now_seconds())
+                    .err()
+            })
+            .collect()
+    }
+
+    /// Cleans up the review in `dir` at the time `now`, in seconds since the Unix epoch, unless
+    /// anything has it open, as this review has its own directory.
+    fn clean_up(&self, dir: &ReviewDir, now: u64) -> Result<(), Error> {
+        if !store::contained(dir.data_dir(), &dir.archive()) {
+            return Ok(());
+        }
+        let Some(lease) = Lease::open(dir)? else {
+            return Ok(());
+        };
+        // A review a drop took meanwhile has nothing left, and one an earlier version kept moves
+        // into its archive as it opens, which needs its clone.
+        if !lease.try_exclusive()? || !dir.archive().join(CUTOVER).exists() {
+            return Ok(());
+        }
+        let Some(since) = store::read_json::<u64>(&dir.idle())? else {
+            return store::write_json_atomic(&dir.idle(), &now, "when a review was left");
+        };
+        if now.saturating_sub(since) < SETTLED.as_secs() {
+            return Ok(());
+        }
+        maintain(dir, &self.archive.sibling(&dir.archive())?, true)
+    }
+
     /// Lets an addition to what the data directory retains through while it retains no more
     /// than its limit.
     ///
@@ -407,7 +479,12 @@ pub(super) mod tests {
 
     /// The packs in the archive of `review`, by file name.
     fn packs(review: &Review) -> eyre::Result<Vec<String>> {
-        let mut packs: Vec<String> = store::entries(&review.archive.objects().join("pack"))?
+        packs_of(&review.dir)
+    }
+
+    /// The packs in the archive of the review in `dir`, by file name.
+    fn packs_of(dir: &ReviewDir) -> eyre::Result<Vec<String>> {
+        let mut packs: Vec<String> = store::entries(&dir.archive().join("objects/pack"))?
             .into_iter()
             .filter(|path| {
                 path.extension()
@@ -468,7 +545,7 @@ pub(super) mod tests {
         let unrecorded = recorded.unrecorded()?;
         assert!(packs(review)?.len() > 1);
 
-        maintain(&review.dir, &review.archive, 0)?;
+        maintain(&review.dir, &review.archive, true)?;
         assert_eq!(packs(review)?.len(), 1);
         assert!(!holds(review, &unrecorded)?);
         assert_eq!(recorded.alone()?, history);
@@ -485,7 +562,7 @@ pub(super) mod tests {
         let pins: Vec<String> = pins.map(|pin| pin.name).collect();
         review.archive.delete_refs(&pins)?;
 
-        maintain(&review.dir, &review.archive, 0)?;
+        maintain(&review.dir, &review.archive, true)?;
         assert_eq!(packs(review)?.len(), 1);
         for snapshot in snapshots(review)? {
             assert!(holds(review, &snapshot)?);
@@ -560,7 +637,7 @@ pub(super) mod tests {
         let review = Review::load(recorded.data.path(), recorded.review.key())?;
         let history = review.history()?;
 
-        maintain(&review.dir, &review.archive, 0)?;
+        maintain(&review.dir, &review.archive, true)?;
         assert_eq!(packs(&review)?.len(), 1);
         assert_eq!(recorded.alone()?, history);
         Ok(())
@@ -666,6 +743,110 @@ pub(super) mod tests {
             assert!(!path.exists(), "{} stays", path.display());
         }
         assert_eq!(review.history()?, history);
+        Ok(())
+    }
+
+    /// A review that is closed for good, its clone gone too, and another in the same data
+    /// directory that cleans up.
+    struct Left {
+        #[expect(dead_code, reason = "the directory is removed once this is dropped")]
+        data: TempDir,
+        dir: ReviewDir,
+        cleaner: Review,
+        snapshots: Vec<ObjectId>,
+        unrecorded: ObjectId,
+    }
+
+    impl Left {
+        fn new() -> eyre::Result<Self> {
+            let recorded = Recorded::new(3)?;
+            let unrecorded = recorded.unrecorded()?;
+            let snapshots = snapshots(&recorded.review)?;
+            let other = testing::committed(&[("lib.rs", "fn other() {}\n")])?;
+            let target = ReviewTarget::Range {
+                base: "main".to_owned(),
+                head: "main".to_owned(),
+            };
+            let cleaner =
+                Review::open(recorded.data.path(), Repo::discover(other.path())?, target)?;
+            // Nothing of a review that is open is touched.
+            assert_eq!(cleaner.clean_up_others().len(), 0);
+            assert!(!recorded.review.dir.idle().exists());
+            let Recorded { repo, data, review } = recorded;
+            let dir = review.dir.clone();
+            // ast-grep-ignore: no-explicit-drop
+            drop(review);
+            repo.close()?;
+            Ok(Self {
+                data,
+                dir,
+                cleaner,
+                snapshots,
+                unrecorded,
+            })
+        }
+
+        /// Whether the review's archive has `oid`, whole.
+        fn has(&self, oid: &ObjectId) -> eyre::Result<bool> {
+            let archive = self.cleaner.archive.sibling(&self.dir.archive())?;
+            Ok(archive.verify(std::slice::from_ref(oid)).is_ok())
+        }
+    }
+
+    /// A review nobody has open is compacted a day after a cleanup found it so, also once its
+    /// clone is gone, and keeps every snapshot its log records.
+    #[test]
+    fn a_review_nobody_opens_again_is_compacted_after_a_day() -> eyre::Result<()> {
+        let left = Left::new()?;
+        let day = SETTLED.as_secs();
+        for (now, kept) in [(1_000, true), (999 + day, true), (1_000 + day, false)] {
+            left.cleaner.clean_up(&left.dir, now)?;
+            assert_eq!(left.has(&left.unrecorded)?, kept, "at {now}");
+            for snapshot in &left.snapshots {
+                assert!(left.has(snapshot)?, "{snapshot} at {now}");
+            }
+        }
+        assert_eq!(packs_of(&left.dir)?.len(), 1);
+        Ok(())
+    }
+
+    /// A review whose log was lost keeps what its archive has, as nothing says any more which
+    /// snapshots it recorded; one without pins either never recorded any, as older versions left
+    /// a review nobody marked, and keeps nothing.
+    #[test]
+    fn a_review_without_a_log_keeps_what_is_pinned() -> eyre::Result<()> {
+        let left = Left::new()?;
+        left.cleaner.clean_up(&left.dir, 0)?;
+        std::fs::remove_file(left.dir.events())?;
+        let settled = SETTLED.as_secs();
+        let cleaned = left.cleaner.clean_up(&left.dir, settled);
+        assert!(
+            matches!(cleaned, Err(Error::LogReplaced { .. })),
+            "{cleaned:?}"
+        );
+        for snapshot in &left.snapshots {
+            assert!(left.has(snapshot)?, "{snapshot}");
+        }
+
+        let archive = left.cleaner.archive.sibling(&left.dir.archive())?;
+        let pins = archive.repo().refs_under("refs/snap/")?.into_iter();
+        archive.delete_refs(&pins.map(|pin| pin.name).collect::<Vec<_>>())?;
+        left.cleaner.clean_up(&left.dir, settled)?;
+        assert_eq!(packs_of(&left.dir)?.len(), 0);
+        Ok(())
+    }
+
+    /// Opening a review ends the time nobody had it open, which starts anew once a cleanup finds
+    /// it closed again.
+    #[test]
+    fn an_open_ends_the_time_nobody_had_a_review_open() -> eyre::Result<()> {
+        let recorded = Recorded::new(1)?;
+        let idle = recorded.review.dir.idle();
+        store::write_json_atomic(&idle, &0, "when a review was left")?;
+        let (_repo, _data, review) = recorded.reopened()?;
+        assert!(!idle.exists());
+        assert_eq!(review.clean_up_others().len(), 0);
+        assert!(!idle.exists(), "the review itself is open");
         Ok(())
     }
 
