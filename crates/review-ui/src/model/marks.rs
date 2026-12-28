@@ -106,8 +106,9 @@ impl Model {
             let hunk = self.buffer_hunk().ok_or_else(nothing)?;
             return Ok(vec![self.rows.hunks.get(hunk).ok_or_else(nothing)?.unit]);
         }
+        // No entry of a data view belongs to a unit, so the keys mark its file.
         if self.shows_data() {
-            return self.data_marks();
+            return Ok(installed.units.clone());
         }
         if let InstalledTarget::Folder(folder) = &installed.target
             && folder.only_file().is_none()
@@ -137,29 +138,21 @@ impl Model {
         let index = self.tree_index().ok_or_else(nothing)?;
         let node = self.tree.get(index).ok_or_else(nothing)?;
         if node.kind == review_core::tree::NodeKind::Directory {
-            // A filtered folder shows only some of its files; marking it would mark the hidden
-            // ones.
-            if self.needs_review {
-                return Err("Not marked: approved files are hidden (O)".to_owned());
-            }
-            if self.filter_query().is_some() {
-                return Err("Not marked: the filter hides files (Esc)".to_owned());
-            }
-            // A folder acts only on what the installed folder view actually shows.
-            let files = state::folder_files(&self.tree, index);
+            // A folder acts only on what the installed folder view actually shows: the files the
+            // tree shows of it, without those a filter hides.
+            let files = self.folder_members(&node.path).unwrap_or_default();
             if let Some(view) = installed
                 && let InstalledTarget::Folder(folder) = &view.target
                 && folder.path == node.path
-                && folder.files.iter().eq(files.iter())
+                && folder.files == files
             {
-                if self.shows_data() {
-                    return self.data_marks();
-                }
                 return Ok(view.units.clone());
             }
-            if self.folder.as_ref().is_some_and(|folder| {
-                folder.path == node.path && folder.files.iter().eq(files.iter())
-            }) {
+            if self
+                .folder
+                .as_ref()
+                .is_some_and(|folder| folder.path == node.path && folder.files == files)
+            {
                 return Err(LOADING.to_owned());
             }
             return Err(NOT_SHOWN.to_owned());
@@ -170,9 +163,6 @@ impl Model {
             && let InstalledTarget::File(path) = &view.target
             && path == &node.path
         {
-            if self.shows_data() {
-                return self.data_marks();
-            }
             return Ok(view.units.clone());
         }
         if self.folder.is_none()
@@ -182,24 +172,6 @@ impl Model {
             return Err(LOADING.to_owned());
         }
         Err(NOT_SHOWN.to_owned())
-    }
-
-    /// The units a review key acts on in a data view, those it shows whole, or why there are
-    /// none: a folded summary hides where its moves went, so nothing is marked until each is
-    /// expanded.
-    fn data_marks(&self) -> Result<Vec<UnitId>, String> {
-        let data = self
-            .rows
-            .data
-            .as_ref()
-            .ok_or_else(|| "Nothing here to review".to_owned())?;
-        if data.folded > 0 {
-            return Err("Not marked: moves are folded (Enter)".to_owned());
-        }
-        if data.whole.is_empty() {
-            return Err("Not marked: only the text shows it whole (Enter)".to_owned());
-        }
-        Ok(data.whole.clone())
     }
 
     pub(super) fn review(&mut self, toward: MarkVerdict) {
@@ -263,12 +235,6 @@ impl Model {
             } else {
                 self.after_approval(&advance.after);
             }
-        }
-        if target.text_only > 0 {
-            self.notice(format!(
-                "{} left in the text view",
-                plural(target.text_only, "hunk")
-            ));
         }
     }
 

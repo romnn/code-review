@@ -445,15 +445,8 @@ pub fn hint_available(model: &Model, action: &str) -> bool {
             model.view().is_some()
                 && match model.mode {
                     Mode::Buffer => model.buffer_hunk().is_some(),
-                    Mode::Diff => match &model.rows.data {
-                        Some(data) => data.marks(),
-                        None => model.hunk().is_some(),
-                    },
-                    Mode::Tree => model
-                        .rows
-                        .data
-                        .as_ref()
-                        .is_none_or(crate::rows::DataRows::marks),
+                    Mode::Diff => model.shows_data() || model.hunk().is_some(),
+                    Mode::Tree => true,
                 }
         }
         // A data view has nothing to review or fold.
@@ -545,13 +538,8 @@ fn bar_hints(
         "ToggleDiffStyle" => style.clone(),
         // A PDF is one unit, whatever page shows.
         "ToggleApprove" if model.approves_pdf() => "approve PDF".to_owned(),
-        "ToggleApprove" if area == Area::Diff && model.shows_packages() => {
-            "approve file".to_owned()
-        }
-        // A data view approves every change it shows whole, whichever entry is selected.
-        "ToggleApprove" if area == Area::Diff && model.shows_data() => {
-            "approve shown changes".to_owned()
-        }
+        // Whichever entry of a data view is selected.
+        "ToggleApprove" if area == Area::Diff && model.shows_data() => "approve file".to_owned(),
         "ToggleView" => match model.look().view {
             crate::config::DiffView::File => "hunks".to_owned(),
             crate::config::DiffView::Hunks => "whole file".to_owned(),

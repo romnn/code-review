@@ -17,15 +17,13 @@
 //! A job whose pair the selected file no longer shows stops before it reads and before it
 //! compares, and lands nothing.
 //!
-//! Its rows belong to no hunk: the review keys act on every unit of the file the view shows
-//! whole, as the engine finds them against the versions read and the edits that show, and the
-//! others follow the entries, where Enter shows a unit's hunk in the text, as it shows the
-//! selected entry's.
-//! A lockfile's packages show no unit whole, since a package's checksum and dependencies stay
-//! folded, so there the review keys show the text instead, where they mark, and without a
-//! package row the text shows at once.
+//! Its rows belong to no hunk: the review keys mark the whole file. The units with a change only
+//! the text shows, as the engine finds them against the versions read and the edits that show,
+//! follow the entries, where Enter shows a unit's hunk in the text, as it shows the selected
+//! entry's.
+//! A lockfile without a package row shows its text at once.
 //! `K` hides the key reorders, for that file, for the session, and the units that make them
-//! then need the text.
+//! are then listed as shown only in the text.
 //! The moves between the same two containers show as one summary, folded until Enter on it
 //! shows its moves; what is expanded is kept for the session, for each file's pair it was
 //! expanded in.
@@ -248,7 +246,7 @@ impl Model {
         self.rows.data.is_some()
     }
 
-    /// Whether the diff shows a lockfile's packages, on which the review keys mark the whole file.
+    /// Whether the diff shows a lockfile's packages.
     pub(crate) fn shows_packages(&self) -> bool {
         self.shows_data() && matches!(self.data.shown(), Some(Structured::Packages(_)))
     }
@@ -477,13 +475,11 @@ impl Model {
                     entries: Arc::clone(&compared.entries),
                     expanded: self.data.expanded(path),
                     hidden,
-                    whole: shown.whole,
                     text_only,
                 }
             }
             Structured::Packages(lockfile) => DataShows::Packages {
                 lockfile: Arc::clone(lockfile),
-                whole: view.units_of_file(path),
                 outside: view.units_changing_outside(
                     path,
                     &lockfile.old_listed,

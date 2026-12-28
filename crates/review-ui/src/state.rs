@@ -146,22 +146,6 @@ impl Outstanding {
     }
 }
 
-/// The files a folder node shows below it: the file nodes after it, deeper than it, up to the
-/// next node at its depth or above. A folder acts on exactly these, the files its counts sum,
-/// never on a file that only shares the folder's name, such as a deleted `foo` beside `foo/`.
-#[must_use]
-pub fn folder_files(tree: &[TreeNode], folder: usize) -> Vec<&str> {
-    let Some(depth) = tree.get(folder).map(|node| node.depth) else {
-        return Vec::new();
-    };
-    tree.iter()
-        .skip(folder + 1)
-        .take_while(|node| node.depth > depth)
-        .filter(|node| node.kind == NodeKind::File)
-        .map(|node| node.path.as_str())
-        .collect()
-}
-
 /// Whether a file at `path` matches the tree's filter `needle`, the query in ASCII lowercase:
 /// its path contains it, ignoring ASCII case.
 #[must_use]
@@ -474,29 +458,6 @@ mod tests {
         assert!(outstanding.claim(&b));
         outstanding.finish(&[b]);
         assert!(outstanding.claim(&a), "A is read again when it returns");
-    }
-
-    /// A folder covers the files its counts sum, never a deleted file of the same name.
-    #[test]
-    fn a_folder_covers_exactly_its_displayed_files() {
-        let file = |path: &str| FileStatus {
-            path: path.to_owned(),
-            counts: Counts {
-                units: 1,
-                new: 1,
-                ..Counts::default()
-            },
-            renamed_from: None,
-            change: review_core::FileChangeSummary::modified(),
-        };
-        let tree = review_core::tree::file_tree(&[file("foo"), file("foo/bar.rs"), file("zed.rs")]);
-        let folder = tree
-            .iter()
-            .position(|node| node.kind == NodeKind::Directory && node.path == "foo")
-            .unwrap();
-        assert_eq!(folder_files(&tree, folder), ["foo/bar.rs"]);
-        assert_eq!(tree[folder].counts.units, 1, "the counts agree");
-        assert!(is_file(&tree, "foo"), "the deleted file is its own node");
     }
 
     /// A filter keeps the matching files and exactly the folders above them.

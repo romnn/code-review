@@ -64,7 +64,8 @@ diff that can align differently whenever either side changes.
 - **The review buffer marks a unit's runs, not the whole unit,** the lines Space acts on there.
 - **The first Space approves, wherever it is pressed.** In the buffer, which shows the new version
   only, on a folded unit and on a hunk scrolled away, Space once showed the code instead and
-  approved on the next press. Rejected: the reviewer decides how closely to look, and a key that
+  approved on the next press; on a folder a filter narrows, in a data view with folded moves and
+  at a cursor off screen it refused. Rejected: the reviewer decides how closely to look, and a key that
   sometimes moves the view and sometimes approves makes every press need a check.
 - **Text a partial approval left is in no file,** so its lines have no line numbers or syntax
   colors of a head; lines a whole mark approved keep both. The comparison names where its

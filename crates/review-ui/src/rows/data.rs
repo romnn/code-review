@@ -58,8 +58,6 @@ pub enum DataShows {
         /// The line that says how many key reorders the reviewer hid, while they are hidden;
         /// their entries show no rows.
         hidden: Option<String>,
-        /// The units every change of which the view shows, which its review keys act on.
-        whole: Vec<UnitId>,
         /// The units with a change only the text shows, which follow the entries.
         text_only: Vec<TextOnly>,
     },
@@ -68,8 +66,6 @@ pub enum DataShows {
     Packages {
         /// The lockfile's changes.
         lockfile: Arc<LockfileDiff>,
-        /// The lockfile's units, which the review keys mark together.
-        whole: Vec<UnitId>,
         /// The units that change it outside these packages, in the file's order.
         outside: Vec<UnitId>,
     },
@@ -314,21 +310,8 @@ pub struct DataRows {
     /// An entry past the last of the entries is a unit with a change only the text shows:
     /// the first is that of [`Self::text_only`]'s first.
     pub stops: Vec<DataStop>,
-    /// The units every change of which the view shows, in the file's order.
-    pub whole: Vec<UnitId>,
     /// The units with a change only the text shows, in the file's order.
     pub text_only: Vec<UnitId>,
-    /// How many summaries of moves fold their moves, which keeps the review keys from marking.
-    pub folded: usize,
-}
-
-impl DataRows {
-    /// Whether the review keys mark anything here: units it shows whole, and no folded summary
-    /// hiding where its moves went.
-    #[must_use]
-    pub fn marks(&self) -> bool {
-        self.folded == 0 && !self.whole.is_empty()
-    }
 }
 
 /// An entry that shows in a data view, where `j` and `k` stop.
@@ -1049,7 +1032,6 @@ pub(super) fn lay_out(
                     entries,
                     expanded,
                     hidden,
-                    whole,
                     text_only,
                 },
             ..
@@ -1062,7 +1044,6 @@ pub(super) fn lay_out(
                     entries,
                     expanded,
                     hidden: hidden.as_deref(),
-                    whole,
                     text_only,
                     once: folds.layout == DiffLayout::Unified,
                 },
@@ -1070,15 +1051,10 @@ pub(super) fn lay_out(
             true
         }
         Some(DataView {
-            shows:
-                DataShows::Packages {
-                    lockfile,
-                    whole,
-                    outside,
-                },
+            shows: DataShows::Packages { lockfile, outside },
             ..
         }) => {
-            super::packages::lay_out(layout, file, lockfile, whole, outside);
+            super::packages::lay_out(layout, file, unit, lockfile, outside);
             true
         }
         // The text stays reviewable, under why it shows instead of the data.
@@ -1106,8 +1082,6 @@ pub(super) struct Section<'s> {
     pub expanded: &'s HashSet<usize>,
     /// The line saying how many key reorders are hidden, while they are.
     pub hidden: Option<&'s str>,
-    /// The units every change of which the view shows.
-    pub whole: &'s [UnitId],
     /// The units with a change only the text shows.
     pub text_only: &'s [TextOnly],
     /// Whether a changed line may show once, as the unified layout shows it.
@@ -1125,7 +1099,6 @@ pub(super) fn section(layout: &mut Layout, section: Section<'_>) {
         entries,
         expanded,
         hidden,
-        whole,
         text_only,
         once,
     } = section;
@@ -1200,16 +1173,9 @@ pub(super) fn section(layout: &mut Layout, section: Section<'_>) {
         }
     }
     push_text_only(layout, file, unit, entries.len(), text_only, &mut stops);
-    let folded = entries
-        .iter()
-        .enumerate()
-        .filter(|&(index, entry)| entry.summarizes() && !expanded.contains(&index))
-        .count();
     layout.data = Some(DataRows {
         stops,
-        whole: whole.to_vec(),
         text_only: text_only.iter().map(|shown| shown.unit).collect(),
-        folded,
     });
 }
 
@@ -1323,7 +1289,6 @@ mod tests {
                 entries: &entries,
                 expanded,
                 hidden: None,
-                whole: &[],
                 text_only: &[],
                 once: true,
             },
@@ -1373,9 +1338,7 @@ mod tests {
             layout.data,
             Some(DataRows {
                 stops: vec![DataStop { entry: 0, row: 0 }],
-                whole: Vec::new(),
                 text_only: Vec::new(),
-                folded: 0,
             })
         );
         Ok(())
