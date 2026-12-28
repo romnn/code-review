@@ -437,6 +437,12 @@ fn base_line(subject: &review_core::Subject, unknown: bool) -> String {
              compare with {name}"
         ),
     };
+    if unknown && let Some(pull_request) = &subject.pull_request {
+        return format!(
+            "{compared}; gh could not look up whether #{} still targets {}",
+            pull_request.number, pull_request.base_branch
+        );
+    }
     let number = subject.pull_request.as_ref().map(|found| found.number);
     match (&subject.missing_base, &subject.ancestry, number) {
         (Some(missing), ..) => {
@@ -452,9 +458,6 @@ fn base_line(subject: &review_core::Subject, unknown: bool) -> String {
             "{compared}: the checkout's history diverges from {default}, so the pull \
              request's base stays"
         ),
-        (.., Some(number)) if unknown => {
-            format!("{compared} the last time: gh could not look up what #{number} targets now")
-        }
         _ if unknown => format!(
             "{compared}, since gh could not look up the pull request, whose base may be \
              another branch"

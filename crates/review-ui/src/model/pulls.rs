@@ -173,10 +173,9 @@ impl Pulls {
 
     /// What was found last, newest first, to save with the review.
     pub(super) fn latest(&self) -> Vec<Found> {
-        let mut found: Vec<Found> = self.found.values().cloned().collect();
+        let mut found: Vec<&Found> = self.found.values().collect();
         found.sort_by_key(|found| std::cmp::Reverse(found.at));
-        found.truncate(SAVED);
-        found
+        found.into_iter().take(SAVED).cloned().collect()
     }
 
     /// Keeps `found` as what was last found for its branch, returning what was before.
@@ -358,16 +357,23 @@ impl Model {
                 let branch = asked.branch.clone();
                 pulls.failures = pulls.failures.saturating_add(1);
                 pulls.failed = Some(first_line(&why));
-                // Without an answer, the branch shows as one without a pull request, and opens so
-                // the next time rather than wait again.
-                let found = pulls.found.entry(branch.clone()).or_insert_with(|| Found {
-                    branch: asked,
-                    pull_request: None,
-                    at: SystemTime::now(),
-                    stale: None,
-                    looked_up: false,
-                });
-                found.stale = Some(first_line(&why));
+                match pulls.found.get_mut(&branch) {
+                    Some(found) if found.branch.tracks_the_same(&asked) => {
+                        found.stale = Some(first_line(&why));
+                    }
+                    // Without an answer, the branch shows as one without a pull request, and
+                    // opens so the next time rather than wait again.
+                    _ => {
+                        let found = Found {
+                            branch: asked,
+                            pull_request: None,
+                            at: SystemTime::now(),
+                            stale: Some(first_line(&why)),
+                            looked_up: false,
+                        };
+                        pulls.found.insert(branch.clone(), found);
+                    }
+                }
                 let wait = backoff(pulls.failures);
                 self.effect(Effect::Log(format!(
                     "could not look up the pull request of {branch}: {why}"

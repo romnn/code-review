@@ -2,13 +2,13 @@
 
 ## Unreleased
 
-- **A review opens without waiting for GitHub.** Until `gh` said which branch the pull request
-  targets, `Space` did nothing, up to 10 seconds on a bad connection. A branch you reviewed before now
-  opens compared with the branch it targeted then, and follows when that changed.
 - **Breaking:** a review nobody opened for 60 days is removed, its marks and notes included. The days
   count from when an app of this version first finds the review closed. To keep reviews longer, set
   `keep_days` under `[review]` in `~/.config/code-review/config.toml` to another number, or to
   `"forever"`.
+- **A review opens without waiting for GitHub.** Until `gh` said which branch the pull request
+  targets, `Space` did nothing, up to 10 seconds on a bad connection. A branch you reviewed before now
+  opens compared with the branch it targeted then, and follows when that changed.
 
 ## v0.5.1
 

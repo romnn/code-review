@@ -20783,8 +20783,8 @@ fn a_branch_reviewed_before_opens_without_waiting_for_gh() {
             let about = commits_about(model);
             assert!(
                 about.contains(
-                    &"Compared with origin/feat/a, the pull request's base the last time: gh \
-                      could not look up what #7 targets now"
+                    &"Compared with origin/feat/a, the pull request's base; gh could not look \
+                      up whether #7 still targets feat/a"
                         .to_owned()
                 ),
                 "{about:?}"
@@ -20816,6 +20816,29 @@ fn a_branch_gh_never_answered_for_opens_without_waiting_again() {
             .iter()
             .any(|line| line.starts_with("Could not look up the pull request")),
         "{about:?}"
+    );
+}
+
+/// A branch that tracks another since its pull request was found opens at once the next time too,
+/// once `gh` could not answer for it as it is now.
+#[cfg(unix)]
+#[test]
+fn a_branch_that_tracks_another_since_is_not_waited_for_twice() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = reopened_checkout(dir.path(), true, |repo| {
+        git_in(repo, &["branch", "--quiet", "-u", "origin/feat/a"]);
+    });
+    drop(hold_back(&mut host, pull_request_lookup));
+    assert!(host.model().checking().is_some(), "nothing is known of it");
+    let branch = host.model().pulls.association().cloned().unwrap();
+    looked(&mut host, super::pulls::Looked::failed(branch.clone()));
+    host.settle();
+    assert!(
+        host.model()
+            .pulls
+            .latest()
+            .iter()
+            .any(|found| found.branch.tracks_the_same(&branch))
     );
 }
 
