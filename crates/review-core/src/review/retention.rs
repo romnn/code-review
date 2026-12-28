@@ -1,21 +1,22 @@
 //! What cr keeps, and for how long: every revision a review recorded until the review is
-//! dropped, and of everything else only what something still needs.
+//! dropped or expires, and of everything else only what something still needs.
 //!
 //! Only a holder of the review's lease alone removes anything: nothing else has the
 //! review open then, so nothing reads or writes what it removes (see [`store::InUse`]).
 //! It removes what captures, probes, fetches, older versions and drops left, compacts the
 //! review's archive when it is due, and only then lets others in; one that finds the review open
 //! elsewhere leaves all of that for a later one.
-//! An open maintains its own review, and [`Review::clean_up_others`] those nobody opens any more.
+//! An open maintains its own review, and [`Review::clean_up_others`] those nobody opens any more,
+//! which it removes once nobody opened them for as long as the reviewer wants them kept.
 //! What would grow what the data directory retains, a capture, a new revision or a walkthrough,
 //! is refused while it retains more than its limit.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 use super::archive::CUTOVER;
-use super::{Review, cache, revision_events};
+use super::{Review, ReviewMeta, cache, revision_events};
 use crate::error::Error;
 use crate::git::PrivateRepo;
 use crate::ids::{ObjectId, ReviewKey};
@@ -77,13 +78,6 @@ impl Review {
         // A drop that held the lease took the directory with it.
         if !dir.root().exists() {
             return Ok(None);
-        }
-        let idle = dir.idle();
-        match std::fs::remove_file(&idle) {
-            Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
-                return Err(Error::io("remove", idle, err));
-            }
-            _ => {}
         }
         let review = open()?;
         Ok(Some(Self {
@@ -209,48 +203,82 @@ fn bytes_under(path: &Path, skipped: &HashSet<PathBuf>) -> Result<u64, Error> {
 
 impl Review {
     /// Cleans up the other reviews of this one's data directory that nobody has open, and
-    /// returns what kept any from being cleaned.
+    /// returns which it removed and what kept any from being cleaned.
     ///
     /// Each is maintained as an open that has it to itself does, and compacted once nobody had it
     /// open for a day, whatever became of its checkout.
+    /// One that nobody had open for `keep` is removed as [`Self::remove`] does, its marks and
+    /// notes included; `None` keeps every review.
     /// It waits for no review; an open of the one it is cleaning waits until it is done.
     #[tracing::instrument(skip_all)]
-    pub fn clean_up_others(&self) -> Vec<Error> {
+    pub fn clean_up_others(&self, keep: Option<Duration>) -> CleanedUp {
+        let mut cleaned = CleanedUp::default();
         let data_dir = self.dir.data_dir();
-        let reviews = match store::entries(&data_dir.join("reviews")) {
-            Ok(reviews) => reviews,
-            Err(err) => return vec![err],
-        };
-        reviews
-            .into_iter()
-            .filter_map(|root| {
-                self.clean_up(&ReviewDir::listed(data_dir, root), store::now_seconds())
-                    .err()
-            })
-            .collect()
+        let reviews = store::entries(&data_dir.join("reviews")).unwrap_or_else(|err| {
+            cleaned.problems.push(err);
+            Vec::new()
+        });
+        for root in reviews {
+            let dir = ReviewDir::listed(data_dir, root);
+            match self.clean_up(&dir, keep, store::now_seconds()) {
+                Ok(expired) => cleaned.expired.extend(expired),
+                Err(err) => cleaned.problems.push(err),
+            }
+        }
+        cleaned
     }
 
     /// Cleans up the review in `dir` at the time `now`, in seconds since the Unix epoch, unless
-    /// anything has it open, as this review has its own directory.
-    fn clean_up(&self, dir: &ReviewDir, now: u64) -> Result<(), Error> {
+    /// anything has it open, as this review has its own directory; returns its key when it
+    /// expired.
+    fn clean_up(
+        &self,
+        dir: &ReviewDir,
+        keep: Option<Duration>,
+        now: u64,
+    ) -> Result<Option<ReviewKey>, Error> {
         if !store::contained(dir.data_dir(), &dir.archive()) {
-            return Ok(());
+            return Ok(None);
         }
         let Some(lease) = Lease::open(dir)? else {
-            return Ok(());
+            return Ok(None);
         };
-        // A review a drop took meanwhile has nothing left, and one an earlier version kept moves
-        // into its archive as it opens, which needs its clone.
-        if !lease.try_exclusive()? || !dir.archive().join(CUTOVER).exists() {
-            return Ok(());
+        if !lease.try_exclusive()? {
+            return Ok(None);
         }
-        let Some(since) = store::read_json::<u64>(&dir.idle())? else {
-            return store::write_json_atomic(&dir.idle(), &now, "when a review was left");
+        // Read under the lease, which a drop may have had before.
+        let Some(meta) = store::read_json::<ReviewMeta>(&dir.meta())? else {
+            return Ok(None);
         };
-        if now.saturating_sub(since) < SETTLED.as_secs() {
-            return Ok(());
+        // A copy of a review under another name is not cr's.
+        if ReviewDir::new(dir.data_dir(), &meta.key).root() != dir.root() {
+            return Ok(None);
         }
-        maintain(dir, &self.archive.sibling(&dir.archive())?, true)
+        // Every version creates the log's lock file as it opens a review, so one that is there says
+        // that the review was open since a cleanup last removed it.
+        let opened = dir.lock().exists();
+        let Some(since) = store::read_json::<u64>(&dir.idle())?.filter(|_| !opened) else {
+            store::write_json_atomic(&dir.idle(), &now, "when a review was left")?;
+            forget_opens(dir)?;
+            return Ok(None);
+        };
+        if let Some(keep) = keep {
+            // The log is newer than `since` when the clock was behind as the review was found closed.
+            let last = since.max(modified(&dir.events())?);
+            if now.saturating_sub(last) >= keep.as_secs() {
+                discard(dir)?;
+                return Ok(Some(meta.key));
+            }
+        }
+        // A review an earlier version kept moves into its archive as it opens, which needs its
+        // clone.
+        if now.saturating_sub(since) >= SETTLED.as_secs() && dir.archive().join(CUTOVER).exists() {
+            let maintained = maintain(dir, &self.archive.sibling(&dir.archive())?, true);
+            // Maintenance read the log, which is no open.
+            forget_opens(dir)?;
+            maintained?;
+        }
+        Ok(None)
     }
 
     /// Lets an addition to what the data directory retains through while it retains no more
@@ -296,14 +324,7 @@ impl Review {
         let data_dir =
             std::path::absolute(data_dir).map_err(|err| Error::io("resolve", data_dir, err))?;
         let dir = ReviewDir::new(&data_dir, key);
-        let dropped = data_dir.join("dropped");
-        for path in [dir.root(), &dropped] {
-            if !store::contained(&data_dir, path) {
-                let leads_out =
-                    std::io::Error::other("a symbolic link leads out of the data directory");
-                return Err(Error::io("drop", path, leads_out));
-            }
-        }
+        refuse_leading_out(&dir)?;
         let unknown = || Error::UnknownReview(key.as_str().to_owned());
         if !dir.meta().exists() {
             return Err(unknown());
@@ -316,16 +337,72 @@ impl Review {
         if !dir.meta().exists() {
             return Err(unknown());
         }
-        store::create_dir(&dropped)?;
-        let aside = dropped.join(crate::random::hex(12));
-        std::fs::rename(dir.root(), &aside).map_err(|err| Error::io("move", dir.root(), err))?;
-        if let Err(err) = store::remove_read_only(&aside) {
-            // A later open's maintenance removes what is left in `dropped/`.
-            // ast-grep-ignore: no-explicit-drop
-            drop(err);
-        }
-        Ok(())
+        discard(&dir)
     }
+}
+
+/// What [`Review::clean_up_others`] did.
+#[derive(Debug, Default)]
+pub struct CleanedUp {
+    /// The reviews it removed, which nobody had open for as long as they are kept.
+    pub expired: Vec<ReviewKey>,
+    /// What kept reviews from being cleaned up, which the next cleanup tries again.
+    pub problems: Vec<Error>,
+}
+
+/// Removes the review in `dir`, whose lease the caller holds alone: moves its directory aside at
+/// once and then deletes it, which a later open's maintenance finishes if it is cut short.
+fn discard(dir: &ReviewDir) -> Result<(), Error> {
+    refuse_leading_out(dir)?;
+    let dropped = dir.data_dir().join("dropped");
+    store::create_dir(&dropped)?;
+    let aside = dropped.join(crate::random::hex(12));
+    std::fs::rename(dir.root(), &aside).map_err(|err| Error::io("move", dir.root(), err))?;
+    if let Err(err) = store::remove_read_only(&aside) {
+        // A later open's maintenance removes what is left in `dropped/`.
+        // ast-grep-ignore: no-explicit-drop
+        drop(err);
+    }
+    Ok(())
+}
+
+/// Refuses to remove the review in `dir` where a symbolic link leads it, or where it is moved
+/// to, out of the data directory.
+fn refuse_leading_out(dir: &ReviewDir) -> Result<(), Error> {
+    for path in [dir.root(), &dir.data_dir().join("dropped")] {
+        if !store::contained(dir.data_dir(), path) {
+            let leads_out =
+                std::io::Error::other("a symbolic link leads out of the data directory");
+            return Err(Error::io("drop", path, leads_out));
+        }
+    }
+    Ok(())
+}
+
+/// Removes the lock file of the log of the review in `dir`, whose lease the caller holds alone, so
+/// that one that is there again says the review was opened.
+fn forget_opens(dir: &ReviewDir) -> Result<(), Error> {
+    let lock = dir.lock();
+    match std::fs::remove_file(&lock) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+            Err(Error::io("remove", lock, err))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// When the file at `path` was last written, in seconds since the Unix epoch, or 0 when there is
+/// none.
+fn modified(path: &Path) -> Result<u64, Error> {
+    let written = match std::fs::metadata(path).and_then(|metadata| metadata.modified()) {
+        Ok(written) => written,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(source) => return Err(Error::io("read", path, source)),
+    };
+    Ok(written
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs())
 }
 
 #[cfg(test)]
@@ -350,6 +427,7 @@ pub(super) mod tests {
     use crate::history::History;
     use crate::review::{Capture, ReviewTarget};
     use crate::store::events::MarkVerdict;
+    use crate::store::log::LockGuard;
     use crate::testing::{self, git};
 
     /// `lib.rs` at revision `revision`: four functions, each returning a value of its own.
@@ -507,8 +585,7 @@ pub(super) mod tests {
     }
 
     /// A compaction leaves one pack holding every recorded revision whole, from which alone
-    /// the review derives the history it recorded, and drops what no pin reaches, a pin a
-    /// recording left before it died included.
+    /// the review derives the history it recorded, and drops what no pin reaches.
     #[test]
     fn a_compaction_keeps_what_the_log_records_and_drops_the_rest() -> eyre::Result<()> {
         let recorded = Recorded::new(3)?;
@@ -651,7 +728,7 @@ pub(super) mod tests {
 
     /// An open while anything else has the review open, here a blob reader, removes nothing
     /// and compacts nothing; the next open that has the review to itself removes the pins of
-    /// captures older versions showed and of a recording that died, what captures, fetches and
+    /// captures older versions showed, what captures, fetches and
     /// repacks cut short left, read-only copies older versions made and what a drop could not
     /// remove, and compacts the archive.
     #[test]
@@ -742,7 +819,7 @@ pub(super) mod tests {
             let cleaner =
                 Review::open(recorded.data.path(), Repo::discover(other.path())?, target)?;
             // Nothing of a review that is open is touched.
-            assert_eq!(cleaner.clean_up_others().len(), 0);
+            assert!(cleaner.clean_up_others(None).problems.is_empty());
             assert!(!recorded.review.dir.idle().exists());
             let Recorded { repo, data, review } = recorded;
             let dir = review.dir.clone();
@@ -772,7 +849,7 @@ pub(super) mod tests {
         let left = Left::new()?;
         let day = SETTLED.as_secs();
         for (now, kept) in [(1_000, true), (999 + day, true), (1_000 + day, false)] {
-            left.cleaner.clean_up(&left.dir, now)?;
+            left.cleaner.clean_up(&left.dir, None, now)?;
             assert_eq!(left.has(&left.unrecorded)?, kept, "at {now}");
             for snapshot in &left.snapshots {
                 assert!(left.has(snapshot)?, "{snapshot} at {now}");
@@ -786,16 +863,17 @@ pub(super) mod tests {
     /// snapshot that is pinned.
     #[test]
     fn a_review_with_an_older_log_or_none_keeps_what_is_pinned() -> eyre::Result<()> {
-        let left = Left::new()?;
-        left.cleaner.clean_up(&left.dir, 0)?;
-        let log = std::fs::read_to_string(left.dir.events())?;
-        let first = log.find('\n').map_or(0, |end| end + 1);
-        for restored in [log.get(..first), None] {
-            match restored {
-                Some(restored) => std::fs::write(left.dir.events(), restored)?,
-                None => std::fs::remove_file(left.dir.events())?,
+        for lost in [false, true] {
+            let left = Left::new()?;
+            left.cleaner.clean_up(&left.dir, None, 0)?;
+            let log = std::fs::read_to_string(left.dir.events())?;
+            let first = log.find('\n').map_or(0, |end| end + 1);
+            if lost {
+                std::fs::remove_file(left.dir.events())?;
+            } else {
+                std::fs::write(left.dir.events(), log.get(..first).unwrap_or_default())?;
             }
-            left.cleaner.clean_up(&left.dir, SETTLED.as_secs())?;
+            left.cleaner.clean_up(&left.dir, None, SETTLED.as_secs())?;
             assert!(!left.has(&left.unrecorded)?);
             for snapshot in &left.snapshots {
                 assert!(left.has(snapshot)?, "{snapshot}");
@@ -810,30 +888,76 @@ pub(super) mod tests {
     fn an_archive_that_nothing_needs_is_emptied() -> eyre::Result<()> {
         let left = Left::new()?;
         let archive = left.cleaner.archive.sibling(&left.dir.archive())?;
-        left.cleaner.clean_up(&left.dir, 0)?;
-        left.cleaner.clean_up(&left.dir, SETTLED.as_secs())?;
+        left.cleaner.clean_up(&left.dir, None, 0)?;
+        left.cleaner.clean_up(&left.dir, None, SETTLED.as_secs())?;
         assert_eq!(packs_of(&left.dir)?.len(), 1);
 
         let pins = archive.repo().refs_under("refs/snap/")?.into_iter();
         archive.delete_refs(&pins.map(|pin| pin.name).collect::<Vec<_>>())?;
         std::fs::remove_file(left.dir.events())?;
         std::fs::write(archive.path().join("compacted"), b"")?;
-        left.cleaner.clean_up(&left.dir, SETTLED.as_secs())?;
+        left.cleaner.clean_up(&left.dir, None, SETTLED.as_secs())?;
         assert_eq!(packs_of(&left.dir)?.len(), 0);
         Ok(())
     }
 
-    /// Opening a review ends the time nobody had it open, and a cleanup leaves the review it runs
-    /// for alone.
+    /// A cleanup leaves the review it runs for alone.
     #[test]
-    fn an_open_ends_the_time_nobody_had_a_review_open() -> eyre::Result<()> {
+    fn a_cleanup_leaves_its_own_review_alone() -> eyre::Result<()> {
         let recorded = Recorded::new(1)?;
-        let idle = recorded.review.dir.idle();
-        store::write_json_atomic(&idle, &0, "when a review was left")?;
-        let (_repo, _data, review) = recorded.reopened()?;
-        assert!(!idle.exists());
-        assert_eq!(review.clean_up_others().len(), 0);
-        assert!(!idle.exists(), "the review itself is open");
+        let review = &recorded.review;
+        let cleaned = review.clean_up_others(Some(Duration::ZERO));
+        assert!(cleaned.expired.is_empty() && cleaned.problems.is_empty());
+        assert!(!review.dir.idle().exists());
+        Ok(())
+    }
+
+    /// A review expires once nobody had it open for as long as reviews are kept, counted from
+    /// when it was found closed, anew after every open, even one that only read it, or from its last
+    /// mark when that is later, as with a clock that was behind; without a limit none does.
+    #[test]
+    fn a_review_expires_once_nobody_opened_it_for_as_long_as_reviews_are_kept() -> eyre::Result<()>
+    {
+        let left = Left::new()?;
+        let keep = Duration::from_hours(24 * 60);
+        let clean = |keep: Option<Duration>, now: u64| left.cleaner.clean_up(&left.dir, keep, now);
+        let marked = modified(&left.dir.events())?;
+        assert!(marked > keep.as_secs());
+
+        // Found closed while the clock was at its epoch.
+        assert_eq!(clean(Some(keep), 0)?, None);
+        assert_eq!(clean(None, marked + 10 * keep.as_secs())?, None);
+        assert_eq!(clean(Some(keep), marked + keep.as_secs() - 1)?, None);
+
+        // An open of any version takes this lock, here on the day before the review expires.
+        let shown = marked + keep.as_secs() - 1_000;
+        drop(LockGuard::acquire(&left.dir.lock())?);
+        assert_eq!(clean(Some(keep), shown)?, None);
+        assert_eq!(clean(Some(keep), shown + keep.as_secs() - 1)?, None);
+
+        let key = store::read_json::<ReviewMeta>(&left.dir.meta())?.map(|meta| meta.key);
+        assert!(key.is_some());
+        assert_eq!(clean(Some(keep), shown + keep.as_secs())?, key);
+        assert!(!left.dir.root().exists());
+        assert_eq!(clean(Some(keep), shown + 2 * keep.as_secs())?, None);
+        assert!(!left.dir.root().exists(), "a cleanup made it anew");
+        Ok(())
+    }
+
+    /// A copy of a review that someone put beside it never expires.
+    #[test]
+    fn a_copy_of_a_review_is_left_alone() -> eyre::Result<()> {
+        let left = Left::new()?;
+        let copy = left.dir.data_dir().join("reviews/copy");
+        std::fs::create_dir(&copy)?;
+        std::fs::copy(left.dir.meta(), copy.join("review.json"))?;
+        std::fs::write(copy.join("idle.json"), "0")?;
+        let dir = ReviewDir::listed(left.dir.data_dir(), copy.clone());
+        let expired = left
+            .cleaner
+            .clean_up(&dir, Some(Duration::ZERO), u64::MAX)?;
+        assert_eq!(expired, None);
+        assert!(copy.exists());
         Ok(())
     }
 

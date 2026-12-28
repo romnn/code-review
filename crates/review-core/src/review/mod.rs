@@ -25,6 +25,7 @@ mod trust;
 pub use checkout::{Ancestry, BaseRef, Subject};
 pub use info::{Commit, PullRequest, ReviewInfo};
 pub use live::{Capture, LiveCapture};
+pub use retention::CleanedUp;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -1138,8 +1139,8 @@ impl Review {
     /// Then, under `review.lock`, the log is reread and compared with the current `(base, head)`,
     /// both snapshots are pinned, the revision event is appended, and the analysis is published
     /// to the cache.
-    /// The event is the commit point: a crash before it leaves only idempotent pins, which the
-    /// archive's next compaction removes.
+    /// The event is the commit point: a crash before it leaves only idempotent pins, which stay
+    /// until the review goes.
     ///
     /// # Errors
     ///

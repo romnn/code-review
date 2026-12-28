@@ -630,7 +630,9 @@ mod pull_requests {
             JSON
         "};
         let nothing = "echo 'no pull requests found for branch' >&2; exit 1";
-        let there_and_back = "git checkout --quiet other; git checkout --quiet feature";
+        // An old git may not know everything in the configuration of whoever runs the tests.
+        let there_and_back = "export GIT_CONFIG_GLOBAL=/dev/null; \
+                              git checkout --quiet other; git checkout --quiet feature";
         for (moves, answers) in [
             (
                 "git config branch.feature.merge refs/heads/elsewhere",

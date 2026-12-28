@@ -2,10 +2,10 @@
 //!
 //! - `events.jsonl`: the append-only event log ([`log`]).
 //! - `review.json`: what the review targets and in which repository.
-//! - `review.lock`: serializes state transitions.
+//! - `review.lock`: serializes state transitions, and says that the review was opened since a
+//!   cleanup last removed it.
 //! - `synced.json`: when the review last read its target's state, written atomically.
-//! - `idle.json`: since when nobody has the review open, while nobody does; see
-//!   [`ReviewDir::idle`].
+//! - `idle.json`: when a cleanup first found the review closed; see [`ReviewDir::idle`].
 //! - `analysis/<base>-<head>.json`: content-addressed analyses, written atomically.
 //! - `analysis/<base>-<head>--<base>-<head>.json`: content-addressed correspondences.
 //! - `view/<front-end>.json`: each front end's own view state, such as folded folders, written
@@ -97,10 +97,9 @@ impl ReviewDir {
 
     /// Returns the path of when a cleanup first found that nobody has the review open.
     ///
-    /// Only a holder of the review's lease alone writes or reads it, and every open removes it
-    /// under the lease, so it does not date from before the review was last open, however that
-    /// ended, unless an earlier version opened it, and a review without one counts as open until
-    /// now.
+    /// Only a cleanup writes or reads it, holding the review's lease alone, and removes
+    /// `review.lock` with it. Every version creates that file as it opens a review, so while it is
+    /// missing nobody opened the review since, and once it is back the time starts anew.
     #[must_use]
     pub(crate) fn idle(&self) -> PathBuf {
         self.root.join("idle.json")

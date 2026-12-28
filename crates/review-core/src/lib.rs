@@ -77,8 +77,8 @@ pub use ids::{
     MoveId, ObjectId, ParseIdError, ReviewKey, ReviewTag, RevisionNumber, Tagged, UnitId, UnitIndex,
 };
 pub use review::{
-    Ancestry, BaseRef, Capture, Commit, LiveCapture, PullRequest, Recorded, RefreshStep, Replay,
-    Review, ReviewInfo, ReviewMeta, ReviewTarget, RevisionInput, Subject, Synced, github,
+    Ancestry, BaseRef, Capture, CleanedUp, Commit, LiveCapture, PullRequest, Recorded, RefreshStep,
+    Replay, Review, ReviewInfo, ReviewMeta, ReviewTarget, RevisionInput, Subject, Synced, github,
 };
 pub use standing::{ReviewPolicy, Standing};
 pub use store::events::MarkVerdict;

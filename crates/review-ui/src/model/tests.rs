@@ -10969,27 +10969,67 @@ fn checkout_host(dir: &Path) -> (Host, std::path::PathBuf) {
     (host, repo)
 }
 
-/// Opening a review looks after the others nobody has open: a cleanup writes down that they are
-/// closed, and leaves the one in the window alone.
+/// Opening a review looks after the others nobody has open: a cleanup writes down that one is
+/// closed, and a later start removes it once the days the configuration file sets are over, which
+/// the log says; the one in the window is left alone.
 #[test]
 fn opening_a_review_cleans_up_the_others() {
+    use crate::launch::Options;
+    use clap::{Args as _, FromArgMatches as _};
+
     let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
     let (loaded, repo) = open_checkout(dir.path());
-    let other = Review::open(
-        &dir.path().join("data"),
-        review_core::Repo::discover(&repo).unwrap(),
-        ReviewTarget::Worktree {
-            base: "HEAD".to_owned(),
-        },
-    )
-    .unwrap();
+    // ast-grep-ignore: no-explicit-drop
+    drop(loaded);
+    let discover = || review_core::Repo::discover(&repo).unwrap();
+    let target = ReviewTarget::Worktree {
+        base: "HEAD".to_owned(),
+    };
+    let other = Review::open(&data, discover(), target).unwrap();
+    let key = other.key().clone();
     let closed = other.dir().root().to_path_buf();
     // ast-grep-ignore: no-explicit-drop
     drop(other);
+    let config = dir.path().join("config.toml");
+    let start = |keep: &str| {
+        std::fs::write(&config, format!("review.keep_days = {keep}")).unwrap();
+        let loaded = crate::launch::open_checkout(&data, discover()).unwrap();
+        let command = Options::augment_args(clap::Command::new("cr"));
+        let options =
+            command.get_matches_from(["cr".as_ref(), "--config".as_ref(), config.as_os_str()]);
+        let options = Options::from_arg_matches(&options).unwrap();
+        let configured = crate::launch::load_config(&options);
+        let settings = crate::launch::settings(configured, FrontEnd::Terminal).unwrap();
+        Host::open_loaded(loaded, settings)
+    };
+    let host = start("60");
+    let idle = |root: &Path| root.join("idle.json");
+    assert!(idle(&closed).exists());
+    assert!(!idle(host.review.dir().root()).exists());
 
-    let host = Host::open_loaded(loaded, settings());
-    assert!(closed.join("idle.json").exists());
-    assert!(!host.review.dir().root().join("idle.json").exists());
+    // As if it was found closed ninety days ago, and nothing used it since.
+    let long_ago = std::time::SystemTime::now() - Duration::from_hours(24 * 90);
+    let seconds = long_ago
+        .duration_since(std::time::SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    std::fs::write(idle(&closed), seconds.to_string()).unwrap();
+    for file in std::fs::read_dir(&closed).unwrap() {
+        let file = file.unwrap().path();
+        if file.is_file() {
+            let file = std::fs::File::options().write(true).open(file).unwrap();
+            file.set_modified(long_ago).unwrap();
+        }
+    }
+    for (keep, stays) in [("91", true), (r#""forever""#, true), ("90", false)] {
+        let host = start(keep);
+        assert_eq!(closed.exists(), stays, "kept for {keep}");
+        let said = format!(
+            "removed the review {key}, which nobody opened for as long as reviews are kept"
+        );
+        assert_eq!(host.logged.contains(&said), !stays, "{:?}", host.logged);
+    }
 }
 
 /// The overview's revisions are those of the capture on screen each time it opens.

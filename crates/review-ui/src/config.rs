@@ -42,6 +42,8 @@
 //!                   # lines break, their words in the same order
 //! live = true       # a review of the working tree follows it as it changes; without it, r
 //!                   # captures it again
+//! keep_days = 60    # a review nobody opened for this many days is removed, its marks and notes
+//!                   # included; "forever" keeps them all
 //!
 //! [lsp]
 //! enabled = true    # false never starts a language server; `g d` then says it is off
@@ -74,6 +76,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use review_core::ReviewPolicy;
 use serde::Deserialize;
@@ -280,6 +283,15 @@ struct ReviewSection {
     auto_approve_formatting: Option<bool>,
     auto_approve_comment_rewraps: Option<bool>,
     live: Option<bool>,
+    keep_days: Option<KeepSetting>,
+}
+
+/// How long reviews are kept as `[review] keep_days` writes it: a number of days, or a word.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum KeepSetting {
+    Days(u32),
+    Word(String),
 }
 
 #[derive(Deserialize, Default)]
@@ -642,6 +654,8 @@ pub struct Config {
     pub language_servers: bool,
     /// Whether a review of the working tree follows it as it changes.
     pub live: bool,
+    /// How long a review that nobody opens is kept; `None` keeps it for good.
+    pub keep: Option<Duration>,
     /// What the mouse may do in review-tui, or what is wrong with `[tui]`, which only review-tui
     /// reports; see [`crate::front_end::FrontEnd::mouse`].
     pub tui_mouse: Result<Mouse, String>,
@@ -682,6 +696,7 @@ impl Default for Config {
             },
             language_servers: true,
             live: true,
+            keep: Some(days(60)),
             tui_mouse: Ok(Mouse::default()),
             layout: LayoutConfig::default(),
             keys: BTreeMap::new(),
@@ -993,6 +1008,28 @@ pub fn load(path: &Path) -> Result<Config, ConfigError> {
     })
 }
 
+/// How long a review that nobody opens is kept, as the file at `path` says now, or `None` for good.
+///
+/// A file the apps cannot use, for which they fall back to the defaults, keeps every review, since
+/// it may be where the reviewer asked for that; and so does a path through a link that leads
+/// nowhere.
+#[must_use]
+pub fn keep(path: Option<&Path>) -> Option<Duration> {
+    let Some(path) = path else {
+        return Config::default().keep;
+    };
+    let broken = |part: &Path| part.is_symlink() && !part.exists();
+    if path.ancestors().any(broken) {
+        return None;
+    }
+    load(path).ok()?.keep
+}
+
+/// `count` days.
+fn days(count: u32) -> Duration {
+    Duration::from_hours(24 * u64::from(count))
+}
+
 /// Parses the settings from the text of a configuration file.
 ///
 /// # Errors
@@ -1057,6 +1094,16 @@ pub fn parse(text: &str) -> Result<Config, String> {
         },
         language_servers: file.lsp.enabled.unwrap_or(defaults.language_servers),
         live: file.review.live.unwrap_or(defaults.live),
+        keep: match file.review.keep_days {
+            None => defaults.keep,
+            Some(KeepSetting::Days(kept)) if kept > 0 => Some(days(kept)),
+            Some(KeepSetting::Word(word)) if word == "forever" => None,
+            Some(_) => {
+                return Err(
+                    r#"[review] keep_days is neither a number of days nor "forever""#.to_owned(),
+                );
+            }
+        },
         tui_mouse: parse_tui(file.tui),
         layout: LayoutConfig {
             sidebar: sidebar_width("sidebar", file.layout.sidebar)?,
@@ -1185,6 +1232,35 @@ mod tests {
     use indoc::{formatdoc, indoc};
 
     use super::*;
+
+    /// Reviews are kept for 60 days, another number of days or for good, and always for good when
+    /// the apps cannot use the file, whatever is wrong in it.
+    #[test]
+    fn reviews_are_kept_as_the_file_says_and_for_good_when_it_cannot_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        assert_eq!(keep(None), Some(days(60)));
+        assert_eq!(keep(Some(&path)), Some(days(60)), "there is no file");
+        for (text, kept) in [
+            ("[review]", Some(days(60))),
+            ("review.keep_days = 7", Some(days(7))),
+            (r#"review.keep_days = "forever""#, None),
+            ("review.keep_days = 0", None),
+            (r#"review.keep_days = "7""#, None),
+            ("diff.wrap = 3", None),
+            ("[review", None),
+        ] {
+            std::fs::write(&path, text).unwrap();
+            assert_eq!(keep(Some(&path)), kept, "{text}");
+        }
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("linked");
+            std::os::unix::fs::symlink(dir.path().join("gone"), &link).unwrap();
+            assert_eq!(keep(Some(&link)), None);
+            assert_eq!(keep(Some(&link.join("config.toml"))), None);
+        }
+    }
 
     #[test]
     fn font_settings_parse_with_names_numbers_and_defaults() {
