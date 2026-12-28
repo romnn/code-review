@@ -2,9 +2,9 @@
 
 ## Unreleased
 
-- **Reviews share the files they have in common.** Each review kept a copy of all the repository's
-  files. The cleanup now stores the same files once for all reviews that nobody opened for a day, also
-  for those of separate clones; a directory of 49 reviews went from 3.7 to 1.1 GB.
+- **Closed reviews share packs of unchanged files.** Each review kept a copy of all the repository's
+  files. On Linux and macOS, the cleanup now lets reviews nobody opened for a day share those, also
+  across clones; one directory of 49 reviews went from 3.7 to 1.1 GB.
 - **Breaking:** a review nobody opened for 60 days is removed, its marks and notes included. The days
   count from when an app of this version first finds the review closed. To keep reviews longer, set
   `keep_days` under `[review]` in `~/.config/code-review/config.toml` to another number, or to

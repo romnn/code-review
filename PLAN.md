@@ -1278,12 +1278,12 @@ Retention keeps storage bounded by what review state needs
   beside the old packs over any file with their names, makes the moves durable, and removes the old
   packs and every loose object, so a compaction killed anywhere loses nothing. It is due when no
   compaction of the archive finished yet, as after a move into it, past 6,700 loose objects or 50
-  packs, git's own thresholds, and, while the data directory is over its limit, once the archive
-  holds anything but the packs the last one left.
-- **Reviews share packs of files by hard links.** Files worth 16 MiB get a pack of blobs alone. The
-  cleanup of closed reviews links into an archive every such pack of another that is mostly files the
-  archive needs too, and packs only what is left. Each archive stays whole by itself, and the file
-  system keeps a pack for as long as any archive has it.
+  packs since the last one, git's own thresholds, and, while the data directory is over its limit,
+  once anything is new since the last one.
+- **Closed reviews share packs of files by hard links, on Unix.** Files worth 16 MiB get a pack of
+  blobs alone. The cleanup links into an archive such packs of others that are mostly files the
+  archive needs too, each compared with its object IDs first, and packs only what is left. Each
+  archive stays whole by itself, and the file system keeps a pack for as long as any archive has it.
 - **The analysis caches of a data directory share 256 MiB.** A file's modification time is
   when it was last written or read; writing a file and removing the files used least recently
   until the caches fit are one step under `cache.lock` in the data directory, and every open

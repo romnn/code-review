@@ -29,79 +29,118 @@ pub(crate) struct SharedPacks {
 }
 
 impl SharedPacks {
-    /// The packs of the private repositories at `repositories`.
+    /// The packs of the private repositories at `repositories`, or none on Windows, where a pack
+    /// that another review reads can be neither replaced nor removed under any of its names.
     pub(crate) fn of(repositories: impl IntoIterator<Item = PathBuf>) -> Self {
+        let directories = repositories.into_iter().map(|at| at.join("objects/pack"));
         Self {
-            directories: repositories
-                .into_iter()
-                .map(|repository| repository.join("objects/pack"))
-                .collect(),
+            directories: directories.filter(|_| cfg!(unix)).collect(),
             known: HashMap::new(),
         }
     }
+
+    /// Which of the packs `names` holds the most of the blobs `needed`, by their sizes, among those
+    /// that hold enough of them and little else.
+    fn best<'names>(
+        &self,
+        names: impl Iterator<Item = &'names String>,
+        needed: &HashMap<ObjectId, u64>,
+    ) -> Option<String> {
+        let mut best = None;
+        for name in names {
+            let Some(Some(blobs)) = self.known.get(name) else {
+                continue;
+            };
+            let (mut held, mut wanted) = (0, 0);
+            for (oid, size) in blobs {
+                held += size;
+                if needed.contains_key(oid) {
+                    wanted += size;
+                }
+            }
+            if wanted >= WORTH && wanted >= held / 4 * 3 {
+                best = best.max(Some((wanted, name)));
+            }
+        }
+        best.map(|(_, name)| name.clone())
+    }
+}
+
+/// A pack linked into a staging directory.
+pub(super) struct Linked {
+    /// Its name, without an extension.
+    pub(super) name: String,
+    /// Whether it is the repository's own, where it stays.
+    pub(super) own: bool,
 }
 
 impl PrivateRepo {
     /// Links into the object database `staged` the packs, of this repository and among `shared`,
-    /// that hold enough of the blobs `needed`, by their sizes, and mostly those; takes what they
-    /// hold out of `needed`, and returns the packs' names.
+    /// that hold enough of the blobs `needed`, by their sizes, and mostly those, and takes what
+    /// they hold out of `needed`.
     ///
-    /// The pack that holds the most goes first, so repositories with the same files end up with
-    /// the same packs, whichever was compacted first.
+    /// Each was read whole and compared with its object IDs, the repository's own too, since what
+    /// it holds goes everywhere else. One that cannot be read is passed over.
     pub(super) fn link_shared(
         &self,
         shared: &mut SharedPacks,
         needed: &mut HashMap<ObjectId, u64>,
         staged: &Path,
-    ) -> Result<Vec<String>, Error> {
+    ) -> Result<Vec<Linked>, Error> {
+        let git = &self.repo().git;
         let own = self.objects().join("pack");
+        // A pack is named after an object ID of the repository's format.
+        let format = needed.keys().next().map(|oid| oid.as_str().len());
         let mut packs: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
         for directory in std::iter::once(&own).chain(&shared.directories) {
             for name in names(directory)? {
-                packs.entry(name).or_default().push(directory.clone());
+                if name.strip_prefix("pack-").map(str::len) == format {
+                    packs.entry(name).or_default().push(directory.clone());
+                }
             }
         }
-        let git = &self.repo().git;
         let looked = self.scratch().join(crate::random::hex(12));
-        packs.retain(|name, directories| {
-            shared.known.contains_key(name) || link(name, directories, &looked.join(name))
-        });
-        for name in packs.keys() {
+        for (name, directories) in &packs {
             if !shared.known.contains_key(name) {
-                let blobs = git.blobs_alone(self.place(), &looked.join(name))?;
-                shared.known.insert(name.clone(), blobs);
+                let blobs = directories.iter().find_map(|directory| {
+                    let alone = link(name, directory, &looked)?;
+                    git.blobs_alone(self.place(), &alone).ok()
+                });
+                shared.known.insert(name.clone(), blobs.flatten());
             }
         }
 
         let mut linked = Vec::new();
-        loop {
-            let sizes = |(name, _): (&String, _)| {
-                let blobs = shared.known.get(name)?.as_ref()?;
-                let held: u64 = blobs.iter().map(|(_, size)| size).sum();
-                let wanted = blobs.iter().filter_map(|(oid, _)| needed.get(oid));
-                let wanted: u64 = wanted.sum();
-                (wanted >= WORTH && wanted >= held / 4 * 3).then(|| (wanted, name.clone()))
-            };
-            let Some((_, name)) = packs.iter().filter_map(sizes).max() else {
-                break;
-            };
+        // The pack that holds the most goes first, so archives with the same files settle on the
+        // same packs.
+        while let Some(name) = shared.best(packs.keys(), needed) {
             let directories = packs.remove(&name).unwrap_or_default();
-            let alone = looked.join("chosen").join(&name);
-            let sound = link(&name, &directories, &alone)
-                && (directories.contains(&own) || git.check_alone(self.place(), &alone).is_ok());
-            if sound && link(&name, &[alone.join("pack")], staged) {
-                for (oid, _) in shared.known.get(&name).into_iter().flatten().flatten() {
-                    needed.remove(oid);
-                }
-                linked.push(name);
+            let sound = directories.into_iter().find_map(|directory| {
+                let alone = link(&name, &directory, &looked)?;
+                git.check_alone(self.place(), &alone).ok()?;
+                Some((alone, directory == own))
+            });
+            let Some((alone, own)) = sound else {
+                continue;
+            };
+            store::create_dir(&staged.join("pack"))?;
+            for file in files(&name) {
+                super::compact::rename(
+                    &alone.join("pack").join(&file),
+                    &staged.join("pack").join(&file),
+                )?;
             }
+            for (oid, _) in shared.known.get(&name).into_iter().flatten().flatten() {
+                needed.remove(oid);
+            }
+            linked.push(Linked { name, own });
         }
         store::remove_read_only(&looked)?;
         Ok(linked)
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 impl PrivateRepo {
     /// Whether every object in the repository's packs has the content its ID says.
     pub(crate) fn sound(&self) -> bool {
@@ -114,24 +153,30 @@ impl PrivateRepo {
 pub(super) fn names(directory: &Path) -> Result<Vec<String>, Error> {
     let files = store::entries(directory)?.into_iter();
     Ok(files
-        .filter(|file| {
-            file.extension()
-                .is_some_and(|extension| extension == "pack")
+        .filter_map(|file| {
+            let name = file.file_name()?.to_str()?.strip_suffix(".pack")?;
+            Some(name.to_owned())
         })
-        .filter_map(|file| Some(file.file_stem()?.to_str()?.to_owned()))
         .collect())
 }
 
-/// Links the pack `name` from the first of `directories` that has it into the object database
-/// `objects`, the index last, and returns whether that worked, which it does not on a file system
-/// without hard links.
-fn link(name: &str, directories: &[PathBuf], objects: &Path) -> bool {
-    let to = objects.join("pack");
-    store::create_dir(&to).is_ok()
-        && directories.iter().any(|from| {
-            ["pack", "idx"].iter().all(|extension| {
-                let file = format!("{name}.{extension}");
-                std::fs::hard_link(from.join(&file), to.join(&file)).is_ok()
-            })
-        })
+/// The files of the pack `name`, the index last, since git takes a pack for one once that is there.
+pub(super) fn files(name: &str) -> [String; 2] {
+    ["pack", "idx"].map(|extension| format!("{name}.{extension}"))
+}
+
+/// Links the pack `name` in `directory` into an object database of its own under `looked`, or
+/// returns `None` where a file of it is gone, the file system has no hard links, or a file is a
+/// symbolic link, whose target the archive would not keep.
+fn link(name: &str, directory: &Path, looked: &Path) -> Option<PathBuf> {
+    let alone = looked.join(crate::random::hex(12));
+    store::create_dir(&alone.join("pack")).ok()?;
+    for file in files(name) {
+        let from = directory.join(&file);
+        std::fs::symlink_metadata(&from)
+            .ok()
+            .filter(std::fs::Metadata::is_file)?;
+        std::fs::hard_link(from, alone.join("pack").join(&file)).ok()?;
+    }
+    Some(alone)
 }

@@ -191,7 +191,7 @@ fn retained(data_dir: &Path) -> Result<u64, Error> {
 fn bytes_under(
     path: &Path,
     skipped: &HashSet<PathBuf>,
-    shared: &mut HashSet<(u64, u64)>,
+    shared: &mut HashSet<FileId>,
 ) -> Result<u64, Error> {
     if skipped.contains(path) {
         return Ok(0);
@@ -203,7 +203,7 @@ fn bytes_under(
         Err(source) => return Err(Error::io("read", path, source)),
     };
     if !metadata.is_dir() {
-        let counted = linked(&metadata).is_none_or(|file| shared.insert(file));
+        let counted = shared.insert(file_id(path, &metadata));
         return Ok(if counted { metadata.len() } else { 0 });
     }
     let mut total = 0;
@@ -213,17 +213,24 @@ fn bytes_under(
     Ok(total)
 }
 
-/// What tells the file of `metadata` from any other when it has several names, which only Unix
-/// says; elsewhere each name counts as a file of its own.
-fn linked(metadata: &std::fs::Metadata) -> Option<(u64, u64)> {
-    cfg_select! {
-        unix => {
+cfg_select! {
+    unix => {
+        /// What tells one file from another, by whichever of its names it was found.
+        type FileId = (u64, u64);
+
+        /// The ID of the file at `_path`, whose metadata is `metadata`.
+        fn file_id(_path: &Path, metadata: &std::fs::Metadata) -> FileId {
             use std::os::unix::fs::MetadataExt as _;
-            (metadata.nlink() > 1).then(|| (metadata.dev(), metadata.ino()))
+            (metadata.dev(), metadata.ino())
         }
-        _ => {
-            let _ = metadata;
-            None
+    }
+    _ => {
+        /// The path of a file, which has one name where reviews share none.
+        type FileId = PathBuf;
+
+        /// The ID of the file at `path`.
+        fn file_id(path: &Path, _metadata: &std::fs::Metadata) -> FileId {
+            path.to_owned()
         }
     }
 }
@@ -957,113 +964,6 @@ pub(super) mod tests {
         Ok(())
     }
 
-    /// A closed review in `data` of a clone of its own, whose files are one of `text`, large enough
-    /// to share, and a small one that `edit` changes.
-    fn closed(data: &Path, text: &str, edit: &str) -> eyre::Result<ReviewDir> {
-        let text = text.repeat((20 << 20) / text.len());
-        let repo = testing::committed(&[("data.txt", text.as_str()), ("lib.rs", "fn a() {}\n")])?;
-        git(repo.path(), &["checkout", "--quiet", "-b", "feature"])?;
-        std::fs::write(repo.path().join("lib.rs"), edit)?;
-        git(
-            repo.path(),
-            &["commit", "--quiet", "--no-verify", "-am", "edit"],
-        )?;
-        let target = ReviewTarget::Range {
-            base: "main".to_owned(),
-            head: "feature".to_owned(),
-        };
-        let review = Review::open(data, Repo::discover(repo.path())?, target)?;
-        review.refresh()?;
-        Ok(review.dir.clone())
-    }
-
-    /// Cleans up the reviews in `dirs` as one cleanup does, a day after they were found closed.
-    fn settle(cleaner: &Review, dirs: &[&ReviewDir]) -> eyre::Result<()> {
-        let mut shared = SharedPacks::of(dirs.iter().map(|dir| dir.archive()));
-        for dir in dirs {
-            store::write_json_atomic(&dir.idle(), &0, "when a review was left")?;
-            cleaner.clean_up(dir, None, SETTLED.as_secs(), &mut shared)?;
-        }
-        Ok(())
-    }
-
-    /// Whether the archive of the review in `dir` holds every snapshot the log records, whole and
-    /// with the content its IDs say.
-    fn whole(cleaner: &Review, dir: &ReviewDir) -> eyre::Result<bool> {
-        let archive = cleaner.archive.sibling(&dir.archive())?;
-        let snapshots = recorded(dir)?;
-        assert_ne!(snapshots, []);
-        Ok(archive.verify(&snapshots).is_ok() && archive.sound())
-    }
-
-    /// Reviews of separate clones with the same files share the pack of those, which counts once
-    /// where the file system tells, and each keeps all it recorded when the other goes.
-    #[test]
-    fn reviews_share_the_files_they_have_in_common() -> eyre::Result<()> {
-        let left = Left::new()?;
-        let data = left.dir.data_dir();
-        let one = closed(data, "the same line\n", "fn one() {}\n")?;
-        let two = closed(data, "the same line\n", "fn two() {}\n")?;
-        let other = closed(data, "another line\n", "fn one() {}\n")?;
-        let dirs = [&one, &two, &other];
-        settle(&left.cleaner, &dirs)?;
-
-        let packs = |dir| packs_of(dir).map(HashSet::<String>::from_iter);
-        let common: Vec<String> = packs(&one)?.intersection(&packs(&two)?).cloned().collect();
-        let [pack] = common.as_slice() else {
-            eyre::bail!("they share {common:?}");
-        };
-        assert!(!packs(&other)?.contains(pack));
-        let pack = |dir: &ReviewDir| dir.archive().join("objects/pack").join(pack);
-        if cfg!(unix) {
-            let size = bytes_under(&pack(&one), &HashSet::new(), &mut HashSet::new())?;
-            let both = tempfile::tempdir()?;
-            for (name, dir) in [("one", &one), ("two", &two)] {
-                std::fs::hard_link(pack(dir), both.path().join(name))?;
-            }
-            let counted = bytes_under(both.path(), &HashSet::new(), &mut HashSet::new())?;
-            assert_eq!(counted, size);
-        }
-
-        // Another cleanup has nothing to do.
-        let before = [packs(&one)?, packs(&two)?, packs(&other)?];
-        settle(&left.cleaner, &dirs)?;
-        assert_eq!([packs(&one)?, packs(&two)?, packs(&other)?], before);
-
-        discard(&one)?;
-        for dir in [&two, &other] {
-            assert!(whole(&left.cleaner, dir)?);
-        }
-        Ok(())
-    }
-
-    /// A pack whose content was damaged in one review is not taken over by another, which keeps
-    /// its own.
-    #[test]
-    fn a_damaged_pack_is_not_shared() -> eyre::Result<()> {
-        let left = Left::new()?;
-        let data = left.dir.data_dir();
-        let one = closed(data, "the same line\n", "fn one() {}\n")?;
-        settle(&left.cleaner, &[&one])?;
-        let directory = one.archive().join("objects/pack");
-        for pack in packs_of(&one)? {
-            let pack = directory.join(pack);
-            let mut bytes = std::fs::read(&pack)?;
-            let middle = bytes.len() / 2;
-            for byte in bytes.iter_mut().skip(middle).take(4) {
-                *byte = !*byte;
-            }
-            store::make_writable(&pack)?;
-            std::fs::write(&pack, bytes)?;
-        }
-        assert!(!whole(&left.cleaner, &one)?);
-
-        let two = closed(data, "the same line\n", "fn two() {}\n")?;
-        settle(&left.cleaner, &[&one, &two])?;
-        assert!(whole(&left.cleaner, &two)?);
-        Ok(())
-    }
-
     /// A cleanup leaves the review it runs for alone.
     #[test]
     fn a_cleanup_leaves_its_own_review_alone() -> eyre::Result<()> {
@@ -1453,5 +1353,214 @@ pub(super) mod tests {
         assert!(held.try_exclusive()?);
         assert!(!lease(&upper)?.try_exclusive()?);
         Ok(())
+    }
+
+    /// Reviews that share packs, which they do on Unix alone.
+    #[cfg(unix)]
+    mod sharing {
+        use std::collections::BTreeMap;
+
+        use super::*;
+
+        /// A closed review in `data` of a clone of its own, whose files are one of `text`, large enough
+        /// to share, and a small one that `edit` changes.
+        fn closed(data: &Path, text: &str, edit: &str) -> eyre::Result<ReviewDir> {
+            let text = text.repeat((20 << 20) / text.len());
+            let repo =
+                testing::committed(&[("data.txt", text.as_str()), ("lib.rs", "fn a() {}\n")])?;
+            git(repo.path(), &["checkout", "--quiet", "-b", "feature"])?;
+            std::fs::write(repo.path().join("lib.rs"), edit)?;
+            git(
+                repo.path(),
+                &["commit", "--quiet", "--no-verify", "-am", "edit"],
+            )?;
+            let target = ReviewTarget::Range {
+                base: "main".to_owned(),
+                head: "feature".to_owned(),
+            };
+            let review = Review::open(data, Repo::discover(repo.path())?, target)?;
+            review.refresh()?;
+            Ok(review.dir.clone())
+        }
+
+        /// Cleans up the reviews in `dirs` twice, as they are found closed and a day after.
+        fn settle(cleaner: &Review, dirs: &[&ReviewDir]) -> eyre::Result<()> {
+            for now in [0, SETTLED.as_secs()] {
+                let mut shared = SharedPacks::of(dirs.iter().map(|dir| dir.archive()));
+                for dir in dirs {
+                    cleaner.clean_up(dir, None, now, &mut shared)?;
+                }
+            }
+            Ok(())
+        }
+
+        /// Whether the archive of the review in `dir` holds every snapshot the log records, whole and
+        /// with the content its IDs say.
+        fn whole(cleaner: &Review, dir: &ReviewDir) -> eyre::Result<bool> {
+            let archive = cleaner.archive.sibling(&dir.archive())?;
+            let snapshots = recorded(dir)?;
+            assert_ne!(snapshots, []);
+            Ok(archive.verify(&snapshots).is_ok() && archive.sound())
+        }
+
+        /// The files of the packs of the review in `dir`, each with the number that names it on disk.
+        fn pack_files(dir: &ReviewDir) -> eyre::Result<BTreeMap<String, FileId>> {
+            let files = store::entries(&dir.archive().join("objects/pack"))?;
+            let files = files.iter().map(|file| {
+                let name = file.file_name().and_then(|name| name.to_str());
+                let name = name.ok_or_else(|| eyre::eyre!("a name"))?;
+                Ok((name.to_owned(), file_id(file, &std::fs::metadata(file)?)))
+            });
+            files.collect()
+        }
+
+        /// The names of the pack files, with their indexes, that the reviews in `one` and `two` share.
+        fn shared_files(one: &ReviewDir, two: &ReviewDir) -> eyre::Result<Vec<String>> {
+            let (one, two) = (pack_files(one)?, pack_files(two)?);
+            let shared = one
+                .into_iter()
+                .filter(|(name, id)| two.get(name) == Some(id));
+            Ok(shared.map(|(name, _)| name).collect())
+        }
+
+        /// Changes some bytes in the middle of `file`.
+        fn damage(file: &Path) -> eyre::Result<()> {
+            let mut bytes = std::fs::read(file)?;
+            let middle = bytes.len() / 2;
+            for byte in bytes.iter_mut().skip(middle).take(4) {
+                *byte = !*byte;
+            }
+            // Another file, as a link to this one keeps its content.
+            store::remove_read_only(file)?;
+            std::fs::write(file, bytes)?;
+            Ok(())
+        }
+
+        const TEXT: &str = "the same line\n";
+
+        /// Reviews of separate clones with the same files share one pack of those and its index, which
+        /// count once; a second cleanup leaves every file alone, and each review keeps all it recorded
+        /// when the other goes.
+        #[test]
+        fn reviews_share_the_files_they_have_in_common() -> eyre::Result<()> {
+            let left = Left::new()?;
+            let data = left.dir.data_dir();
+            let one = closed(data, TEXT, "fn one() {}\n")?;
+            let two = closed(data, TEXT, "fn two() {}\n")?;
+            let other = closed(data, "another line\n", "fn one() {}\n")?;
+            let dirs = [&one, &two, &other];
+            let apart = retained(data)?;
+            settle(&left.cleaner, &dirs)?;
+
+            let shared = shared_files(&one, &two)?;
+            let [index, pack] = shared.as_slice() else {
+                eyre::bail!("they share {shared:?}");
+            };
+            assert_eq!(Path::new(index).with_extension("pack"), Path::new(pack));
+            assert_eq!(shared_files(&one, &other)?, Vec::<String>::new());
+            assert!(retained(data)? < apart);
+            let archive = one.archive().join("objects/pack");
+            let file = std::fs::metadata(archive.join(pack))?;
+            let twice = [&one, &two].map(|dir| dir.archive().join("objects/pack").join(pack));
+            let mut met = HashSet::new();
+            let counted = twice.map(|name| bytes_under(&name, &HashSet::new(), &mut met));
+            assert_eq!(counted.map(Result::unwrap_or_default), [file.len(), 0]);
+
+            let before = [pack_files(&one)?, pack_files(&two)?, pack_files(&other)?];
+            settle(&left.cleaner, &dirs)?;
+            assert_eq!(
+                [pack_files(&one)?, pack_files(&two)?, pack_files(&other)?],
+                before
+            );
+
+            discard(&one)?;
+            for dir in [&two, &other] {
+                assert!(whole(&left.cleaner, dir)?);
+            }
+            Ok(())
+        }
+
+        /// A damaged pack is passed over, whether another review has it, which then shares nothing, or
+        /// the review itself has it or its index, which the sound one then replaces; and so is a pack
+        /// that is a symbolic link.
+        #[test]
+        fn only_a_sound_pack_is_taken_over() -> eyre::Result<()> {
+            let left = Left::new()?;
+            let data = left.dir.data_dir();
+            let one = closed(data, TEXT, "fn one() {}\n")?;
+            let two = closed(data, TEXT, "fn two() {}\n")?;
+            settle(&left.cleaner, &[&one])?;
+            settle(&left.cleaner, &[&one, &two])?;
+            let shared = shared_files(&one, &two)?;
+            assert_eq!(shared.len(), 2, "sound, it is shared");
+            let common = |dir: &ReviewDir, extension: &str| {
+                let name = shared.iter().find(|name| name.ends_with(extension));
+                let name = name.map(String::as_str).unwrap_or_default();
+                dir.archive().join("objects/pack").join(name)
+            };
+
+            // The review's own is damaged; it is due for its lost marker.
+            damage(&common(&two, ".pack"))?;
+            std::fs::remove_file(two.archive().join("compacted"))?;
+            settle(&left.cleaner, &[&one, &two])?;
+            assert!(whole(&left.cleaner, &two)?);
+            assert_eq!(shared_files(&one, &two)?, shared);
+
+            // Only a damaged index of that name is left.
+            let index = closed(data, TEXT, "fn index() {}\n")?;
+            std::fs::copy(common(&one, ".idx"), common(&index, ".idx"))?;
+            damage(&common(&index, ".idx"))?;
+            settle(&left.cleaner, &[&one, &index])?;
+            assert!(whole(&left.cleaner, &index)?);
+            assert_eq!(shared_files(&one, &index)?, shared);
+
+            // Another's is a symbolic link, and then damaged.
+            let moved = data.join("moved");
+            let pack = common(&one, ".pack");
+            std::fs::rename(&pack, &moved)?;
+            std::os::unix::fs::symlink(&moved, &pack)?;
+            let three = closed(data, TEXT, "fn three() {}\n")?;
+            settle(&left.cleaner, &[&one, &three])?;
+            assert_eq!(shared_files(&one, &three)?, Vec::<String>::new());
+            assert!(whole(&left.cleaner, &three)?);
+            std::fs::remove_file(&pack)?;
+            std::fs::rename(&moved, &pack)?;
+            damage(&pack)?;
+            let four = closed(data, TEXT, "fn four() {}\n")?;
+            settle(&left.cleaner, &[&one, &four])?;
+            assert_eq!(shared_files(&one, &four)?, Vec::<String>::new());
+            assert!(whole(&left.cleaner, &four)?);
+            Ok(())
+        }
+
+        /// A compaction that takes over another review's pack and is cut short anywhere leaves both
+        /// reviews whole, and the next one finishes it.
+        #[test]
+        fn a_compaction_cut_short_while_sharing_loses_nothing() -> eyre::Result<()> {
+            let left = Left::new()?;
+            let data = left.dir.data_dir();
+            let one = closed(data, TEXT, "fn one() {}\n")?;
+            settle(&left.cleaner, &[&one])?;
+            for cut in Step::iter() {
+                let two = closed(data, TEXT, &format!("fn at() {{ \"{cut:?}\" }}\n"))?;
+                let archive = left.cleaner.archive.sibling(&two.archive())?;
+                let mut shared = SharedPacks::of([one.archive()]);
+                let ended = archive.compact(&recorded(&two)?, &mut shared, &mut |step| {
+                    if step == cut {
+                        Err(Error::Raced("compaction"))
+                    } else {
+                        Ok(())
+                    }
+                });
+                assert!(ended.is_err(), "{cut:?}");
+                assert!(whole(&left.cleaner, &two)?, "{cut:?}");
+                settle(&left.cleaner, &[&one, &two])?;
+                assert_eq!(shared_files(&one, &two)?.len(), 2, "{cut:?}");
+                for dir in [&one, &two] {
+                    assert!(whole(&left.cleaner, dir)?, "{cut:?}");
+                }
+            }
+            Ok(())
+        }
     }
 }

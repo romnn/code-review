@@ -153,10 +153,9 @@ processes left behind.
   A clock set two months ahead still expires what nobody has open, and an old copy of a review's
   directory put back in its place brings its old time along.
 - **Compaction stages packs, and cr installs them.**
-  `git pack-objects` packs everything the recorded snapshots reach, without their parents,
-  with deltas, into a directory of its own under `scratch/`, whatever the clone's configuration
-  says; each run must print exactly one pack whose pack and index are both there, and the
-  snapshots are checked to be whole in the staged packs alone.
+  Everything the recorded snapshots reach, without their parents, is packed with deltas into a
+  directory of its own under `scratch/`, whatever the clone's configuration says, and the snapshots
+  are checked to be whole in the staged packs alone.
   Only then does cr flush the packs and their indexes to disk, move them beside the packs they
   replace, over any file with their names, each index last, make the moves durable, through
   to the disk on Windows and by syncing the directory on Unix, and remove the replaced packs
@@ -165,11 +164,10 @@ processes left behind.
   recorded snapshot readable: before the move the old packs hold everything, after it the new
   one does, and the next open that has the review to itself sweeps what was left.
   An open compacts an archive that no compaction finished yet, as after a move into it, whose
-  packs have no deltas, and one that holds more loose objects or packs than git's own
-  `gc.auto` and `gc.autoPackLimit` allow; while the data directory is over its limit, any
-  archive that holds other packs than the last compaction left, which its `compacted` file names,
-  or a loose object.
-- **Reviews share packs of files, each through a hard link of its own.**
+  packs have no deltas, and one that holds more loose objects, or more packs since the last
+  compaction, whose own the `compacted` file names, than git's `gc.auto` and `gc.autoPackLimit`
+  allow; while the data directory is over its limit, any archive that holds something new.
+- **Closed reviews share packs of files, each through a hard link of its own.**
   Most of an archive is the repository's unchanged files, which every other review of it, from
   whichever clone, has too.
   A compaction puts the files into a pack of their own when they are worth one, 16 MiB, and commits,
@@ -182,11 +180,14 @@ processes left behind.
   be closed or collected.
   Blobs alone are shared because a blob reaches nothing: an import takes a tree or a commit it finds
   as whole, so a shared one could hide that what it reaches is missing.
-  A pack never changes once written, so linking needs no lease of the review it comes from; before
-  another review's pack replaces a review's own files, its content is checked against its object IDs.
+  A pack never changes once written, so linking needs no lease of the review it comes from.
+  What is linked is compared with its object IDs, a review's own pack too, and is what is installed,
+  so a damaged pack never takes the place of a sound copy; one that cannot be read is passed over.
   Damage to a shared pack on the disk is damage to every review that has it, as with any single copy.
-  Where the file system has no hard links, each archive keeps its own packs.
-  An open that compacts its own review looks at no other, since a window waits for it.
+  Windows and file systems without hard links share nothing: on Windows a pack that another review
+  reads can be neither replaced nor removed, under any of its names.
+  An open that compacts its own review looks at no other, since a window waits for it; such a review
+  shares only once something new makes it due again.
 - **Probes add nothing to the archive.** Asking which tree is on disk, or what git ignores,
   imports and writes into an object database of the probe's own under `scratch/`, which reads
   the archive's as an alternate and goes with the probe.
@@ -369,12 +370,11 @@ processes left behind.
   left 3.7 GB; half of what went belonged to two reviews that were never opened again. Compacting
   the largest archive, 1.7 GB, takes 3 s, which an open of that review waits for. Quitting does not
   wait for a cleanup.
-- Sharing took that directory from 3.7 to 1.1 GB in 29 s, where every object once would take 0.9 GB:
-  16 of 66 packs are links to two of them.
+- With sharing, 1.1 GB of it are left after one cleanup of 66 s, where every object once would take
+  0.9 GB: 16 of 66 packs are links to two of them.
   A review started since keeps its own copy, a few hundred megabytes on a large repository, until a
   day after it is closed.
-- The limit counts a shared pack once on Unix, and once per review on Windows, where no stable call
-  of Rust's library tells that two names are one file.
+- The limit counts a shared pack once. Versions before this one count it once per review.
 - A capture imports `HEAD`'s objects once per commit; checking which objects of the index it
   lacks costs a few milliseconds on a checkout of 13,000 files.
 - Each addition walks the data directory first: 9 ms for one of 336 MB in about 30,000 files,

@@ -12,7 +12,7 @@ use crate::error::Error;
 use crate::git::blobs::{ReadBlobs, SizeBlobs};
 use crate::git::ignore::JudgeIgnored;
 use crate::git::operations::{
-    CapturedTree, ConfigEntry, Git, Identity, ObjectCounts, Objects, PathAttribute, Place, Reached,
+    CapturedTree, ConfigEntry, Git, Identity, Objects, PathAttribute, Place, Reached,
 };
 use crate::git::private::PrivatePlace;
 use crate::git::{DiffRenames, GrepLine, RawChange, RefEntry, TreeBlob};
@@ -277,8 +277,8 @@ impl Git for Libgit2 {
         Self::write_commit_at(place.get(), tree, parent, identity, message)
     }
 
-    fn object_counts(&self, place: PrivatePlace<'_>) -> Result<ObjectCounts, Error> {
-        Self::object_counts_at(place.get())
+    fn loose_objects(&self, place: PrivatePlace<'_>) -> Result<u64, Error> {
+        Self::loose_objects_at(place.get())
     }
 
     fn reach(&self, place: PrivatePlace<'_>, roots: &[ObjectId]) -> Result<Vec<Reached>, Error> {

@@ -12,7 +12,7 @@ use std::ffi::OsStr;
 use std::path::Path;
 
 use super::PrivateRepo;
-use super::operations::{ObjectCounts, Reached};
+use super::operations::Reached;
 use super::share::{self, SharedPacks, WORTH};
 use crate::error::Error;
 use crate::ids::ObjectId;
@@ -22,7 +22,7 @@ use crate::store;
 const LOOSE_OBJECTS: u64 = 6700;
 
 /// Packs beyond which a repository is due to be compacted, as git's `gc.autoPackLimit` has it.
-const PACKS: u64 = 50;
+const PACKS: usize = 50;
 
 /// The file that names the packs the last compaction left, one per line, written once it is done,
 /// so a repository a compaction never finished, such as one a move from an earlier version filled
@@ -55,13 +55,17 @@ impl PrivateRepo {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(true),
             Err(source) => return Err(Error::io("read", marker, source)),
         };
-        let ObjectCounts { loose, packs } = self.repo().git.object_counts(self.place())?;
+        let left: Vec<&[u8]> = left.split(|&byte| byte == b'\n').collect();
+        let packs = share::names(&self.objects().join("pack"))?;
+        let packs = packs.iter().map(|name| format!("{name}.pack"));
+        let new = packs
+            .filter(|name| !left.contains(&name.as_bytes()))
+            .count();
+        let loose = self.repo().git.loose_objects(self.place())?;
         Ok(if pressed {
-            let mut packs = share::names(&self.objects().join("pack"))?;
-            packs.sort();
-            loose > 0 || packs.join("\n").as_bytes() != left
+            loose > 0 || new > 0
         } else {
-            loose > LOOSE_OBJECTS || packs > PACKS
+            loose > LOOSE_OBJECTS || new > PACKS
         })
     }
 
@@ -111,17 +115,17 @@ impl PrivateRepo {
             }
             step(Step::Staged)?;
             git.verify_alone(self.place(), &staged, roots)?;
-            // The index comes last, since git takes a pack for one once its index is there.
-            // A linked pack is on disk already, and may be here or in use elsewhere.
-            for name in &linked {
-                for extension in ["pack", "idx"] {
-                    let file = format!("{name}.{extension}");
-                    if !pack_dir.join(&file).exists() {
-                        rename(&staged_packs.join(&file), &pack_dir.join(&file))?;
-                    }
+            // What was checked replaces whatever has its name.
+            // Another review's pack is on disk already.
+            for name in linked
+                .iter()
+                .filter(|pack| !pack.own)
+                .map(|pack| &pack.name)
+            {
+                for file in share::files(name) {
+                    rename(&staged_packs.join(&file), &pack_dir.join(&file))?;
                 }
             }
-            // What was checked replaces whatever has its name.
             for name in &written {
                 for extension in ["pack", "rev", "idx"] {
                     let file = format!("{name}.{extension}");
@@ -134,7 +138,11 @@ impl PrivateRepo {
             sync_dir(&pack_dir)?;
             step(Step::Installed)?;
             store::remove_read_only(&staged)?;
-            kept = [linked, written].concat();
+            kept = linked
+                .into_iter()
+                .map(|pack| pack.name)
+                .chain(written)
+                .collect();
         }
         let files = store::entries(&pack_dir)?;
         for name in share::names(&pack_dir)? {
@@ -162,7 +170,7 @@ impl PrivateRepo {
                 store::remove_read_only(&directory)?;
             }
         }
-        kept.sort();
+        let kept: Vec<String> = kept.iter().map(|name| format!("{name}.pack")).collect();
         store::write_atomic(&self.path().join(COMPACTED), kept.join("\n").as_bytes())
     }
 }
@@ -186,7 +194,7 @@ fn install(from: &Path, to: &Path) -> Result<(), Error> {
 cfg_select! {
     windows => {
         /// Moves the file `from` to `to`, replacing any file there, with the move itself on disk.
-        fn rename(from: &Path, to: &Path) -> Result<(), Error> {
+        pub(super) fn rename(from: &Path, to: &Path) -> Result<(), Error> {
             use std::os::windows::ffi::OsStrExt as _;
 
             use windows_sys::Win32::Storage::FileSystem::{
@@ -224,7 +232,7 @@ cfg_select! {
     }
     _ => {
         /// Moves the file `from` to `to`, replacing any file there.
-        fn rename(from: &Path, to: &Path) -> Result<(), Error> {
+        pub(super) fn rename(from: &Path, to: &Path) -> Result<(), Error> {
             std::fs::rename(from, to).map_err(|source| Error::io("move", from, source))
         }
     }

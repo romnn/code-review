@@ -6,23 +6,18 @@ use std::process::Command;
 use super::Cli;
 use super::read::object_lines;
 use crate::error::Error;
-use crate::git::operations::{ObjectCounts, Reached};
+use crate::git::operations::Reached;
 use crate::ids::ObjectId;
 use crate::store;
 
 impl Cli<'_> {
-    pub(super) fn object_counts(&self) -> Result<ObjectCounts, Error> {
+    pub(super) fn loose_objects(&self) -> Result<u64, Error> {
         let output = Self::run_command(self.command(), ["count-objects", "-v"])?;
-        let count = |name: &str| {
-            String::from_utf8_lossy(&output.stdout)
-                .lines()
-                .find_map(|line| line.strip_prefix(name)?.trim().parse::<u64>().ok())
-                .unwrap_or_default()
-        };
-        Ok(ObjectCounts {
-            loose: count("count:"),
-            packs: count("packs:"),
-        })
+        let counts = String::from_utf8_lossy(&output.stdout);
+        let count = counts.lines().find_map(|line| line.strip_prefix("count:"));
+        Ok(count
+            .and_then(|count| count.trim().parse().ok())
+            .unwrap_or_default())
     }
 
     pub(super) fn reach(&self, roots: &[ObjectId]) -> Result<Vec<Reached>, Error> {

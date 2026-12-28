@@ -191,7 +191,8 @@ pub(super) trait Git: std::fmt::Debug + Send + Sync + RefUnwindSafe {
         identity: &Identity,
         message: &str,
     ) -> Result<ObjectId, Error>;
-    fn object_counts(&self, place: PrivatePlace<'_>) -> Result<ObjectCounts, Error>;
+    /// How many loose objects a private repository holds.
+    fn loose_objects(&self, place: PrivatePlace<'_>) -> Result<u64, Error>;
     /// Lists every object `roots` reach, themselves included, without a commit's parents.
     fn reach(&self, place: PrivatePlace<'_>, roots: &[ObjectId]) -> Result<Vec<Reached>, Error>;
     /// Writes `objects` into one pack with deltas in the directory `staged`, which it creates, and
@@ -365,10 +366,4 @@ pub(super) struct Reached {
     pub path: Vec<u8>,
     /// The size of a blob, or `None` for any other object.
     pub blob: Option<u64>,
-}
-
-/// How many loose objects and packs a repository holds.
-pub(super) struct ObjectCounts {
-    pub loose: u64,
-    pub packs: u64,
 }

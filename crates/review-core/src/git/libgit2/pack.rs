@@ -7,30 +7,22 @@ use git2::{Indexer, ObjectType, Odb, Oid, Repository};
 use super::import::{Reached as Listed, closure, pack_of, write_with};
 use super::{Libgit2, failed, object_id, oid, open};
 use crate::error::Error;
-use crate::git::operations::{ObjectCounts, Place, Reached};
+use crate::git::operations::{Place, Reached};
 use crate::ids::ObjectId;
 use crate::store;
 
 impl Libgit2 {
-    pub(super) fn object_counts_at(place: &Place) -> Result<ObjectCounts, Error> {
-        let mut counts = ObjectCounts { loose: 0, packs: 0 };
+    pub(super) fn loose_objects_at(place: &Place) -> Result<u64, Error> {
+        let mut loose = 0;
         for directory in store::entries(&place.paths.git_dir.join("objects"))? {
             let name = directory.file_name().and_then(|name| name.to_str());
-            match name {
-                Some("pack") => {
-                    let packs = store::entries(&directory)?;
-                    let packs = packs
-                        .iter()
-                        .filter(|file| file.extension().is_some_and(|ext| ext == "idx"));
-                    counts.packs = packs.count() as u64;
-                }
-                Some(name) if name.len() == 2 && name.bytes().all(|b| b.is_ascii_hexdigit()) => {
-                    counts.loose += store::entries(&directory)?.len() as u64;
-                }
-                _ => {}
+            if name.is_some_and(|name| {
+                name.len() == 2 && name.bytes().all(|byte| byte.is_ascii_hexdigit())
+            }) {
+                loose += store::entries(&directory)?.len() as u64;
             }
         }
-        Ok(counts)
+        Ok(loose)
     }
 
     pub(super) fn reach_at(place: &Place, roots: &[ObjectId]) -> Result<Vec<Reached>, Error> {
