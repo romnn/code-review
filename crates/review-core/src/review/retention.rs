@@ -18,7 +18,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use super::archive::CUTOVER;
 use super::{Review, ReviewMeta, cache, revision_events};
 use crate::error::Error;
-use crate::git::PrivateRepo;
+use crate::git::{PrivateRepo, SharedPacks};
 use crate::ids::{ObjectId, ReviewKey};
 use crate::store::log::LogTail;
 use crate::store::{self, Lease, ReviewDir};
@@ -58,7 +58,8 @@ impl Review {
         if lease.try_exclusive()? {
             let maintained = open().and_then(|review| {
                 let pressed = retained(dir.data_dir())? > review.limit;
-                maintain(dir, &review.archive, pressed)
+                // The review waits for this, so it looks at no other's packs.
+                maintain(dir, &review.archive, pressed, &mut SharedPacks::default())
             });
             if let Err(err) = maintained {
                 // What maintenance cannot do is left for a later open.
@@ -89,11 +90,16 @@ impl Review {
 
 /// Maintains the review in `dir`, whose archive is `archive`, while its lease is held alone:
 /// removes what nothing can use any more, and compacts the archive when it is due, or when it
-/// has anything to compact while `pressed`.
+/// has anything to compact while `pressed`, linking packs among `shared` rather than its own copy.
 ///
 /// It removes nothing a symbolic link leads it to, and runs no git where one leads.
 #[tracing::instrument(skip_all)]
-fn maintain(dir: &ReviewDir, archive: &PrivateRepo, pressed: bool) -> Result<(), Error> {
+fn maintain(
+    dir: &ReviewDir,
+    archive: &PrivateRepo,
+    pressed: bool,
+    shared: &mut SharedPacks,
+) -> Result<(), Error> {
     let data_dir = dir.data_dir();
     let contained = |path: &Path| store::contained(data_dir, path);
     let left = [
@@ -149,7 +155,7 @@ fn maintain(dir: &ReviewDir, archive: &PrivateRepo, pressed: bool) -> Result<(),
         roots.extend(pins.into_iter().map(|pin| pin.target));
         roots.sort();
         roots.dedup();
-        archive.compact(&roots, &mut |_| Ok(()))?;
+        archive.compact(&roots, shared, &mut |_| Ok(()))?;
     }
     Ok(())
 }
@@ -176,12 +182,17 @@ fn retained(data_dir: &Path) -> Result<u64, Error> {
             ]
         })
         .collect();
-    bytes_under(data_dir, &transient)
+    bytes_under(data_dir, &transient, &mut HashSet::new())
 }
 
 /// How many bytes the files at or under `path` hold but those under `skipped`, symbolic links
-/// counted as themselves.
-fn bytes_under(path: &Path, skipped: &HashSet<PathBuf>) -> Result<u64, Error> {
+/// counted as themselves, and a file that several reviews share only where it is first found,
+/// which `shared` keeps.
+fn bytes_under(
+    path: &Path,
+    skipped: &HashSet<PathBuf>,
+    shared: &mut HashSet<(u64, u64)>,
+) -> Result<u64, Error> {
     if skipped.contains(path) {
         return Ok(0);
     }
@@ -192,13 +203,29 @@ fn bytes_under(path: &Path, skipped: &HashSet<PathBuf>) -> Result<u64, Error> {
         Err(source) => return Err(Error::io("read", path, source)),
     };
     if !metadata.is_dir() {
-        return Ok(metadata.len());
+        let counted = linked(&metadata).is_none_or(|file| shared.insert(file));
+        return Ok(if counted { metadata.len() } else { 0 });
     }
     let mut total = 0;
     for entry in store::entries(path)? {
-        total += bytes_under(&entry, skipped)?;
+        total += bytes_under(&entry, skipped, shared)?;
     }
     Ok(total)
+}
+
+/// What tells the file of `metadata` from any other when it has several names, which only Unix
+/// says; elsewhere each name counts as a file of its own.
+fn linked(metadata: &std::fs::Metadata) -> Option<(u64, u64)> {
+    cfg_select! {
+        unix => {
+            use std::os::unix::fs::MetadataExt as _;
+            (metadata.nlink() > 1).then(|| (metadata.dev(), metadata.ino()))
+        }
+        _ => {
+            let _ = metadata;
+            None
+        }
+    }
 }
 
 impl Review {
@@ -218,9 +245,14 @@ impl Review {
             cleaned.problems.push(err);
             Vec::new()
         });
-        for root in reviews {
-            let dir = ReviewDir::listed(data_dir, root);
-            match self.clean_up(&dir, keep, store::now_seconds()) {
+        let reviews: Vec<ReviewDir> = reviews
+            .into_iter()
+            .map(|root| ReviewDir::listed(data_dir, root))
+            .filter(|dir| store::contained(data_dir, &dir.archive()))
+            .collect();
+        let mut shared = SharedPacks::of(reviews.iter().map(ReviewDir::archive));
+        for dir in reviews {
+            match self.clean_up(&dir, keep, store::now_seconds(), &mut shared) {
                 Ok(expired) => cleaned.expired.extend(expired),
                 Err(err) => cleaned.problems.push(err),
             }
@@ -236,10 +268,8 @@ impl Review {
         dir: &ReviewDir,
         keep: Option<Duration>,
         now: u64,
+        shared: &mut SharedPacks,
     ) -> Result<Option<ReviewKey>, Error> {
-        if !store::contained(dir.data_dir(), &dir.archive()) {
-            return Ok(None);
-        }
         let Some(lease) = Lease::open(dir)? else {
             return Ok(None);
         };
@@ -273,7 +303,7 @@ impl Review {
         // A review an earlier version kept moves into its archive as it opens, which needs its
         // clone.
         if now.saturating_sub(since) >= SETTLED.as_secs() && dir.archive().join(CUTOVER).exists() {
-            let maintained = maintain(dir, &self.archive.sibling(&dir.archive())?, true);
+            let maintained = maintain(dir, &self.archive.sibling(&dir.archive())?, true, shared);
             // Maintenance read the log, which is no open.
             forget_opens(dir)?;
             maintained?;
@@ -594,7 +624,12 @@ pub(super) mod tests {
         let unrecorded = recorded.unrecorded()?;
         assert!(packs(review)?.len() > 1);
 
-        maintain(&review.dir, &review.archive, true)?;
+        maintain(
+            &review.dir,
+            &review.archive,
+            true,
+            &mut SharedPacks::default(),
+        )?;
         assert_eq!(packs(review)?.len(), 1);
         assert!(!holds(review, &unrecorded)?);
         assert_eq!(recorded.alone()?, history);
@@ -611,7 +646,12 @@ pub(super) mod tests {
         let pins: Vec<String> = pins.map(|pin| pin.name).collect();
         review.archive.delete_refs(&pins)?;
 
-        maintain(&review.dir, &review.archive, true)?;
+        maintain(
+            &review.dir,
+            &review.archive,
+            true,
+            &mut SharedPacks::default(),
+        )?;
         assert_eq!(packs(review)?.len(), 1);
         for snapshot in snapshots(review)? {
             assert!(holds(review, &snapshot)?);
@@ -639,16 +679,19 @@ pub(super) mod tests {
                 1
             };
 
-            let compacted = review.archive.compact(&roots, &mut |step| {
-                if step == cut {
-                    left -= 1;
-                }
-                if left == 0 {
-                    Err(Error::Raced("compaction"))
-                } else {
-                    Ok(())
-                }
-            });
+            let compacted =
+                review
+                    .archive
+                    .compact(&roots, &mut SharedPacks::default(), &mut |step| {
+                        if step == cut {
+                            left -= 1;
+                        }
+                        if left == 0 {
+                            Err(Error::Raced("compaction"))
+                        } else {
+                            Ok(())
+                        }
+                    });
             assert!(compacted.is_err(), "{cut:?}");
             assert_eq!(recorded.alone()?, history, "{cut:?}");
             let (_repo, _data, review) = recorded.reopened()?;
@@ -686,7 +729,12 @@ pub(super) mod tests {
         let review = Review::load(recorded.data.path(), recorded.review.key())?;
         let history = review.history()?;
 
-        maintain(&review.dir, &review.archive, true)?;
+        maintain(
+            &review.dir,
+            &review.archive,
+            true,
+            &mut SharedPacks::default(),
+        )?;
         assert_eq!(packs(&review)?.len(), 1);
         assert_eq!(recorded.alone()?, history);
         Ok(())
@@ -704,23 +752,25 @@ pub(super) mod tests {
         let scratch = review.archive.scratch();
         let pack_dir = review.archive.objects().join("pack");
 
-        review.archive.compact(&roots, &mut |step| {
-            if step != Step::Staged {
-                return Ok(());
-            }
-            for staged in store::entries(&scratch)? {
-                for file in store::entries(&staged.join("pack"))? {
-                    if let Some(name) = file.file_name()
-                        && file.extension().is_some_and(|extension| extension == "idx")
-                    {
-                        let damaged = pack_dir.join(name);
-                        std::fs::write(&damaged, b"damaged")
-                            .map_err(|source| Error::io("write", damaged, source))?;
+        review
+            .archive
+            .compact(&roots, &mut SharedPacks::default(), &mut |step| {
+                if step != Step::Staged {
+                    return Ok(());
+                }
+                for staged in store::entries(&scratch)? {
+                    for file in store::entries(&staged.join("pack"))? {
+                        if let Some(name) = file.file_name()
+                            && file.extension().is_some_and(|extension| extension == "idx")
+                        {
+                            let damaged = pack_dir.join(name);
+                            std::fs::write(&damaged, b"damaged")
+                                .map_err(|source| Error::io("write", damaged, source))?;
+                        }
                     }
                 }
-            }
-            Ok(())
-        })?;
+                Ok(())
+            })?;
         assert_eq!(packs(review)?.len(), 1);
         assert_eq!(recorded.alone()?, history);
         Ok(())
@@ -835,6 +885,12 @@ pub(super) mod tests {
             })
         }
 
+        /// Cleans up the closed review at the time `now`, with no other's packs to share.
+        fn clean_up(&self, keep: Option<Duration>, now: u64) -> Result<Option<ReviewKey>, Error> {
+            self.cleaner
+                .clean_up(&self.dir, keep, now, &mut SharedPacks::default())
+        }
+
         /// Whether the review's archive has `oid`, whole.
         fn has(&self, oid: &ObjectId) -> eyre::Result<bool> {
             let archive = self.cleaner.archive.sibling(&self.dir.archive())?;
@@ -849,7 +905,7 @@ pub(super) mod tests {
         let left = Left::new()?;
         let day = SETTLED.as_secs();
         for (now, kept) in [(1_000, true), (999 + day, true), (1_000 + day, false)] {
-            left.cleaner.clean_up(&left.dir, None, now)?;
+            left.clean_up(None, now)?;
             assert_eq!(left.has(&left.unrecorded)?, kept, "at {now}");
             for snapshot in &left.snapshots {
                 assert!(left.has(snapshot)?, "{snapshot} at {now}");
@@ -865,7 +921,7 @@ pub(super) mod tests {
     fn a_review_with_an_older_log_or_none_keeps_what_is_pinned() -> eyre::Result<()> {
         for lost in [false, true] {
             let left = Left::new()?;
-            left.cleaner.clean_up(&left.dir, None, 0)?;
+            left.clean_up(None, 0)?;
             let log = std::fs::read_to_string(left.dir.events())?;
             let first = log.find('\n').map_or(0, |end| end + 1);
             if lost {
@@ -873,7 +929,7 @@ pub(super) mod tests {
             } else {
                 std::fs::write(left.dir.events(), log.get(..first).unwrap_or_default())?;
             }
-            left.cleaner.clean_up(&left.dir, None, SETTLED.as_secs())?;
+            left.clean_up(None, SETTLED.as_secs())?;
             assert!(!left.has(&left.unrecorded)?);
             for snapshot in &left.snapshots {
                 assert!(left.has(snapshot)?, "{snapshot}");
@@ -888,16 +944,123 @@ pub(super) mod tests {
     fn an_archive_that_nothing_needs_is_emptied() -> eyre::Result<()> {
         let left = Left::new()?;
         let archive = left.cleaner.archive.sibling(&left.dir.archive())?;
-        left.cleaner.clean_up(&left.dir, None, 0)?;
-        left.cleaner.clean_up(&left.dir, None, SETTLED.as_secs())?;
+        left.clean_up(None, 0)?;
+        left.clean_up(None, SETTLED.as_secs())?;
         assert_eq!(packs_of(&left.dir)?.len(), 1);
 
         let pins = archive.repo().refs_under("refs/snap/")?.into_iter();
         archive.delete_refs(&pins.map(|pin| pin.name).collect::<Vec<_>>())?;
         std::fs::remove_file(left.dir.events())?;
         std::fs::write(archive.path().join("compacted"), b"")?;
-        left.cleaner.clean_up(&left.dir, None, SETTLED.as_secs())?;
+        left.clean_up(None, SETTLED.as_secs())?;
         assert_eq!(packs_of(&left.dir)?.len(), 0);
+        Ok(())
+    }
+
+    /// A closed review in `data` of a clone of its own, whose files are one of `text`, large enough
+    /// to share, and a small one that `edit` changes.
+    fn closed(data: &Path, text: &str, edit: &str) -> eyre::Result<ReviewDir> {
+        let text = text.repeat((20 << 20) / text.len());
+        let repo = testing::committed(&[("data.txt", text.as_str()), ("lib.rs", "fn a() {}\n")])?;
+        git(repo.path(), &["checkout", "--quiet", "-b", "feature"])?;
+        std::fs::write(repo.path().join("lib.rs"), edit)?;
+        git(
+            repo.path(),
+            &["commit", "--quiet", "--no-verify", "-am", "edit"],
+        )?;
+        let target = ReviewTarget::Range {
+            base: "main".to_owned(),
+            head: "feature".to_owned(),
+        };
+        let review = Review::open(data, Repo::discover(repo.path())?, target)?;
+        review.refresh()?;
+        Ok(review.dir.clone())
+    }
+
+    /// Cleans up the reviews in `dirs` as one cleanup does, a day after they were found closed.
+    fn settle(cleaner: &Review, dirs: &[&ReviewDir]) -> eyre::Result<()> {
+        let mut shared = SharedPacks::of(dirs.iter().map(|dir| dir.archive()));
+        for dir in dirs {
+            store::write_json_atomic(&dir.idle(), &0, "when a review was left")?;
+            cleaner.clean_up(dir, None, SETTLED.as_secs(), &mut shared)?;
+        }
+        Ok(())
+    }
+
+    /// Whether the archive of the review in `dir` holds every snapshot the log records, whole and
+    /// with the content its IDs say.
+    fn whole(cleaner: &Review, dir: &ReviewDir) -> eyre::Result<bool> {
+        let archive = cleaner.archive.sibling(&dir.archive())?;
+        let snapshots = recorded(dir)?;
+        assert_ne!(snapshots, []);
+        Ok(archive.verify(&snapshots).is_ok() && archive.sound())
+    }
+
+    /// Reviews of separate clones with the same files share the pack of those, which counts once
+    /// where the file system tells, and each keeps all it recorded when the other goes.
+    #[test]
+    fn reviews_share_the_files_they_have_in_common() -> eyre::Result<()> {
+        let left = Left::new()?;
+        let data = left.dir.data_dir();
+        let one = closed(data, "the same line\n", "fn one() {}\n")?;
+        let two = closed(data, "the same line\n", "fn two() {}\n")?;
+        let other = closed(data, "another line\n", "fn one() {}\n")?;
+        let dirs = [&one, &two, &other];
+        settle(&left.cleaner, &dirs)?;
+
+        let packs = |dir| packs_of(dir).map(HashSet::<String>::from_iter);
+        let common: Vec<String> = packs(&one)?.intersection(&packs(&two)?).cloned().collect();
+        let [pack] = common.as_slice() else {
+            eyre::bail!("they share {common:?}");
+        };
+        assert!(!packs(&other)?.contains(pack));
+        let pack = |dir: &ReviewDir| dir.archive().join("objects/pack").join(pack);
+        if cfg!(unix) {
+            let size = bytes_under(&pack(&one), &HashSet::new(), &mut HashSet::new())?;
+            let both = tempfile::tempdir()?;
+            for (name, dir) in [("one", &one), ("two", &two)] {
+                std::fs::hard_link(pack(dir), both.path().join(name))?;
+            }
+            let counted = bytes_under(both.path(), &HashSet::new(), &mut HashSet::new())?;
+            assert_eq!(counted, size);
+        }
+
+        // Another cleanup has nothing to do.
+        let before = [packs(&one)?, packs(&two)?, packs(&other)?];
+        settle(&left.cleaner, &dirs)?;
+        assert_eq!([packs(&one)?, packs(&two)?, packs(&other)?], before);
+
+        discard(&one)?;
+        for dir in [&two, &other] {
+            assert!(whole(&left.cleaner, dir)?);
+        }
+        Ok(())
+    }
+
+    /// A pack whose content was damaged in one review is not taken over by another, which keeps
+    /// its own.
+    #[test]
+    fn a_damaged_pack_is_not_shared() -> eyre::Result<()> {
+        let left = Left::new()?;
+        let data = left.dir.data_dir();
+        let one = closed(data, "the same line\n", "fn one() {}\n")?;
+        settle(&left.cleaner, &[&one])?;
+        let directory = one.archive().join("objects/pack");
+        for pack in packs_of(&one)? {
+            let pack = directory.join(pack);
+            let mut bytes = std::fs::read(&pack)?;
+            let middle = bytes.len() / 2;
+            for byte in bytes.iter_mut().skip(middle).take(4) {
+                *byte = !*byte;
+            }
+            store::make_writable(&pack)?;
+            std::fs::write(&pack, bytes)?;
+        }
+        assert!(!whole(&left.cleaner, &one)?);
+
+        let two = closed(data, "the same line\n", "fn two() {}\n")?;
+        settle(&left.cleaner, &[&one, &two])?;
+        assert!(whole(&left.cleaner, &two)?);
         Ok(())
     }
 
@@ -920,7 +1083,7 @@ pub(super) mod tests {
     {
         let left = Left::new()?;
         let keep = Duration::from_hours(24 * 60);
-        let clean = |keep: Option<Duration>, now: u64| left.cleaner.clean_up(&left.dir, keep, now);
+        let clean = |keep: Option<Duration>, now: u64| left.clean_up(keep, now);
         let marked = modified(&left.dir.events())?;
         assert!(marked > keep.as_secs());
 
@@ -953,9 +1116,12 @@ pub(super) mod tests {
         std::fs::copy(left.dir.meta(), copy.join("review.json"))?;
         std::fs::write(copy.join("idle.json"), "0")?;
         let dir = ReviewDir::listed(left.dir.data_dir(), copy.clone());
-        let expired = left
-            .cleaner
-            .clean_up(&dir, Some(Duration::ZERO), u64::MAX)?;
+        let expired = left.cleaner.clean_up(
+            &dir,
+            Some(Duration::ZERO),
+            u64::MAX,
+            &mut SharedPacks::default(),
+        )?;
         assert_eq!(expired, None);
         assert!(copy.exists());
         Ok(())

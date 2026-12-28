@@ -12,7 +12,7 @@ use crate::error::Error;
 use crate::git::blobs::{ReadBlobs, SizeBlobs};
 use crate::git::ignore::JudgeIgnored;
 use crate::git::operations::{
-    CapturedTree, ConfigEntry, Git, Identity, ObjectCounts, Objects, PathAttribute, Place,
+    CapturedTree, ConfigEntry, Git, Identity, ObjectCounts, Objects, PathAttribute, Place, Reached,
 };
 use crate::git::private::PrivatePlace;
 use crate::git::{DiffRenames, GrepLine, RawChange, RefEntry, TreeBlob};
@@ -281,13 +281,29 @@ impl Git for Libgit2 {
         Self::object_counts_at(place.get())
     }
 
+    fn reach(&self, place: PrivatePlace<'_>, roots: &[ObjectId]) -> Result<Vec<Reached>, Error> {
+        Self::reach_at(place.get(), roots)
+    }
+
     fn stage_pack(
         &self,
         place: PrivatePlace<'_>,
-        roots: &[ObjectId],
+        objects: &[&Reached],
         staged: &Path,
     ) -> Result<String, Error> {
-        Self::stage_pack_at(place.get(), roots, staged)
+        Self::stage_pack_at(place.get(), objects, staged)
+    }
+
+    fn blobs_alone(
+        &self,
+        _place: PrivatePlace<'_>,
+        objects: &Path,
+    ) -> Result<Option<Vec<(ObjectId, u64)>>, Error> {
+        Self::blobs_alone_at(objects)
+    }
+
+    fn check_alone(&self, _place: PrivatePlace<'_>, objects: &Path) -> Result<(), Error> {
+        Self::check_alone_at(objects)
     }
 
     fn verify_alone(
