@@ -1011,14 +1011,18 @@ pub fn load(path: &Path) -> Result<Config, ConfigError> {
 /// How long a review that nobody opens is kept, as the file at `path` says now, or `None` for good.
 ///
 /// A file the apps cannot use, for which they fall back to the defaults, keeps every review, since
-/// it may be where the reviewer asked for that; and so does a link to a file that is not there.
+/// it may be where the reviewer asked for that; and so does a path through a link that leads
+/// nowhere.
 #[must_use]
 pub fn keep(path: Option<&Path>) -> Option<Duration> {
-    match path {
-        Some(path) if path.is_symlink() && !path.exists() => None,
-        Some(path) => load(path).ok()?.keep,
-        None => Config::default().keep,
+    let Some(path) = path else {
+        return Config::default().keep;
+    };
+    let broken = |part: &Path| part.is_symlink() && !part.exists();
+    if path.ancestors().any(broken) {
+        return None;
     }
+    load(path).ok()?.keep
 }
 
 /// `count` days.
@@ -1251,9 +1255,10 @@ mod tests {
         }
         #[cfg(unix)]
         {
-            let link = dir.path().join("linked.toml");
-            std::os::unix::fs::symlink(dir.path().join("gone.toml"), &link).unwrap();
+            let link = dir.path().join("linked");
+            std::os::unix::fs::symlink(dir.path().join("gone"), &link).unwrap();
             assert_eq!(keep(Some(&link)), None);
+            assert_eq!(keep(Some(&link.join("config.toml"))), None);
         }
     }
 

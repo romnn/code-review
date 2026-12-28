@@ -1269,8 +1269,9 @@ Retention keeps storage bounded by what review state needs
 - **An app cleans up the reviews nobody has open.** Once its own review shows, it does for each other
   review of the data directory whose lease it gets without waiting what an open of it would, also
   without its checkout, compacts it once nobody had it open for a day, and removes it once that is
-  `keep_days`. `idle.json` says when a cleanup first found the review closed, and every open removes
-  it.
+  `keep_days`. `idle.json` says when a cleanup first found the review closed. The cleanup removes
+  `review.lock` with it, which every version creates as it opens a review, so the time starts anew once
+  that file is back.
 - **Compaction stages a pack and cr installs it.** `git pack-objects` packs what the recorded
   snapshots reach, without their parents, into a directory under `scratch/`, as exactly one
   pack whatever the clone's configuration; once the snapshots are whole in that pack alone, cr

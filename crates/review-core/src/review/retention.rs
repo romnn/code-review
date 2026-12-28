@@ -56,7 +56,6 @@ impl Review {
             return Ok(None);
         };
         if lease.try_exclusive()? {
-            end_idle(dir)?;
             let maintained = open().and_then(|review| {
                 let pressed = retained(dir.data_dir())? > review.limit;
                 maintain(dir, &review.archive, pressed)
@@ -80,25 +79,11 @@ impl Review {
         if !dir.root().exists() {
             return Ok(None);
         }
-        end_idle(dir)?;
         let review = open()?;
         Ok(Some(Self {
             archive: review.archive.leased(in_use),
             ..review
         }))
-    }
-}
-
-/// Ends the time nobody had the review in `dir` open, whose lease the caller holds.
-///
-/// An open that cannot must not go on, since the review could expire while it is in use.
-fn end_idle(dir: &ReviewDir) -> Result<(), Error> {
-    let idle = dir.idle();
-    match std::fs::remove_file(&idle) {
-        Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
-            Err(Error::io("remove", idle, err))
-        }
-        _ => Ok(()),
     }
 }
 
@@ -269,14 +254,17 @@ impl Review {
         if ReviewDir::new(dir.data_dir(), &meta.key).root() != dir.root() {
             return Ok(None);
         }
-        let Some(since) = store::read_json::<u64>(&dir.idle())? else {
+        // Every version creates the log's lock file as it opens a review, so one that is there says
+        // that the review was open since a cleanup last removed it.
+        let opened = dir.lock().exists();
+        let Some(since) = store::read_json::<u64>(&dir.idle())?.filter(|_| !opened) else {
             store::write_json_atomic(&dir.idle(), &now, "when a review was left")?;
+            store::remove_read_only(&dir.lock())?;
             return Ok(None);
         };
         if let Some(keep) = keep {
-            // A file of the review is newer than `since` when an earlier version, which leaves that
-            // as it is, used it since, or when the clock was wrong as it was found closed.
-            let last = since.max(last_written(dir)?);
+            // The log is newer than `since` when the clock was behind as the review was found closed.
+            let last = since.max(modified(&dir.events())?);
             if now.saturating_sub(last) >= keep.as_secs() {
                 discard(dir)?;
                 return Ok(Some(meta.key));
@@ -285,7 +273,10 @@ impl Review {
         // A review an earlier version kept moves into its archive as it opens, which needs its
         // clone.
         if now.saturating_sub(since) >= SETTLED.as_secs() && dir.archive().join(CUTOVER).exists() {
-            maintain(dir, &self.archive.sibling(&dir.archive())?, true)?;
+            let maintained = maintain(dir, &self.archive.sibling(&dir.archive())?, true);
+            // Maintenance read the log, which is no open.
+            store::remove_read_only(&dir.lock())?;
+            maintained?;
         }
         Ok(None)
     }
@@ -388,29 +379,18 @@ fn refuse_leading_out(dir: &ReviewDir) -> Result<(), Error> {
     Ok(())
 }
 
-/// When a file of the review in `dir` was last written, in seconds since the Unix epoch: its log,
-/// its view state, and its cached analyses, which every version dates anew as it reads them, so
-/// showing the review counts too.
-fn last_written(dir: &ReviewDir) -> Result<u64, Error> {
-    let mut last = 0;
-    for directory in ["", "view", "analysis"] {
-        for file in store::entries(&dir.root().join(directory))? {
-            let metadata = match std::fs::symlink_metadata(&file) {
-                // The marker is no use of the review.
-                Ok(metadata) if metadata.is_file() && file != dir.idle() => metadata,
-                Ok(_) => continue,
-                // Another review's open evicted it from the cache meanwhile.
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(source) => return Err(Error::io("read", file, source)),
-            };
-            let written = metadata
-                .modified()
-                .map_err(|source| Error::io("read", &file, source))?;
-            let since = written.duration_since(UNIX_EPOCH).unwrap_or_default();
-            last = last.max(since.as_secs());
-        }
-    }
-    Ok(last)
+/// When the file at `path` was last written, in seconds since the Unix epoch, or 0 when there is
+/// none.
+fn modified(path: &Path) -> Result<u64, Error> {
+    let written = match std::fs::metadata(path).and_then(|metadata| metadata.modified()) {
+        Ok(written) => written,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(source) => return Err(Error::io("read", path, source)),
+    };
+    Ok(written
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs())
 }
 
 #[cfg(test)]
@@ -435,6 +415,7 @@ pub(super) mod tests {
     use crate::history::History;
     use crate::review::{Capture, ReviewTarget};
     use crate::store::events::MarkVerdict;
+    use crate::store::log::LockGuard;
     use crate::testing::{self, git};
 
     /// `lib.rs` at revision `revision`: four functions, each returning a value of its own.
@@ -908,49 +889,38 @@ pub(super) mod tests {
         Ok(())
     }
 
-    /// Opening a review ends the time nobody had it open, and a cleanup leaves the review it runs
-    /// for alone.
+    /// A cleanup leaves the review it runs for alone.
     #[test]
-    fn an_open_ends_the_time_nobody_had_a_review_open() -> eyre::Result<()> {
+    fn a_cleanup_leaves_its_own_review_alone() -> eyre::Result<()> {
         let recorded = Recorded::new(1)?;
-        let idle = recorded.review.dir.idle();
-        store::write_json_atomic(&idle, &0, "when a review was left")?;
-        let (_repo, _data, review) = recorded.reopened()?;
-        assert!(!idle.exists());
+        let review = &recorded.review;
         let cleaned = review.clean_up_others(Some(Duration::ZERO));
         assert!(cleaned.expired.is_empty() && cleaned.problems.is_empty());
-        assert!(!idle.exists(), "the review itself is open");
+        assert!(!review.dir.idle().exists());
         Ok(())
     }
 
     /// A review expires once nobody had it open for as long as reviews are kept, counted from
-    /// when it was found closed, or from when a file of it was last written when that is later, as
-    /// when an earlier version showed it since or the clock was wrong; without a limit none does.
+    /// when it was found closed, anew after every open, even one that only read it, or from its last
+    /// mark when that is later, as with a clock that was behind; without a limit none does.
     #[test]
     fn a_review_expires_once_nobody_opened_it_for_as_long_as_reviews_are_kept() -> eyre::Result<()>
     {
         let left = Left::new()?;
         let keep = Duration::from_hours(24 * 60);
         let clean = |keep: Option<Duration>, now: u64| left.cleaner.clean_up(&left.dir, keep, now);
-        let written = last_written(&left.dir)?;
-        assert!(written > keep.as_secs());
+        let marked = modified(&left.dir.events())?;
+        assert!(marked > keep.as_secs());
 
-        // Found closed while the clock was at its epoch, and some time after it was last written.
-        for (closed, last) in [(0, written), (written + 1_000, written + 1_000)] {
-            store::write_json_atomic(&left.dir.idle(), &closed, "when a review was left")?;
-            assert_eq!(clean(None, last + 10 * keep.as_secs())?, None);
-            assert_eq!(clean(Some(keep), last + keep.as_secs() - 1)?, None);
-        }
-        // An earlier version shows it, which dates a cached analysis anew.
-        let cached = store::entries(&left.dir.root().join("analysis"))?;
-        let cached = cached
-            .first()
-            .ok_or_else(|| eyre::eyre!("no cached analysis"))?;
-        let shown = written + 2_000;
-        std::fs::File::options()
-            .write(true)
-            .open(cached)?
-            .set_modified(UNIX_EPOCH + Duration::from_secs(shown))?;
+        // Found closed while the clock was at its epoch.
+        assert_eq!(clean(Some(keep), 0)?, None);
+        assert_eq!(clean(None, marked + 10 * keep.as_secs())?, None);
+        assert_eq!(clean(Some(keep), marked + keep.as_secs() - 1)?, None);
+
+        // An open of any version takes this lock, here on the day before the review expires.
+        let shown = marked + keep.as_secs() - 1_000;
+        drop(LockGuard::acquire(&left.dir.lock())?);
+        assert_eq!(clean(Some(keep), shown)?, None);
         assert_eq!(clean(Some(keep), shown + keep.as_secs() - 1)?, None);
 
         let key = store::read_json::<ReviewMeta>(&left.dir.meta())?.map(|meta| meta.key);

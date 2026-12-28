@@ -3,8 +3,9 @@
 ## Unreleased
 
 - **Breaking:** a review nobody opened for 60 days is removed, its marks and notes included. The days
-  start counting with this version. To keep reviews longer, set `keep_days` under `[review]` in
-  `~/.config/code-review/config.toml` to another number, or to `"forever"`.
+  count from when an app of this version first finds the review closed. To keep reviews longer, set
+  `keep_days` under `[review]` in `~/.config/code-review/config.toml` to another number, or to
+  `"forever"`.
 
 ## v0.5.1
 
