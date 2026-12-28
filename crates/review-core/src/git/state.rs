@@ -23,9 +23,10 @@ pub struct Head {
 /// What decides which pull request a branch has: the branch, where it pulls from and pushes
 /// to, and the commits it is at there, which a push moves.
 ///
-/// A pull request belongs to the remote branch a local one tracks, which may have another
-/// name, such as `topic` for a local `review-topic`, or be a pull request's own ref, as
-/// `gh pr checkout` sets up; so two branches are the same only when all of this is.
+/// A pull request is of the remote branch a local one is pushed to: the one it pulls, which may
+/// have another name, such as `topic` for a local `review-topic`, or the one of its own name
+/// while it pulls another, such as `main`; or the branch pulls the pull request's own ref, as
+/// `gh pr checkout` sets up. So two branches are the same only when all of this is.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct BranchIdentity {
     /// The local branch, such as `feat/x`.
@@ -46,13 +47,11 @@ pub struct BranchIdentity {
 }
 
 impl BranchIdentity {
-    /// Whether `other` pulls from and pushes to the same as this branch, so it has the same
-    /// pull request: equal but for the commits it is at there, which every push and fetch moves,
-    /// and for the local name while the branch pulls a ref of its own, so a branch renamed
-    /// locally keeps its pull request, and two that pull the same ref share it.
+    /// Whether `other` is this branch, pulling from and pushing to the same, so it has the same
+    /// pull request: equal but for the commits it is at there, which every push and fetch moves.
     #[must_use]
     pub fn tracks_the_same(&self, other: &Self) -> bool {
-        (self.merge.is_some() || self.branch == other.branch)
+        self.branch == other.branch
             && self.remote == other.remote
             && self.merge == other.merge
             && self.push_remote == other.push_remote
@@ -222,13 +221,13 @@ mod tests {
         }
     }
 
-    /// The local name counts only for a branch that pulls nothing: one renamed while it pulls
-    /// the same ref tracks the same, and so do two that pull it.
+    /// Two branches that pull the same ref, such as `main`, are each pushed under their own name.
     #[test]
-    fn the_local_name_counts_only_without_a_merge_ref() {
-        let topic = tracking("topic", Some("refs/heads/topic"));
-        assert!(topic.tracks_the_same(&tracking("renamed", Some("refs/heads/topic"))));
-        assert!(!topic.tracks_the_same(&tracking("topic", Some("refs/heads/other"))));
+    fn a_branch_tracks_the_same_only_under_its_own_name() {
+        let topic = tracking("topic", Some("refs/heads/main"));
+        assert!(topic.tracks_the_same(&tracking("topic", Some("refs/heads/main"))));
+        assert!(!topic.tracks_the_same(&tracking("other", Some("refs/heads/main"))));
+        assert!(!topic.tracks_the_same(&tracking("topic", Some("refs/heads/topic"))));
         assert!(!tracking("a", None).tracks_the_same(&tracking("b", None)));
         assert!(tracking("a", None).tracks_the_same(&tracking("a", None)));
     }

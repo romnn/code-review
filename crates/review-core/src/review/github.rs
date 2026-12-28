@@ -212,8 +212,8 @@ pub struct CheckoutPullRequest {
 ///
 /// Returns [`Error::Raced`] when the branch, where it pulls from or pushes to, or its upstream's
 /// commit changed while `gh` ran, so the answer may be for another; [`Error::UnexpectedOutput`]
-/// when the pull request is not the one the branch pulls, which a branch switched away and back
-/// while `gh` ran and one that `gh` resolves elsewhere, as by where it pushes, both give;
+/// when the pull request is of neither the branch it pulls nor one of its name, which a branch
+/// switched away and back while `gh` ran and one that a refspec pushes elsewhere both give;
 /// [`Error::TimedOut`] when `gh` takes longer than `timeout`, which kills it; and an error when
 /// `gh` cannot run, fails other than by finding nothing, or reports something else.
 pub fn for_checkout(repo: &Repo, timeout: Duration) -> Result<Option<CheckoutPullRequest>, Error> {
@@ -235,7 +235,7 @@ pub fn for_checkout(repo: &Repo, timeout: Duration) -> Result<Option<CheckoutPul
             program: "gh",
             command: "pr view".to_owned(),
             detail: format!(
-                "pull request #{} is of {}, not of the branch {} pulls",
+                "pull request #{} is of {}, which {} neither pulls nor is named",
                 found.number, found.head_branch, before.branch
             ),
         });
@@ -246,24 +246,23 @@ pub fn for_checkout(repo: &Repo, timeout: Duration) -> Result<Option<CheckoutPul
     }))
 }
 
-/// Whether `pull_request` is the one `branch` pulls: the one whose head is the branch its merge
-/// ref names, the one whose own ref it pulls, or, without a merge ref, the one whose head has the
-/// branch's local name.
+/// Whether `pull_request` is one `gh` finds for `branch`: the one whose own ref it pulls, or one
+/// whose head is the branch it pulls or has its local name, under which it is pushed when it
+/// pulls another, such as `main`.
 ///
 /// The branch read before and after `gh` ran may be the same while `gh` read another one in
 /// between, as when the checkout switched away and back, so the answer itself is checked.
 fn belongs_to(pull_request: &BranchPullRequest, branch: &BranchIdentity) -> bool {
     let merge = branch.merge.as_deref();
-    if let Some(head) = merge.and_then(|merge| merge.strip_prefix("refs/heads/")) {
-        return pull_request.head_branch == head;
-    }
     if let Some(number) = merge
         .and_then(|merge| merge.strip_prefix("refs/pull/"))
         .and_then(|rest| rest.strip_suffix("/head"))
     {
         return number.parse() == Ok(pull_request.number);
     }
-    pull_request.head_branch == branch.branch
+    let pulled = merge.and_then(|merge| merge.strip_prefix("refs/heads/"));
+    let head = pull_request.head_branch.as_str();
+    head == branch.branch || Some(head) == pulled
 }
 
 /// Runs `gh pr view` for the checked-out branch and reads its answer, `None` when it finds no

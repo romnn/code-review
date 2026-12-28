@@ -10,8 +10,8 @@
 //! reviewer, and answers for the branch as it was before and after `gh` ran: the branch, where
 //! it pulls from and pushes to, and its upstream's commit, which together say which pull request
 //! it has. One during which any of that moved is taken again, and one for another branch than
-//! the window follows is kept for that branch; one naming a pull request the branch does not
-//! pull fails, as `gh` resolves it the same way when asked again.
+//! the window follows is kept for that branch; one naming a pull request of neither the branch it
+//! pulls nor one of its name fails, as `gh` resolves it the same way when asked again.
 //! A failure keeps the pull request last found for the branch, shown as stale, and the next
 //! lookup waits longer each time.
 //! A repository where no lookup can run, without a remote, without `gh` or with `gh` not logged

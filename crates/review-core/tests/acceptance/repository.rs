@@ -559,6 +559,22 @@ mod pull_requests {
         Ok(())
     }
 
+    /// A branch that follows `main` and is pushed under its own name, as after `git switch -c
+    /// feature origin/main` and a push without `-u`, has the pull request of its own name.
+    #[gtest]
+    fn a_branch_that_follows_main_has_the_pull_request_it_was_pushed_for() -> eyre::Result<()> {
+        let test = feature_repo()?;
+        test.git(&["config", "branch.feature.remote", "origin"])?;
+        test.git(&["config", "branch.feature.merge", "refs/heads/main"])?;
+        let scratch = tempfile::tempdir()?;
+        let mut repo = Repo::discover(test.path())?;
+        answering_gh(&mut repo, scratch.path(), "feature")?;
+        let found = github::for_checkout(&repo, Duration::from_secs(30))?
+            .ok_or_else(|| eyre::eyre!("HEAD is on a branch"))?;
+        expect_that!(found.pull_request.map(|found| found.number), some(eq(7)));
+        Ok(())
+    }
+
     /// A branch renamed after its pull request was opened keeps it: it still pulls the branch
     /// the pull request is from.
     #[gtest]

@@ -20904,9 +20904,37 @@ fn a_checkout_detached_and_back_while_the_review_opens_is_looked_up() {
     assert_eq!(header(host.model()), REBASED);
 }
 
-/// A pull request `gh` resolves elsewhere than the branch pulls, as for a branch that pulls
-/// `main` and pushes `topic`, is no race to take again at once: the review opens on the
-/// default branch, saying the pull request's base is unavailable.
+/// A branch that follows `main` and is pushed under its own name has its pull request, which
+/// another branch that follows `main` too does not take over.
+#[cfg(unix)]
+#[test]
+fn branches_that_follow_main_have_their_own_pull_requests() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, repo) = stacked_checkout(dir.path(), false, "feat/a");
+    git_in(&repo, &["branch", "--quiet", "-u", "origin/main"]);
+    show_opened(&mut host);
+    host.settle();
+    assert_eq!(header(host.model()), "#7 feat/b → origin/feat/a");
+
+    git_in(
+        &repo,
+        &[
+            "checkout",
+            "--quiet",
+            "-b",
+            "feat/c",
+            "--track",
+            "origin/main",
+        ],
+    );
+    host.update(Model::changed);
+    host.settle();
+    assert_eq!(header(host.model()), "feat/c → origin/main");
+}
+
+/// A pull request `gh` finds for neither the branch pulled nor the local one's name, as for a
+/// branch that a refspec pushes to `topic`, is no race to take again at once: the review opens
+/// on the default branch, saying the pull request's base is unavailable.
 #[cfg(unix)]
 #[test]
 fn a_pull_request_of_another_head_opens_on_the_default_branch() {
