@@ -31,9 +31,8 @@ const LOADING: &str = "Not marked: still loading";
 /// The refusal of a mark on the tree cursor's node while another's diff shows.
 const NOT_SHOWN: &str = "Not marked: its diff is not shown";
 
-/// What Space says when it first shows the change it is on, which was folded or shows only in
-/// the diff, instead of approving what the reviewer had not seen.
-const SHOWN_FIRST: &str = "Not marked yet: press again";
+/// The refusal of a mark on a repeat of a key held down.
+const HELD: &str = "Not marked: key held down";
 
 /// Said where every hunk still to review is folded, which no key that goes to one finds.
 pub(super) const FOLDED_LEFT: &str = "Folded hunks left to review";
@@ -209,13 +208,11 @@ impl Model {
             return;
         }
         let frame = self.presented_frame.clone();
-        let aim = frame.as_ref().and_then(|frame| frame.aim());
-        if let Some(why) = self.held_refusal(aim) {
-            self.refuse(why);
+        if self.key_repeats() {
+            self.refuse(HELD);
             return;
         }
         if let Some(why) = self.refusal() {
-            self.revealed();
             self.refuse(why);
             return;
         }
@@ -225,20 +222,8 @@ impl Model {
         };
         let target = match &frame.review {
             Ok(target) => target,
-            Err(refusal) => {
-                self.revealed();
-                if let Some(hunk) = &refusal.reveal
-                    && self.shown == frame.shown
-                    && self.mode == Mode::Diff
-                    && self.rows.hunk_like(hunk).is_some()
-                {
-                    self.go_to(super::cursor::On::Hunk(hunk.clone()));
-                    self.reveal_hunk();
-                }
-                if refusal.text {
-                    self.refused_to_text(&frame);
-                }
-                self.refuse(&refusal.message);
+            Err(why) => {
+                self.refuse(why);
                 return;
             }
         };
@@ -248,24 +233,11 @@ impl Model {
         let still_selected = frame.mode == self.mode
             && frame.accepts_diff(self)
             && frame.hunk() == self.frame_hunk();
-        if toward == MarkVerdict::Accepted {
-            match &target.accept {
-                super::presented::Accept::Show(hunk) => {
-                    // No repeat of the key acts on what the press shows.
-                    self.revealed();
-                    if frame.accepts_buffer(self) && frame.accepts_diff(self) {
-                        self.show_in_diff(hunk);
-                    } else if frame.mode == Mode::Diff && frame.shown == self.shown {
-                        self.unfold_changes(hunk.unit);
-                    }
-                    return;
-                }
-                super::presented::Accept::Run(change) => {
-                    self.approve_change(snapshot, change.clone(), frame.mode, still_selected);
-                    return;
-                }
-                super::presented::Accept::Units => {}
-            }
+        if toward == MarkVerdict::Accepted
+            && let Some(change) = &target.change
+        {
+            self.approve_change(snapshot, change.clone(), frame.mode, still_selected);
+            return;
         }
         let units = target.units.clone();
         let verdict = match toward {
@@ -308,34 +280,6 @@ impl Model {
             Mode::Tree => None,
         }?;
         self.rows.hunks.get(hunk)
-    }
-
-    /// Space on a unit the reviewer folded whose changes since review show as hunks of their
-    /// own: unfolds it and selects its first change, so Space never approves changes it hides.
-    fn unfold_changes(&mut self, unit: UnitId) {
-        self.open_unit(unit);
-        self.pending_nav
-            .set_destination(Some(super::selected::Destination::Unit {
-                unit,
-                line: None,
-            }));
-        self.rebuild();
-        self.refuse(SHOWN_FIRST);
-    }
-
-    /// Space in the buffer on a hunk with lines the buffer does not show: leaves it for the
-    /// diff at the hunk, its code showing, where the next press approves it.
-    fn show_in_diff(&mut self, hunk: &rows::Hunk) {
-        self.enter_mode(Mode::Diff);
-        self.go_to(super::cursor::On::Hunk(hunk.clone()));
-        // The rows may show the hunk folded or as a generated file's rule, so none shows until
-        // its code is laid out.
-        self.clear_selected_rows();
-        self.show_code(
-            hunk.unit,
-            super::selected::Destination::AtOnce(hunk.clone()),
-        );
-        self.refuse(SHOWN_FIRST);
     }
 
     /// Queues the approval of `change` as the shown revision has it.
@@ -386,11 +330,8 @@ impl Model {
             self.refuse("Not marked: quitting");
             return;
         }
-        // The batch acts on every file at once, so it takes a fresh press each time: no repeat
-        // of its key acts, whatever it shows. It reads the held flag alone, since resolving
-        // what the selection marks can scan a large folder.
-        if self.input.is_some_and(|input| input.held) {
-            self.refuse("Not marked: key held down");
+        if self.key_repeats() {
+            self.refuse(HELD);
             return;
         }
         if let Some(why) = self.refusal() {

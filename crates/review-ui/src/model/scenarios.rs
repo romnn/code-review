@@ -1320,8 +1320,8 @@ fn caps_and_marks_follow_the_screen_rows() {
 
 /// A hunk whose header stands at its block's start, above unchanged lines before its code,
 /// shows by its code: in a viewport that shows only those lines, or only them and the header,
-/// no row is marked, Space approves nothing and shows the code instead, and once it shows, the
-/// next Space approves it; scrolled there by hand, the hunk is no longer selected.
+/// no row is marked, and Space approves it as it is the selected one; scrolled there by hand, the
+/// hunk is no longer selected.
 #[test]
 fn a_hunk_shows_by_its_code_not_its_header_or_context() {
     // A viewport five rows tall, shorter than the eight unchanged lines under the header.
@@ -1385,19 +1385,6 @@ fn a_hunk_shows_by_its_code_not_its_header_or_context() {
                 .iter()
                 .all(|shown| shown.bar(&palette).is_none_or(|bar| bar.cap == Cap::Only)),
             "no code of the hunk shows"
-        );
-        host.dispatch(Action::ToggleApprove);
-        let model = host.model();
-        assert!(model.pending.is_empty(), "{}", model.status());
-        assert!(model.status().contains("off screen"), "{}", model.status());
-        // Space showed its code, and the next one approves it.
-        host.review_frame();
-        let model = host.model();
-        let top = crate::scroll::whole_rows(model.diff_scroll.offset());
-        assert!(
-            model.hunk_rows[0]
-                .clone()
-                .any(|screen| (top..top + 5).contains(&screen))
         );
         host.dispatch(Action::ToggleApprove);
         assert!(host.model().pending.contains_key(&hunk.unit));

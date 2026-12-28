@@ -52,7 +52,6 @@ use review_core::{
 use super::buffer::Origin;
 use super::effects::{Because, Outcome, Subject};
 use super::engine::{Parts, Waiting};
-use super::guard::Aim;
 use super::pool::Lane;
 use super::present::{Anchor, RowKey, diff_anchor};
 use super::selected::BufferRestore;
@@ -1363,16 +1362,6 @@ impl Model {
             let unit = moved.any(key.unit().index()).map(|index| view.id(index));
             (key, unit)
         });
-        // A review key held on the old snapshot goes on acting on what it began on, there too.
-        if let Some(press) = &mut self.press {
-            press.target = press.target.take().and_then(|(shown, aim)| {
-                if shown + 1 == self.shown {
-                    carried_aim(aim, old, view, moved).map(|aim| (self.shown, aim))
-                } else {
-                    Some((shown, aim))
-                }
-            });
-        }
         // Outside the tree, its cursor stays on the file that shows, or on the folder whose
         // diff shows.
         if self.mode != Mode::Tree
@@ -1813,24 +1802,6 @@ fn carried_change(
         carried.new.start = (carried.new.start + to).saturating_sub(from);
     }
     Some(carried)
-}
-
-/// What a review key acted on in the snapshot `old` as the snapshot `new` has it: only along
-/// unchanged links, since anything else is new under the key.
-fn carried_aim(
-    aim: Aim,
-    old: Option<&RevisionView<'_>>,
-    new: &RevisionView<'_>,
-    moved: &Moved,
-) -> Option<Aim> {
-    match aim {
-        Aim::Change(change) => carried_change(&change, old, new, moved).map(Aim::Change),
-        Aim::Units(units) => units
-            .iter()
-            .map(|unit| Some(new.id(moved.unchanged(unit.index())?)))
-            .collect::<Option<_>>()
-            .map(Aim::Units),
-    }
 }
 
 /// The correspondence from the old snapshot to the new one, by unit index: where a whole unit

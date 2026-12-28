@@ -31,13 +31,12 @@ of approved in several, such as Rosé Pine and Nightfox.
   capped on its own. A fold row is its unit's one row, and a move's row is a row of the hunk it
   belongs to. Side by side, a paired row has one bar.
 - **A hunk is on screen when its code is** (`Model::hunk_rows`, the rows that carry it from its
-  code's first to its last, a fold row its one row): Space refuses a hunk of which the viewport
-  shows only context or a header standing apart above it, and shows its code instead, the
-  reading line selects no hunk there, and a key that goes to a hunk shows its code. So Space
-  never marks a hunk with none of its marked rows in view.
+  code's first to its last, a fold row its one row): where the viewport shows only context or a
+  header standing apart above it, the reading line selects no hunk, and a key that goes to a hunk
+  shows its code.
 - **A data view's selected entry has a plain bar,** neutral and uncapped, since an entry is no
-  extent of Space's: Space approves every change the view shows whole, which its hint in the
-  bottom bar says (`approve shown changes`).
+  extent of Space's: Space approves every change the view shows whole, or a lockfile's packages
+  all together, which its hint in the bottom bar says (`approve shown changes`, `approve file`).
 - **A row approved automatically shows `A` beside its bar,** on every row of a hunk whose state
   is approved automatically, a mark still saving included, since such a hunk shares the green of
   one the reviewer approved. Reopening it takes the `A` away while its lines keep the `≈` of the

@@ -1474,20 +1474,22 @@ mod tests {
         });
         frame(cx, handle);
         frame(cx, handle);
-        cx.update(|cx| {
+        let units = cx.update(|cx| {
             window
                 .update(cx, |app, _, _| {
                     assert_eq!(app.mode, Mode::Diff);
                     assert!(app.hunk().is_some());
+                    app.hunk_units()
                 })
-                .unwrap();
+                .unwrap()
         });
         cx.simulate_window_resize(handle, size(px(1000.), px(10_000.)));
         cx.dispatch_keystroke(handle, Keystroke::parse("space").unwrap());
         cx.update(|cx| {
             window
                 .update(cx, |app, _, _| {
-                    assert!(app.pending.is_empty(), "the enlarged view did not present");
+                    let marked: Vec<_> = app.pending.keys().copied().collect();
+                    assert_eq!(marked, units, "the hunk selected off screen");
                 })
                 .unwrap();
         });

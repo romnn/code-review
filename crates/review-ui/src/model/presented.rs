@@ -6,7 +6,6 @@ use std::sync::Arc;
 use review_core::tree::NodeKind;
 use review_core::{MarkVerdict, ShownRun, UnitId};
 
-use super::guard::Aim;
 use super::picker::Results;
 use super::preview::Opening;
 use super::{Field, Mode, Model, Overlay};
@@ -15,11 +14,9 @@ use crate::rows::{Fold, Hunk, Layout, Link};
 use crate::state::{self, Mark, Snapshot};
 use crate::text::{Selection, TextPos};
 
-/// What a front end drew: the rows of the code panes and the picker, and the messages.
+/// What a front end drew: the lines of the buffer, the rows of the picker, and the messages.
 #[derive(Default)]
 pub struct FrameCoverage {
-    /// Screen rows of the diff, including wrapped pieces.
-    pub diff: Range<usize>,
     /// Lines of the whole-file buffer.
     pub buffer: Range<usize>,
     /// Picker result rows.
@@ -62,7 +59,7 @@ pub struct PresentedFrame {
     pub(super) shown: u64,
     pub(super) mode: Mode,
     pub(super) snapshot: Option<Snapshot>,
-    pub(super) review: Result<ReviewTarget, Refusal>,
+    pub(super) review: Result<ReviewTarget, String>,
     pub(super) committed: Result<Mark, String>,
     pub(super) focus: KeyFocus,
     /// How far the frame showed the messages, which the next input answers.
@@ -93,8 +90,6 @@ pub struct PresentedFrame {
     pub(super) filter: Option<u64>,
     open_buffer: Result<BufferAction, String>,
     pub(super) picker: Option<PickerTarget>,
-    #[cfg(test)]
-    pub(super) coverage: Range<usize>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -133,57 +128,14 @@ enum BufferAction {
     },
 }
 
-/// What Space does, as the frame it was pressed on decides it.
-pub(super) enum Accept {
-    /// Approves the units, or takes their approval back.
-    Units,
-    /// Approves one change of a unit.
-    Run(ShownRun),
-    /// Approves nothing yet: the frame hides lines of the hunk, so it shows in the diff first.
-    Show(Hunk),
-}
-
 pub(super) struct ReviewTarget {
     pub(super) units: Vec<UnitId>,
-    pub(super) accept: Accept,
+    /// The change since a review that Space approves on its own, in place of the units.
+    pub(super) change: Option<ShownRun>,
     pub(super) approve: MarkVerdict,
     pub(super) flag: MarkVerdict,
     pub(super) data: bool,
     pub(super) text_only: usize,
-}
-
-impl ReviewTarget {
-    pub(super) fn aim(&self) -> Option<Aim> {
-        if self.data {
-            return None;
-        }
-        Some(match &self.accept {
-            Accept::Run(change)
-            | Accept::Show(Hunk {
-                change: Some(change),
-                ..
-            }) => Aim::Change(change.clone()),
-            Accept::Show(_) | Accept::Units => Aim::Units(self.units.clone()),
-        })
-    }
-}
-
-pub(super) struct Refusal {
-    pub(super) message: String,
-    pub(super) reveal: Option<Hunk>,
-    /// Whether the refusal shows the text of the data view it refuses to mark from, where the
-    /// review keys mark.
-    pub(super) text: bool,
-}
-
-impl From<String> for Refusal {
-    fn from(message: String) -> Self {
-        Self {
-            message,
-            reveal: None,
-            text: false,
-        }
-    }
 }
 
 impl PresentedFrame {
@@ -192,10 +144,6 @@ impl PresentedFrame {
         if self.focus.field_identity() == Some((field, id)) {
             self.copy = Some(text);
         }
-    }
-
-    pub(super) fn aim(&self) -> Option<(u64, Aim)> {
-        Some((self.shown, self.review.as_ref().ok()?.aim()?))
     }
 
     pub(super) fn buffer_return(&self) -> Option<&Hunk> {
@@ -356,8 +304,6 @@ impl Model {
                 selected: (!picker.searching && coverage.picker.contains(&picker.selected))
                     .then_some(picker.selected),
             }),
-            #[cfg(test)]
-            coverage: coverage.diff.clone(),
         }
     }
 
@@ -390,15 +336,12 @@ impl Model {
         }
     }
 
-    fn frame_review(&self, coverage: &FrameCoverage) -> Result<ReviewTarget, Refusal> {
+    fn frame_review(&self, coverage: &FrameCoverage) -> Result<ReviewTarget, String> {
         if self.overlay.is_some() {
-            return Err("Nothing here to review".to_owned().into());
+            return Err("Nothing here to review".to_owned());
         }
         if let Some(why) = self.data_refusal() {
-            return Err(why.into());
-        }
-        if let Some(refusal) = self.packages_refusal() {
-            return Err(refusal);
+            return Err(why);
         }
         if self.snapshot.is_some()
             && self.mode == Mode::Diff
@@ -406,74 +349,35 @@ impl Model {
             && self.installed_view().is_some()
             && self.hunk().is_none()
         {
-            return Err("Not marked: no hunk selected".to_owned().into());
+            return Err("Not marked: no hunk selected".to_owned());
         }
         let units = self.review_target()?;
-        let hunk = self.frame_hunk();
-        if self.mode == Mode::Diff
-            && !self.shows_data()
-            && let Some(hunk) = hunk
-            && !self
-                .hunk()
-                .is_some_and(|index| self.hunk_intersects(index, &coverage.diff))
-        {
-            return Err(Refusal {
-                message: "Not marked: it was off screen".to_owned(),
-                reveal: Some(hunk.clone()),
-                text: false,
-            });
-        }
         if self.mode == Mode::Buffer
             && !self
                 .buffer
                 .as_ref()
                 .is_some_and(|buffer| coverage.buffer.contains(&buffer.cursor.row))
         {
-            return Err("Not marked: the cursor is off screen".to_owned().into());
+            return Err("Not marked: the cursor is off screen".to_owned());
         }
         let Some(view) = self.view() else {
-            return Err("Nothing here to review".to_owned().into());
+            return Err("Nothing here to review".to_owned());
         };
         let badges = state::badges(&view, &units, &self.pending);
-        let approve = state::toggled(&badges, MarkVerdict::Accepted);
-        let accept = hunk.map_or(Accept::Units, |hunk| {
-            // The buffer shows the new version only.
-            let removal_hidden = self.mode == Mode::Buffer && hunk.removes_lines(&view);
-            match &hunk.change {
-                Some(_) if removal_hidden => Accept::Show(hunk.clone()),
-                Some(change) => Accept::Run(change.clone()),
-                // Folded, the unit hides its changes since it was reviewed.
-                None if crate::rows::shows_changes_apart(&view, hunk.unit) => {
-                    Accept::Show(hunk.clone())
-                }
-                None if removal_hidden && approve == MarkVerdict::Accepted => {
-                    Accept::Show(hunk.clone())
-                }
-                None => Accept::Units,
-            }
+        let text_only = self.rows.data.as_ref().map_or(0, |data| {
+            let left = data
+                .text_only
+                .iter()
+                .filter(|&&unit| self.unit_open(Some(&view), unit));
+            left.count()
         });
         Ok(ReviewTarget {
             units,
-            accept,
-            approve,
+            change: self.frame_hunk().and_then(|hunk| hunk.change.clone()),
+            approve: state::toggled(&badges, MarkVerdict::Accepted),
             flag: state::toggled(&badges, MarkVerdict::Flagged),
             data: self.shows_data(),
-            text_only: self.rows.data.as_ref().map_or(0, |data| {
-                let open = data
-                    .text_only
-                    .iter()
-                    .filter(|&&unit| self.unit_open(Some(&view), unit));
-                open.count()
-            }),
-        })
-    }
-
-    pub(super) fn hunk_intersects(&self, hunk: usize, coverage: &Range<usize>) -> bool {
-        self.hunk_rows.get(hunk).is_some_and(|rows| {
-            !rows.is_empty()
-                && !coverage.is_empty()
-                && rows.start < coverage.end
-                && rows.end > coverage.start
+            text_only,
         })
     }
 

@@ -36,8 +36,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use review_core::structure::{
-    DataFormat, LockfileDiff, PackageChange, StructuralDiff, diff_cargo_lock, diff_json, diff_toml,
-    diff_yaml,
+    DataFormat, LockfileDiff, StructuralDiff, diff_cargo_lock, diff_json, diff_toml, diff_yaml,
 };
 use review_core::syntax::Language;
 use review_core::{Changes, LineBytes, Review, RevisionView, Side, Standing, UnitId, UnitsShown};
@@ -45,7 +44,6 @@ use review_core::{Changes, LineBytes, Review, RevisionView, Side, Standing, Unit
 use super::compare::{Pair, Running, read};
 use super::effects::{Because, Outcome, Subject};
 use super::pool::Lane;
-use super::presented::Refusal;
 use super::{Mode, Model};
 use crate::images::Encoded;
 use crate::rows::{self, DataEntry, DataShows, DataStop, DataView, EntryKind, Spot, TextOnly};
@@ -250,8 +248,8 @@ impl Model {
         self.rows.data.is_some()
     }
 
-    /// Whether the diff shows a lockfile's packages, which mark nothing.
-    pub(super) fn shows_packages(&self) -> bool {
+    /// Whether the diff shows a lockfile's packages, on which the review keys mark the whole file.
+    pub(crate) fn shows_packages(&self) -> bool {
         self.shows_data() && matches!(self.data.shown(), Some(Structured::Packages(_)))
     }
 
@@ -485,6 +483,7 @@ impl Model {
             }
             Structured::Packages(lockfile) => DataShows::Packages {
                 lockfile: Arc::clone(lockfile),
+                whole: view.units_of_file(path),
                 outside: view.units_changing_outside(
                     path,
                     &lockfile.old_listed,
@@ -741,8 +740,7 @@ impl Model {
         self.rebuild_in_place();
     }
 
-    /// Shows the text at the hunk of the selected entry; the press revealed it, so no repeat
-    /// of a held review key marks it.
+    /// Shows the text at the hunk of the selected entry.
     ///
     /// The hunk is the first unit that deletes or inserts a key of a reorder or a moved
     /// member's key, else the first that changes a reordered key's line or the lines of what
@@ -760,7 +758,7 @@ impl Model {
         let compared = match self.data.shown().cloned() {
             Some(Structured::Entries(compared)) => compared,
             Some(Structured::Packages(lockfile)) => {
-                self.show_package_text(&path, selected, &lockfile.packages);
+                self.show_package_text(&path, selected, &lockfile);
                 return;
             }
             Some(Structured::Fallback(_)) | None => return,
@@ -824,13 +822,13 @@ impl Model {
     /// changed of the selected package, its members that differ or the record only one version
     /// has, in the new version and then in the old one, which alone has a removed package; past
     /// the packages, at the first hunk that changes the lockfile outside them.
-    fn show_package_text(&mut self, path: &str, selected: usize, changes: &[PackageChange]) {
-        let Some(change) = changes.get(selected) else {
-            let outside = self
-                .rows
-                .data
-                .as_ref()
-                .and_then(|data| data.text_only.first().copied());
+    fn show_package_text(&mut self, path: &str, selected: usize, lockfile: &LockfileDiff) {
+        let Some(change) = lockfile.packages.get(selected) else {
+            let outside = self.laid_out().and_then(|laid| {
+                let (old, new) = (&lockfile.old_listed, &lockfile.new_listed);
+                let units = laid.source()?.units_changing_outside(path, old, new);
+                units.first().copied()
+            });
             if let Some(unit) = outside {
                 self.show_text_at(path, unit, None);
             }
@@ -862,34 +860,6 @@ impl Model {
             None => super::selected::Destination::Unit { unit, line: None },
         };
         self.show_code(unit, destination);
-        self.revealed();
-    }
-
-    /// Why the review keys mark nothing on a lockfile's packages, which leave every package's
-    /// checksum and dependencies folded: the refusal shows the text instead, where the keys
-    /// mark.
-    pub(super) fn packages_refusal(&self) -> Option<Refusal> {
-        self.shows_packages().then(|| Refusal {
-            message: "Not marked: review the text".to_owned(),
-            reveal: None,
-            text: true,
-        })
-    }
-
-    /// Shows the text of the data view a review key refused to mark from: in the diff at the
-    /// selected entry, as Enter does, and from the files where the text was left, as `d` does,
-    /// since the files' keys mark the whole file.
-    pub(super) fn refused_to_text(&mut self, frame: &super::PresentedFrame) {
-        if frame.shown != self.shown
-            || frame.layout_generation != self.layout_generation
-            || !self.shows_data()
-        {
-            return;
-        }
-        match frame.data_entry {
-            Some(entry) if frame.mode == Mode::Diff => self.jump_to_text(entry),
-            _ => self.toggle_data(),
-        }
     }
 
     /// Why no mark is taken in a review buffer while its file's diff shows the data: the
@@ -902,7 +872,7 @@ impl Model {
     /// Why `gA` approves nothing while a data view shows: it would approve the units the view
     /// lists as needing the text.
     pub(super) fn committed_refusal(&self) -> Option<String> {
-        self.shows_data()
+        (self.shows_data() && !self.shows_packages())
             .then(|| "Not marked: review the text".to_owned())
     }
 }

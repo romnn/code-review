@@ -4,8 +4,8 @@
 
 ## Context
 
-[ADR 11](0011-a-held-review-key-acts-only-on-what-its-press-began-on.md) makes a review key that
-repeats act only on what its press began on, where the front end tells a repeat from a press.
+[ADR 11](0011-a-review-key-marks-once-per-press.md) makes a review key mark
+once per press, where the front end tells a repeat from a press.
 A terminal inside tmux sends a held key's repeats as the same bytes as taps. The kitty keyboard
 protocol's event types tell them apart where a terminal speaks them, with every key reported as
 an escape code, since otherwise a key that types text still comes as plain bytes. The reviewer

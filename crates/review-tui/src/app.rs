@@ -1319,7 +1319,6 @@ impl App {
         let frame = self
             .model()
             .frame_targets(&review_ui::model::FrameCoverage {
-                diff: drawn.diff,
                 buffer,
                 picker,
                 said: drawn.said,
@@ -1706,14 +1705,6 @@ mod tests {
         app.update(|model| model.dispatch(Action::FocusDiff));
         settle(&mut app, &receiver, &mut screen);
 
-        app.update(|model| {
-            model.dispatch(Action::LastHunk);
-            model.diff_scroll.stop();
-            model.diff_scroll.jump(0.);
-        });
-        app.render(&mut screen).unwrap();
-        let hunk = app.model().hunk().unwrap();
-        assert!(app.model().hunk_rows[hunk].start >= usize::from(app.panes.unwrap().list.height));
         let failure = Rc::new(Cell::new(Failure::None));
         let backend = CrosstermBackend::new(Output {
             failure: Rc::clone(&failure),
@@ -1731,15 +1722,14 @@ mod tests {
         for failed in [Failure::Flush, Failure::End] {
             failure.set(failed);
             assert!(crate::terminal::draw(&mut terminal, &mut app).is_err());
-            app.update(|model| model.key(Action::ToggleApprove, false));
+            app.update(|model| model.key(Action::ToggleBuffer, false));
             assert_eq!(app.model().mode, Mode::Buffer);
         }
 
-        // Space acts on the buffer once a frame showed it: the hunk replaces lines, so it goes
-        // to the diff.
+        // The key that opened the buffer closes it once a frame showed it.
         failure.set(Failure::None);
         crate::terminal::draw(&mut terminal, &mut app).unwrap();
-        app.update(|model| model.key(Action::ToggleApprove, false));
+        app.update(|model| model.key(Action::ToggleBuffer, false));
         assert_eq!(app.model().mode, Mode::Diff);
     }
 

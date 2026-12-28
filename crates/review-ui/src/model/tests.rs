@@ -331,7 +331,8 @@ pub(super) fn layout_frame(model: &mut Model, geometry: Geometry, now: Instant) 
     running
 }
 
-fn present_at_scroll_offset(model: &mut Model) {
+/// The screen rows of the diff that a front end draws now.
+fn drawn_rows(model: &Model) -> std::ops::Range<usize> {
     let offset = model.diff_scroll.offset();
     let height = model.grid().viewports.of(List::Diff).unwrap_or_default();
     let first = scroll::whole_rows(offset);
@@ -340,11 +341,20 @@ fn present_at_scroll_offset(model: &mut Model) {
         FrontEnd::Window => scroll::whole_rows((offset + height).ceil()),
     }
     .min(model.rows.screen_len());
-    let painted = if model.list_shown(List::Diff) {
+    if model.list_shown(List::Diff) {
         first.min(end)..end
     } else {
         0..0
-    };
+    }
+}
+
+/// Whether a front end draws any of hunk `hunk`'s rows now.
+fn hunk_drawn(model: &Model, hunk: usize) -> bool {
+    let (rows, drawn) = (&model.hunk_rows[hunk], drawn_rows(model));
+    !rows.is_empty() && !drawn.is_empty() && rows.start < drawn.end && rows.end > drawn.start
+}
+
+fn present_at_scroll_offset(model: &mut Model) {
     let buffer = scroll::whole_rows(model.buffer_scroll.offset());
     let height = scroll::whole_rows(model.grid().viewports.of(List::Buffer).unwrap_or_default());
     let picker = model.list_scroll(List::Picker).map_or(0..0, |list| {
@@ -353,7 +363,6 @@ fn present_at_scroll_offset(model: &mut Model) {
         first..first + scroll::whole_rows(height)
     });
     model.present(model.frame_targets(&super::FrameCoverage {
-        diff: painted,
         buffer: buffer..buffer + height,
         picker,
         said: model.said_count(),
@@ -8492,7 +8501,6 @@ fn a_key_held_across_a_change_never_marks_it() {
     edit_and_capture(&mut host, &repo, "uno", "two");
     host.dispatch(Action::FirstHunk);
     host.review_frame();
-    host.update(Model::hold);
     edit_and_capture(&mut host, &repo, "tres", "two");
     host.key(Action::ToggleApprove, true);
     assert!(
@@ -13547,10 +13555,7 @@ fn frame_boundary_drag_then_mark_uses_the_shown_selection() {
     host.dispatch(Action::FirstHunk);
     folder_match_frame(&mut host);
     let model = host.model();
-    assert!(
-        model.hunk_intersects(1, &model.presented_frame.as_ref().unwrap().coverage),
-        "the next hunk is already on screen"
-    );
+    assert!(hunk_drawn(model, 1), "the next hunk is already on screen");
     let unit = model.rows.hunks[0].unit;
     let next = scroll::rows(model.hunk_rows[1].start);
     host.update(|model| model.drag_list_to(List::Diff, next));
@@ -13803,14 +13808,18 @@ fn frame_boundary_cached_data_marks_the_shown_text_hunk() {
 }
 
 #[test]
-fn frame_boundary_buffer_cannot_mark_an_offscreen_diff_hunk() {
+fn frame_boundary_space_after_the_buffer_key_marks_the_hunk_the_diff_showed() {
     let dir = tempfile::tempdir().unwrap();
     let (mut host, _) = folder_match_host(dir.path());
     find_folder_match(&mut host);
+    let unit = host.model().hunk_units()[0];
     host.key(Action::ToggleBuffer, false);
     assert_eq!(host.model().mode, Mode::Buffer);
     host.key(Action::ToggleApprove, false);
-    assert!(host.model().pending.is_empty());
+    assert_eq!(
+        host.model().pending,
+        HashMap::from([(unit, MarkVerdict::Accepted)])
+    );
 }
 
 #[test]
@@ -14065,7 +14074,7 @@ fn a_folder_match_opens_its_own_file() {
 }
 
 #[test]
-fn a_folder_match_marks_only_after_its_hunk_is_drawn() {
+fn a_review_key_marks_the_hunk_beside_a_folder_match_at_once() {
     for front_end in [FrontEnd::Terminal, FrontEnd::Window] {
         let dir = tempfile::tempdir().unwrap();
         let (mut host, _) = folder_match_host(dir.path());
@@ -14082,52 +14091,15 @@ fn a_folder_match_marks_only_after_its_hunk_is_drawn() {
             folder_match_frame(&mut host);
             let unit = host.model().hunk_units()[0];
             host.key(action, false);
-            assert!(
-                host.model().pending.is_empty(),
-                "{front_end:?} {action:?} reveals"
+            assert_eq!(
+                host.model().pending,
+                HashMap::from([(unit, verdict)]),
+                "{front_end:?}"
             );
-            host.key(action, false);
-            assert!(
-                host.model().pending.is_empty(),
-                "{front_end:?} {action:?} before draw"
-            );
-            folder_match_frame(&mut host);
-            host.key(action, false);
-            assert_eq!(host.model().pending, HashMap::from([(unit, verdict)]));
             host.settle();
             folder_match_frame(&mut host);
         }
     }
-}
-
-#[test]
-fn a_fractional_terminal_offset_does_not_mark_the_row_below_the_paint() {
-    let dir = tempfile::tempdir().unwrap();
-    let (mut host, _) = folder_match_host(dir.path());
-    host.update(|model| model.settings.front_end = FrontEnd::Terminal);
-    find_folder_match(&mut host);
-    let model = host.model();
-    let hunk = model.hunk().unwrap();
-    let unit = model.hunk_units()[0];
-    let row = model.hunk_rows[hunk].start;
-    let height = model.grid().viewports.of(List::Diff).unwrap();
-    let offset = scroll::rows(row) - height + 0.5;
-    host.update(|model| model.diff_scroll.jump(offset));
-    host.review_frame();
-    assert_eq!(host.model().diff_scroll.offset(), offset);
-    assert_eq!(
-        host.model().presented_frame.as_ref().unwrap().coverage.end,
-        row
-    );
-
-    host.key(Action::ToggleApprove, false);
-    assert!(host.model().pending.is_empty());
-    host.review_frame();
-    host.key(Action::ToggleApprove, false);
-    assert_eq!(
-        host.model().pending,
-        HashMap::from([(unit, MarkVerdict::Accepted)])
-    );
 }
 
 #[test]
@@ -14171,10 +14143,7 @@ fn a_folder_match_survives_layout_and_density() {
     host.update(|model| layout_frame(model, almost_closed, Instant::now() + scroll::DURATION));
     let model = host.model();
     assert_folder_match(model);
-    assert!(
-        model.hunk_intersects(0, &model.presented_frame.as_ref().unwrap().coverage),
-        "the tail of a.rs is still visible"
-    );
+    assert!(hunk_drawn(model, 0), "the tail of a.rs is still visible");
     assert!(
         !scroll::shows(
             model.target().rows().unwrap(),
@@ -14235,10 +14204,7 @@ fn a_folder_match_steps_from_its_own_row() {
         folder_match_frame(&mut host);
         assert_eq!(host.model().hunk(), Some(hunk), "{action:?}");
         assert!(host.model().current_match().is_none());
-        assert!(host.model().hunk_intersects(
-            hunk,
-            &host.model().presented_frame.as_ref().unwrap().coverage
-        ));
+        assert!(hunk_drawn(host.model(), hunk));
     }
 }
 
@@ -14265,10 +14231,7 @@ fn a_folder_match_follows_only_manual_scroll_and_escape_returns_to_it() {
     let sliver = scroll::rows(host.model().hunk_rows[0].end) - 0.5;
     host.update(|model| model.drag_list_to(List::Diff, sliver));
     folder_match_frame(&mut host);
-    assert!(
-        host.model()
-            .hunk_intersects(0, &host.model().presented_frame.as_ref().unwrap().coverage)
-    );
+    assert!(hunk_drawn(host.model(), 0));
     assert_eq!(hunk_file(host.model()), "src/b.rs");
     assert_eq!(host.model().hunk(), None);
     let change = scroll::rows(host.model().hunk_rows[1].start);
@@ -14359,15 +14322,10 @@ fn assert_folder_match_is_drawn(model: &Model) {
     assert_folder_match(model);
     let found = model.current_match().unwrap();
     let screen = model.rows.first_on_screen(found.row);
+    let drawn = drawn_rows(model);
     assert!(
-        model
-            .presented_frame
-            .as_ref()
-            .unwrap()
-            .coverage
-            .contains(&screen),
-        "the match at {screen} must be present in {:?}",
-        model.presented_frame.as_ref().unwrap().coverage
+        drawn.contains(&screen),
+        "the match at {screen} must be present in {drawn:?}"
     );
 }
 
@@ -14451,9 +14409,7 @@ fn a_folder_match_supersedes_a_waiting_unfold() {
     host.dispatch(Action::FirstHunk);
     folder_match_frame(&mut host);
     host.review_frame();
-    host.dispatch(Action::ToggleApprove);
-    assert!(host.model().pending.is_empty(), "unfolded, not approved");
-    assert_eq!(host.model().status(), "Not marked yet: press again");
+    host.dispatch(Action::ToggleFold);
     assert!(host.model().selected_layout.has_active());
     host.present_current();
     host.dispatch(Action::NextFile);
@@ -16732,8 +16688,7 @@ fn switching_views_keeps_the_selected_change() {
 }
 
 /// In the buffer, the review keys act on the change under the cursor, and on nothing on a line
-/// the same as reviewed between two changes, never on the whole unit. A change that replaces a
-/// line shows in the diff first, where the next press approves it alone.
+/// the same as reviewed between two changes, never on the whole unit.
 #[test]
 fn the_buffer_approves_only_the_change_under_the_cursor() {
     let dir = tempfile::tempdir().unwrap();
@@ -16758,12 +16713,7 @@ fn the_buffer_approves_only_the_change_under_the_cursor() {
     host.review_frame();
     host.dispatch(Action::ToggleApprove);
     host.settle();
-    assert_eq!(host.model().mode, Mode::Diff);
-    assert_eq!(run_lines(host.model()), [11, 41]);
-
-    host.review_frame();
-    host.dispatch(Action::ToggleApprove);
-    host.settle();
+    assert_eq!(host.model().mode, Mode::Buffer);
     assert_eq!(run_lines(host.model()), [11]);
 }
 
@@ -16798,86 +16748,76 @@ fn approve_in_buffer(host: &mut Host, row: usize) {
     host.dispatch(Action::ToggleApprove);
 }
 
-/// Space in the buffer approves a hunk only where the buffer shows all of it: one that replaces
-/// or removes lines shows in the diff first, unfolded, where the next press approves it.
+/// The first Space in the buffer approves the hunk its cursor is in, whether that adds, replaces
+/// or removes lines and even where the reviewer folded it, and the buffer stays; the next takes
+/// the approval back.
 #[test]
-fn the_buffer_approves_only_what_it_shows() {
+fn space_in_the_buffer_approves_at_once() {
     let dir = tempfile::tempdir().unwrap();
     let mut host = added_replaced_removed(dir.path(), "a.txt", 20, settings());
-
-    // Added lines are all there is to see.
-    approve_in_buffer(&mut host, 0);
-    host.settle();
-    assert_eq!(host.model().mode, Mode::Buffer);
-    assert_eq!(hunk_badges(host.model(), 0), [rows::Badge::Accepted]);
-    host.present_current();
-    host.dispatch(Action::ToggleBuffer);
-
-    // Replaced lines, then removed ones in a hunk the reviewer folded.
     host.update(|model| model.select_hunk_at_once(2));
     host.present_current();
     host.dispatch(Action::ToggleFold);
     host.settle();
-    for (hunk, row) in [(1, 21), (2, 42)] {
-        approve_in_buffer(&mut host, row);
-        host.settle();
-        let model = host.model();
-        assert_eq!(model.mode, Mode::Diff, "hunk {hunk}");
-        assert_eq!(model.hunk(), Some(hunk));
-        assert!(!model.rows.is_folded(model.rows.hunks[hunk].unit));
-        assert_eq!(hunk_badges(model, hunk), [rows::Badge::Unreviewed]);
-        assert_eq!(model.status(), "Not marked yet: press again");
-
-        host.review_frame();
-        host.dispatch(Action::ToggleApprove);
-        host.settle();
-        assert_eq!(hunk_badges(host.model(), hunk), [rows::Badge::Accepted]);
+    for wanted in [rows::Badge::Accepted, rows::Badge::Unreviewed] {
+        for (hunk, row) in [(0, 0), (1, 21), (2, 42)] {
+            approve_in_buffer(&mut host, row);
+            host.settle();
+            assert_eq!(host.model().mode, Mode::Buffer, "hunk {hunk}");
+            assert_eq!(hunk_badges(host.model(), hunk), [wanted], "hunk {hunk}");
+            host.present_current();
+            host.dispatch(Action::ToggleBuffer);
+        }
     }
-
-    // Taking an approval back approves nothing, so the buffer does it.
-    approve_in_buffer(&mut host, 21);
-    host.settle();
-    assert_eq!(host.model().mode, Mode::Buffer);
-    assert_eq!(hunk_badges(host.model(), 1), [rows::Badge::Unreviewed]);
 }
 
-/// While a long file is laid out for a hunk Space shows first, the diff shows nothing, so a press
-/// in between never approves the fold row it had.
+/// Approving the last open hunk at its end, taller than the screen and above an approved one the
+/// reviewer opened, leaves the row it folds to in view rather than the hunk that moves up.
 #[test]
-fn a_hunk_shown_first_shows_only_once_it_is_laid_out() {
+fn approving_a_tall_hunk_at_its_end_keeps_it_in_view() {
     let dir = tempfile::tempdir().unwrap();
-    let mut host = added_replaced_removed(dir.path(), "a.txt", 1_000, whole_file());
+    let same = "same\n".repeat(20);
+    let base = format!("{same}{same}");
+    let long = |label: &str| {
+        (0..100).fold(String::new(), |lines, line| {
+            lines + &format!("{label} {line}\n")
+        })
+    };
+    let head = format!("{}{same}{}{same}", long("first"), long("second"));
+    let (review, _repo) = worktree_review_of(dir.path(), &[("a.txt", &base)], &[("a.txt", &head)]);
+    let mut host = Host::open_with(review, settings());
+    host.update(|model| model.show_file("a.txt"));
+    host.settle();
+    host.dispatch(Action::FocusDiff);
+    host.update(|model| model.select_hunk_at_once(1));
+    host.review_frame();
+    host.dispatch(Action::ToggleApprove);
+    host.settle();
     host.update(|model| model.select_hunk_at_once(1));
     host.present_current();
     host.dispatch(Action::ToggleFold);
     host.settle();
-    approve_in_buffer(&mut host, 1_001);
-    assert_eq!(host.model().mode, Mode::Diff);
-    assert!(host.model().selected_layout.has_active());
-    host.present_current();
-    host.dispatch(Action::ToggleApprove);
-    assert_eq!(host.model().status(), "Not marked: still loading");
-    assert!(host.model().saves.is_empty() && !host.model().saving);
+    assert!(host.model().hunk_rows[1].len() >= 100, "opened again");
 
+    host.update(|model| {
+        model.select_hunk_at_once(0);
+        let end = scroll::rows(model.hunk_rows[0].end);
+        model.drag_list_to(List::Diff, end - 10.0);
+        model.go_to(cursor::On::Hunk(model.rows.hunks[0].clone()));
+    });
+    host.review_frame();
+    host.dispatch(Action::ToggleApprove);
     host.settle();
+    host.review_frame();
     let model = host.model();
-    assert_eq!((model.mode, model.hunk()), (Mode::Diff, Some(1)));
-    assert!(!model.rows.is_folded(model.rows.hunks[1].unit));
-    assert_eq!(hunk_badges(model, 1), [rows::Badge::Unreviewed]);
-    // No glide leads to it, on whose way its added lines would show before its removed ones.
-    let (offset, target) = (model.diff_scroll.offset(), model.diff_scroll.target());
-    assert!(
-        (offset - target).abs() < f64::EPSILON,
-        "{offset} → {target}"
-    );
-    let viewport = model.grid().viewports.diff;
-    assert!(scroll::shows(&model.hunk_rows[1], offset, viewport));
+    assert_eq!(model.hunk_rows[0].len(), 1, "approved, it folds");
+    assert!(hunk_drawn(model, 0));
 }
 
 /// Keys that come before the frame after `=` act on the frame before it: a fold leaves the
-/// buffer open, and a Space held since approves nothing in the diff it closed on.
+/// buffer open, and Space approves that frame's hunk.
 #[test]
-fn keys_right_after_the_buffer_key_neither_close_nor_approve() {
+fn keys_right_after_the_buffer_key_act_on_the_frame_before() {
     let dir = tempfile::tempdir().unwrap();
     let mut host = added_replaced_removed(dir.path(), "a.txt", 20, settings());
     host.update(|model| model.select_hunk_at_once(1));
@@ -16889,37 +16829,22 @@ fn keys_right_after_the_buffer_key_neither_close_nor_approve() {
 
     host.review_frame();
     host.dispatch(Action::ToggleBuffer);
-    host.key(Action::ToggleApprove, false);
+    host.dispatch(Action::ToggleApprove);
+    host.settle();
+    // A repeat takes nothing back.
     host.review_frame();
     host.key(Action::ToggleApprove, true);
-    assert_eq!(host.model().mode, Mode::Diff);
-    assert!(host.model().saves.is_empty() && !host.model().saving);
-}
-
-/// A generated file's change shows its code when Space shows it first, not the rule that
-/// stands for it.
-#[test]
-fn a_generated_hunk_shown_first_shows_its_code() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut host = added_replaced_removed(dir.path(), "page.snap", 20, settings());
-    let hidden = |host: &Host| {
-        let rows = host.model().rows.all_rows();
-        !rows
-            .iter()
-            .any(|row| matches!(row.kind(), rows::RowKind::Removed | rows::RowKind::Edited))
-    };
-    assert!(hidden(&host), "a rule stands for each change");
-    approve_in_buffer(&mut host, 21);
     host.settle();
-    assert_eq!(host.model().mode, Mode::Diff);
-    assert!(!hidden(&host));
-    assert_eq!(hunk_badges(host.model(), 1), [rows::Badge::Unreviewed]);
+    let model = host.model();
+    assert_eq!(model.mode, Mode::Diff);
+    let approved = |hunk| hunk_badges(model, hunk) == [rows::Badge::Accepted];
+    assert_eq!([0, 1, 2].map(approved), [false, true, false]);
 }
 
-/// Space on a buffer frame drawn while a change that replaces a line was being approved never
-/// approves it again, whatever became of the approval since.
+/// Space on a buffer frame drawn while a change was being approved leaves it approved and the
+/// other changes open, though the approval was saved since.
 #[test]
-fn a_buffer_frame_from_before_a_save_approves_nothing() {
+fn a_buffer_frame_from_before_a_save_approves_nothing_else() {
     let dir = tempfile::tempdir().unwrap();
     let mut host = accepted_then_edited(dir.path(), "a.rs", &[10, 40]);
     host.present_current();
@@ -16935,7 +16860,8 @@ fn a_buffer_frame_from_before_a_save_approves_nothing() {
     host.complete(saved);
     assert!(!host.model().saving);
     host.dispatch(Action::ToggleApprove);
-    assert!(host.model().saves.is_empty() && !host.model().saving);
+    host.settle();
+    assert_eq!(run_lines(host.model()), [41]);
 }
 
 /// Flagging a change since review flags the whole unit, which then shows whole as one hunk.
@@ -17168,10 +17094,9 @@ fn approving_a_units_last_change_keeps_the_code_on_screen() {
     assert!((after - before).abs() < 2.0, "{before} → {after}");
 }
 
-/// Space on a unit the reviewer folded never approves its changes since review unseen: it
-/// unfolds the unit at its first change.
+/// Space on a unit the reviewer folded approves it whole, its changes since review included.
 #[test]
-fn space_on_a_folded_unit_shows_its_changes() {
+fn space_on_a_folded_unit_approves_it_whole() {
     let dir = tempfile::tempdir().unwrap();
     let mut host = accepted_then_edited(dir.path(), "a.rs", &[10, 40]);
     host.dispatch(Action::FocusDiff);
@@ -17184,12 +17109,8 @@ fn space_on_a_folded_unit_shows_its_changes() {
     );
     host.review_frame();
     host.dispatch(Action::ToggleApprove);
-    assert!(host.model().saves.is_empty() && !host.model().saving);
-    assert_eq!(run_lines(host.model()), [11, 41]);
-    let model = host.model();
-    assert_eq!(model.rows.hunks[model.hunk().unwrap()].at(), Some(11));
-    assert!(model.pending.is_empty(), "unfolded, not approved");
-    assert_eq!(model.status(), "Not marked yet: press again");
+    host.settle();
+    assert_eq!(hunk_badges(host.model(), 0), [rows::Badge::Accepted]);
 }
 
 /// A change only reformatted since it was accepted counts as reviewed where formatting-only
@@ -17516,8 +17437,7 @@ fn space_j_space_before_a_save_approve_the_changes_each_sees() {
 }
 
 /// A recapture that moves a unit along an unchanged link keeps its selected change as itself,
-/// its lines moved with the unit, and a key held on it goes on acting on that change, never on
-/// the change that came to stand where it stood.
+/// its lines moved with the unit, never the change that came to stand where it stood.
 #[test]
 fn a_recapture_keeps_the_selected_change_as_itself() {
     let dir = tempfile::tempdir().unwrap();
@@ -17538,7 +17458,6 @@ fn a_recapture_keeps_the_selected_change_as_itself() {
     let selected = |host: &Host| host.model().rows.hunks[host.model().hunk().unwrap()].at();
     assert_eq!(selected(&host), Some(41));
     host.review_frame();
-    host.update(Model::hold);
 
     // Twenty lines that change nothing reviewed come above the header.
     let above = "// new\n".repeat(20);
@@ -17554,81 +17473,9 @@ fn a_recapture_keeps_the_selected_change_as_itself() {
     assert_eq!(selected(&host), Some(61), "the same change, moved");
 
     host.review_frame();
-    host.key(Action::ToggleApprove, true);
+    host.dispatch(Action::ToggleApprove);
     host.settle();
-    assert_eq!(
-        run_lines(host.model()),
-        [41, 81],
-        "the held key approved it"
-    );
-    host.key(Action::ToggleApprove, true);
-    host.settle();
-    assert_eq!(run_lines(host.model()), [41, 81], "and nothing after it");
-}
-
-/// A press that reveals what it acts on, by unfolding a unit, showing a hunk scrolled away or
-/// leaving the buffer for a change only the diff shows, never approves anything while it is
-/// held.
-#[test]
-fn repeats_after_a_reveal_approve_nothing() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut host = accepted_then_edited(dir.path(), "a.rs", &[10, 40]);
-    host.present_current();
-    host.dispatch(Action::FocusDiff);
-    host.present_current();
-    host.dispatch(Action::ToggleFold);
-    host.review_frame();
-    host.key(Action::ToggleApprove, false);
-    host.review_frame();
-    host.key(Action::ToggleApprove, true);
-    assert!(
-        host.model().saves.is_empty() && !host.model().saving,
-        "unfolded"
-    );
-
-    let dir = tempfile::tempdir().unwrap();
-    let mut host = Host::open_with(demo(dir.path()), whole_file());
-    host.update(|model| model.show_file("server.go"));
-    host.present_current();
-    host.dispatch(Action::FocusDiff);
-    lay_out(&mut host);
-    host.update(|model| {
-        model.drag_list_to(List::Diff, 1e6);
-        model.go_to(cursor::On::Hunk(model.rows.hunks[0].clone()));
-    });
-    host.review_frame();
-    host.key(Action::ToggleApprove, false);
-    assert!(
-        host.model().status().contains("off screen"),
-        "{}",
-        host.model().status()
-    );
-    host.review_frame();
-    host.key(Action::ToggleApprove, true);
-    assert!(
-        host.model().saves.is_empty() && !host.model().saving,
-        "scrolled to"
-    );
-
-    let dir = tempfile::tempdir().unwrap();
-    let mut host = edits_and_a_removal(dir.path());
-    host.present_current();
-    host.dispatch(Action::FocusDiff);
-    host.present_current();
-    host.dispatch(Action::NextHunk);
-    host.present_current();
-    host.dispatch(Action::NextHunk);
-    host.present_current();
-    host.dispatch(Action::ToggleBuffer);
-    host.review_frame();
-    host.key(Action::ToggleApprove, false);
-    assert_eq!(host.model().mode, Mode::Diff);
-    host.review_frame();
-    host.key(Action::ToggleApprove, true);
-    assert!(
-        host.model().saves.is_empty() && !host.model().saving,
-        "left the buffer"
-    );
+    assert_eq!(run_lines(host.model()), [41, 81]);
 }
 
 /// Coming back to a file, and switching the view on a change that only removes lines, which
@@ -17668,10 +17515,9 @@ fn edits_and_a_removal(dir: &Path) -> Host {
     accepted_then(dir, "a.rs", &first, &second)
 }
 
-/// Space in the buffer on a change that only removes lines, which the buffer cannot show,
-/// shows it in the diff rather than approving it.
+/// The first Space in the buffer approves a change that only removes lines too.
 #[test]
-fn space_on_a_removal_in_the_buffer_shows_it_in_the_diff() {
+fn space_on_a_removal_in_the_buffer_approves_it() {
     let dir = tempfile::tempdir().unwrap();
     let mut host = edits_and_a_removal(dir.path());
     host.present_current();
@@ -17685,15 +17531,13 @@ fn space_on_a_removal_in_the_buffer_shows_it_in_the_diff() {
     assert_eq!(host.model().buffer.as_ref().unwrap().cursor.row, 41);
     host.review_frame();
     host.dispatch(Action::ToggleApprove);
-    assert!(host.model().saves.is_empty() && !host.model().saving);
-    let model = host.model();
-    assert_eq!(model.mode, Mode::Diff);
-    assert_eq!(model.rows.hunks[model.hunk().unwrap()].at(), Some(41));
-    assert_eq!(model.status(), "Not marked yet: press again");
+    host.settle();
+    assert_eq!(host.model().mode, Mode::Buffer);
+    assert_eq!(run_lines(host.model()), [11, 26]);
 }
 
 /// The buffer's gutter marks only the open changes of a unit that shows them apart, the lines
-/// Space acts on; Space on a change that only removes lines shows it in the diff first.
+/// Space acts on.
 #[test]
 fn the_buffer_marks_only_the_open_changes() {
     let dir = tempfile::tempdir().unwrap();
@@ -21536,8 +21380,7 @@ fn the_data_view_marks_the_units_it_shows_whole() {
     assert_eq!(status_text(model), "1 hunk left in the text view");
 }
 
-/// Enter shows the text at the hunk of the selected entry, revealed, so a held review key
-/// marks nothing until it is pressed again.
+/// Enter shows the text at the hunk of the selected entry.
 #[test]
 fn enter_jumps_to_the_hunk_of_the_entry() {
     let dir = tempfile::tempdir().unwrap();
@@ -21573,13 +21416,6 @@ fn enter_jumps_to_the_hunk_of_the_entry() {
         "the hunk shows the reordered keys"
     );
     assert_eq!(status_text(model), "");
-    assert!(
-        host.model()
-            .press
-            .as_ref()
-            .is_none_or(|press| press.target.is_none()),
-        "no held key acts on what the jump revealed"
-    );
 }
 
 /// A `Cargo.lock` in which `tallow` moves a version and the lockfile's own version changes.
@@ -21696,7 +21532,7 @@ fn a_lockfile_lists_its_packages_in_either_view() {
                 moves: 0,
                 entry: 0,
                 pointer: None,
-                text_only: 1,
+                text_only: 0,
             }),
             "{view:?}"
         );
@@ -21812,57 +21648,27 @@ fn enter_on_the_hunks_outside_the_packages_shows_them() {
     assert!(marks_nothing(model, "Cargo.lock"));
 }
 
-/// A review key on a package marks nothing, since its checksum stays folded: it shows the
-/// package's text instead, its first hunk selected with its code shown, where the keys mark.
+/// The first Space on a lockfile's packages approves the whole file, from the diff as from the
+/// files, and the packages stay.
 #[test]
-fn a_review_key_on_a_package_shows_its_text() {
+fn space_on_a_lockfiles_packages_approves_the_file() {
     for view in VIEWS {
-        let dir = tempfile::tempdir().unwrap();
-        let mut host = lockfile_shown(lockfile_review(dir.path()), view);
-        act(&mut host, Action::ToggleApprove);
-        let model = host.model();
-        assert!(!model.shows_data(), "{view:?}: the text shows");
-        assert!(marks_nothing(model, "Cargo.lock"));
-        assert!(
-            selected_code(model).contains(&r#"version = "1.1.0""#.to_owned()),
-            "{view:?}: {:?}",
-            selected_code(model)
-        );
-        assert_eq!(status_text(model), "Not marked: review the text");
-
-        // Its hunk now marks as any other.
-        host.present_current();
-        host.dispatch(Action::ToggleApprove);
-        assert_eq!(host.model().pending.len(), 1, "{view:?}");
-    }
-}
-
-/// Space on a lockfile in the files, while its packages show, marks nothing in either view:
-/// it shows the text, where Space marks the whole file.
-#[test]
-fn space_on_a_lockfile_in_the_files_shows_its_text() {
-    for view in VIEWS {
-        let dir = tempfile::tempdir().unwrap();
-        let mut host = lockfile_shown(lockfile_review(dir.path()), view);
-        host.present_current();
-        host.dispatch(Action::FocusTree);
-        host.review_frame();
-        host.dispatch(Action::ToggleApprove);
-        host.settle();
-        lay_out(&mut host);
-        let model = host.model();
-        assert!(!model.shows_data(), "{view:?}: the text shows");
-        assert!(marks_nothing(model, "Cargo.lock"), "{view:?}");
-
-        host.present_current();
-        host.review_frame();
-        host.dispatch(Action::ToggleApprove);
-        let units = host.model().view().unwrap().units_of_file("Cargo.lock");
-        assert_eq!(
-            host.model().pending.len(),
-            units.len(),
-            "{view:?}: the whole file marks"
-        );
+        for from_files in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut host = lockfile_shown(lockfile_review(dir.path()), view);
+            if from_files {
+                host.present_current();
+                host.dispatch(Action::FocusTree);
+            }
+            host.review_frame();
+            host.dispatch(Action::ToggleApprove);
+            let model = host.model();
+            assert!(model.shows_data(), "{view:?}");
+            let units = model.view().unwrap().units_of_file("Cargo.lock");
+            assert_eq!(model.pending.len(), units.len(), "{view:?}");
+            assert_eq!(status_text(model), "");
+            assert!(crate::paint::bars::hint_available(model, "ToggleApprove"));
+        }
     }
 }
 
@@ -22045,7 +21851,7 @@ fn find_lands_on_a_package() {
             moves: 0,
             entry: 1,
             pointer: None,
-            text_only: 1,
+            text_only: 0,
         })
     );
 }

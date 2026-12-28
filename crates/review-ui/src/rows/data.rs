@@ -68,6 +68,8 @@ pub enum DataShows {
     Packages {
         /// The lockfile's changes.
         lockfile: Arc<LockfileDiff>,
+        /// The lockfile's units, which the review keys mark together.
+        whole: Vec<UnitId>,
         /// The units that change it outside these packages, in the file's order.
         outside: Vec<UnitId>,
     },
@@ -1068,10 +1070,15 @@ pub(super) fn lay_out(
             true
         }
         Some(DataView {
-            shows: DataShows::Packages { lockfile, outside },
+            shows:
+                DataShows::Packages {
+                    lockfile,
+                    whole,
+                    outside,
+                },
             ..
         }) => {
-            super::packages::lay_out(layout, file, unit, lockfile, outside);
+            super::packages::lay_out(layout, file, lockfile, whole, outside);
             true
         }
         // The text stays reviewable, under why it shows instead of the data.

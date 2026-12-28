@@ -754,7 +754,7 @@ expect "path":"src/util.rs","kind":"File","change":"M","progress":"Open"
 key escape
 
 # A match in unchanged code selects the hunk around it; scrolled off screen, the selection
-# follows to a hunk in view, so Space marks only what shows.
+# follows to a hunk in view.
 key escape
 file src/engine.rs
 key u

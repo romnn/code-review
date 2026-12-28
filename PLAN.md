@@ -882,7 +882,7 @@ hides, such as `L14 · snapshot · 1 added line hidden`, which Enter expands in 
 `Cargo.lock` alone reads as its packages' changes, one quiet row each,
 `serde 1.0.216 → 1.0.217`, `+ foo 0.3.1`, `− bar 2.0.0` or `serde 1.0.217 · checksum changed`,
 paired by name and source, then how many hunks change it outside these packages, in place of its
-text in either view. Enter on a row shows its text, and the rows mark nothing
+text in either view. Enter on a row shows its text, and the review keys mark the whole file
 ([ADR 17](adr/0017-a-data-files-changes-show-by-path.md)). Collapsed units still need a mark; the
 UI offers one action to mark a whole category, and every category stays visible as a count.
 
@@ -950,7 +950,7 @@ branch when one exists. Otherwise it is the last revision recorded.
    same change of a run of the same base lines, its head lines the older head's at the same
    place in the change and its change distinguishable as a whole unit's must be, is a
    **piece** of the older unit, its head lines placed alike. It inherits the older unit's review state, but it is not the
-   whole unit, so no delta, note or held key follows it, and the reformatted lines need review.
+   whole unit, so no delta or note follows it, and the reformatted lines need review.
    Lines inserted inside the re-indent reopen it, as they can put its lines in another scope,
    unless they are blank lines, which the formatting proof counts as formatting.
 
@@ -1321,9 +1321,8 @@ the turn that draws the next frame, as the review does once it opened behind the
 so every key acts on what the last frame showed, and nothing
 refuses a review key for its timing: a mark marks the capture on screen, and a later capture
 carries it only where the code stayed the same
-([ADR 13](adr/0013-a-capture-shows-with-the-next-frame-and-keys-act-on-the-last.md)). A held review key acts only on what its press began on, whatever moved the selection,
-where the front end tells a repeat; in a terminal every key is a press
-([ADR 11](adr/0011-a-held-review-key-acts-only-on-what-its-press-began-on.md),
+([ADR 13](adr/0013-a-capture-shows-with-the-next-frame-and-keys-act-on-the-last.md)). A review key marks once per press, however long it is held, where the front end tells a repeat; in a terminal every key is a press
+([ADR 11](adr/0011-a-review-key-marks-once-per-press.md),
 [ADR 12](adr/0012-every-key-a-terminal-sends-is-a-press.md)). A capture
 every 30 seconds catches what a watch cannot see, walking the tree again every 5 minutes;
 `[review] live = false` turns it off.
@@ -1667,11 +1666,10 @@ it, muted, so it never reads as code.
     the file that needs the reviewer, as lazygit moves on after staging a hunk, coming around
     from the file's start; once the file has nothing left to review, it stays and the status
     line names the next file to review. It never leaves the file by itself, so a held Space
-    never approves code of a file the reviewer has not seen. In review-gui a held Space never
-    acts on the hunk it moved on to: a repeat, told by gpui, acts only on what its press began
-    on. A terminal sends repeats as taps, so there every key is a press, as in lazygit, and
+    never approves code of a file the reviewer has not seen. In review-gui a held Space approves
+    once: a repeat, told by gpui, marks nothing. A terminal sends repeats as taps, so there every key is a press, as in lazygit, and
     quick taps approve one change each
-    ([ADR 11](adr/0011-a-held-review-key-acts-only-on-what-its-press-began-on.md),
+    ([ADR 11](adr/0011-a-review-key-marks-once-per-press.md),
     [ADR 12](adr/0012-every-key-a-terminal-sends-is-a-press.md)). `!` flags, `za` folds, Tab, Esc or `h` goes back
     to the files.
     `n`/`N` show the next and previous file in the tree's visible order, at its first hunk that
@@ -1714,9 +1712,10 @@ it, muted, so it never reads as code.
   fast enough.
 - **Keys act on what shows.** Every mark resolves its target from the screen in one place:
   in the tree, the file under the cursor must be the file whose diff shows; in the diff, the
-  rows must be the selected file's and the selected hunk must be on screen (one scrolled away
-  is shown first, and the next press marks it); in the buffer, only a buffer of the selected
-  file has hunks, and Space first shows one that removes or replaces lines in the diff. Every way a file comes to show (the tree, `n`, following a move, a picker)
+  rows must be the selected file's; in the buffer, only a buffer of the selected file has hunks.
+  The first press marks the selected hunk, wherever its rows are and whatever the view leaves out
+  of it, and never moves the view instead: the reviewer decides when they have seen enough. Every
+  way a file comes to show (the tree, `n`, following a move, a picker)
   goes through one function that also reveals it in the tree, clearing a filter that hides it
   and unfolding its folders. A diff search selects the hunk that holds its match, or the
   nearest one for unchanged code.
@@ -1796,7 +1795,7 @@ it, muted, so it never reads as code.
   top of the reviewed change: Space approves that change alone, and once the engine has
   recorded it, its lines read as context and the next change is selected; flags, resets and
   marks of a file or folder still act on whole units, and a unit the reviewer folds is one hunk,
-  its header alone, which Space unfolds rather than approves. Such a change has no header in
+  its header alone, which Space approves whole. Such a change has no header in
   either view, so its bar runs along it alone; the file's header gives its label, and its
   meter counts units. A change is followed as the engine made it, its lines and bytes, so the
   selection, a file's remembered place, a view switch and a capture that moves its unit keep
@@ -1851,10 +1850,9 @@ it, muted, so it never reads as code.
   pieces counted, a fold row its unit's one row and unchanged context none of the hunk's, even
   between a header and its code, and runs on where the viewport cuts it, so units of one
   display hunk read as one diff and still show where each ends, the next Space's among them;
-  side by side, a paired row has one bar. A hunk is on screen when its code is: Space shows
-  the code of a hunk of which only context or a header standing apart above it is in view
-  instead of marking it. A data view's selected entry has a plain neutral bar, uncapped, since
-  Space approves every change the view shows (`approve shown changes`). Each row of a hunk
+  side by side, a paired row has one bar. A data view's selected entry has a plain neutral bar,
+  uncapped, since Space approves every change the view shows (`approve shown changes`), or on a
+  lockfile's packages the whole file (`approve file`). Each row of a hunk
   approved automatically shows a quiet `A` beside its bar, since it shares the green of the
   reviewer's own approvals, and loses it once reopened, keeping its `≈`; a fold row's and a
   header's words for the state come from the same review state, at once.

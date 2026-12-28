@@ -1951,9 +1951,8 @@ impl ReviewApp {
                     .update(cx, |this, cx| {
                         if platform_draw {
                             let diff = diff.take();
-                            this.note_bench_draw(diff.clone());
+                            this.note_bench_draw(diff);
                             let mut frame = this.frame_targets(&review_ui::model::FrameCoverage {
-                                diff,
                                 buffer: buffer.take(),
                                 picker: picker.take(),
                                 said,

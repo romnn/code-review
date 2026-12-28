@@ -74,7 +74,7 @@ rendered, though a GitHub workflow's `${{ }}` is plain YAML text.
   whose packages are the same shows its text under a line saying so, the read classed as a
   fallback once it completes, and one in a format not read, without a name and a version as
   strings for every package, or listing a package twice shows it under why.
-- **Enter on a package shows its text there; the packages mark nothing.** Each row is a stop for
+- **Enter on a package shows its text there; the review keys mark the whole file.** Each row is a stop for
   `j` and `k`, and Find searches them, a match selecting its row as a click does. Enter shows
   the text at the first hunk that changes what changed of the package, its members that differ
   or the record only one version has, in the new version and then in the old one, and shows the
@@ -83,10 +83,8 @@ rendered, though a GitHub workflow's `${{ }}` is plain YAML text.
   when the text is; on the count, at the first hunk it counts. Showing the text turns the
   packages off for that file, as `d`
   does, in either view; `d` shows them again, and switching the view keeps the selected
-  package. A package's checksum, source and dependencies stay folded, and one unit may hold
-  several packages' changes, so the packages show no unit whole and mark nothing: a review key
-  on them shows the text instead, at the selected package's hunk in the diff and where the text
-  was left from the files, where the keys mark as on any text.
+  package. One unit may hold several packages' changes, so no package marks on its own: a review
+  key on any of them marks the whole file, as on its row in the files, and the packages stay.
 - **Enter shows the code of the hunk it shows the text at, from any data view,** unfolding it
   where the reviewer folded it or it folds as approved, and expanding a noise file's rule, so
   the hunk it lands on shows what it changes.
@@ -138,7 +136,7 @@ rendered, though a GitHub workflow's `${{ }}` is plain YAML text.
   or after whitespace, as approval reads comments too, and `?` an explicit key only before
   whitespace, so `?probe` is a plain key; anything else falls back, so every byte of a version
   is inside a value or one of those.
-- **The review keys in a data view act on every unit it shows whole.** Its rows belong to no
+- **The review keys in a view by path act on every unit it shows whole.** Its rows belong to no
   hunk, so no bars, badges, ruler marks or hunk headers show. Space, `!` and `u`, in
   the diff or on its file in the files, approve, flag or reset at once all the units of the file
   whose every change the view shows, as on a file in the files, and the status line says how
@@ -195,10 +193,9 @@ rendered, though a GitHub workflow's `${{ }}` is plain YAML text.
   key. Every other unit, a unit that is not
   a chunk among them, is listed after the entries under `Shown only in the text view`, each
   with its lines and whether it is still open, a stop for `j` and `k` where Enter shows its
-  hunk in the text. Each key acts on one press: no repeat of a held key acts, whatever shows
-  next ([ADR 11](0011-a-held-review-key-acts-only-on-what-its-press-began-on.md)). `gA` refuses
-  while the view shows, since it would approve the units the view leaves to the text, and a
-  review buffer, which shows no hunks while its file's diff shows the data, marks nothing.
+  hunk in the text. No repeat of a held key acts ([ADR 11](0011-a-review-key-marks-once-per-press.md)). `gA` refuses
+  while the view shows, but for a lockfile's packages, since it would approve the units the view
+  leaves to the text, and a review buffer, which shows no hunks while its file's diff shows the data, marks nothing.
 - **`K` hides a data view's key reorders, or shows them,** for that file, for the session. A
   line says how many it hides, and the units that make them need the text, so hiding a
   reorder never approves it.
@@ -224,9 +221,7 @@ rendered, though a GitHub workflow's `${{ }}` is plain YAML text.
   one it came from, never to one that only changes a bracket's line for something else, and
   then to the first that deletes or inserts that array's or object's own key, as when two
   arrays only swapped names. The text
-  shows at that hunk, the first of the entry's lines it changes in view, revealed as a jump is
-  ([ADR 11](0011-a-held-review-key-acts-only-on-what-its-press-began-on.md)), so a held key
-  marks nothing it did not begin on. Each entry's lines and keys are found as the data is read,
+  shows at that hunk, the first of the entry's lines it changes in view. Each entry's lines and keys are found as the data is read,
   and Enter looks each up against the file's sorted chunks by binary search, and a key's bytes
   against its chunk's edits by another, so it stays prompt on the largest document. `d` from
   the data view shows the text at the place it was left, which a capture that keeps the file's
@@ -297,8 +292,9 @@ rendered, though a GitHub workflow's `${{ }}` is plain YAML text.
 
 ## Consequences
 
-- A data file's changes read by meaning, and approving from them approves only lines whose
-  every change they show; what they leave to the text stays open and listed.
+- A data file's changes read by meaning, and approving from a view by path approves only lines
+  whose every change it shows; what it leaves to the text stays open and listed. A lockfile's
+  packages approve the whole file, what changes outside them included.
 - The data view shows no layout, so whitespace that comes with a changed token is approved with
   it, such as a blank line inserted beside an added member: JSON gives whitespace no meaning,
   and a unit that only lays its text out away from every change still needs the text.
