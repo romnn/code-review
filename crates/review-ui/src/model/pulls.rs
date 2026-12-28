@@ -21,9 +21,11 @@
 //! of all those found so far, only while that branch pulls from and pushes to where it did
 //! then, so a capture taken as the branch switches never resolves it from the branch before.
 //!
-//! The first lookup starts as soon as the opened checkout reaches the window, and the opening's
-//! capture waits in the model until it ended for the branch the capture sees; one ended by `gh`
-//! missing or failing leaves the pull request unknown, which that capture's header says.
+//! What was found is saved with the review as the reviewer quits, so a branch reviewed before
+//! opens compared with the base it had, whatever `gh` does.
+//! The first lookup starts as soon as the opened checkout reaches the window, and for a branch
+//! nothing is known of, the opening's capture waits in the model until it ended; one ended by
+//! `gh` missing or failing leaves the pull request unknown, which that capture's header says.
 //! Once the review shows, a lookup that can move the base captures again, and what it found is
 //! said as that capture shows.
 
@@ -32,6 +34,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use review_core::github::{self, BranchPullRequest, CheckoutPullRequest};
 use review_core::{BranchIdentity, Error, Repo};
+use serde::{Deserialize, Serialize};
 
 use super::effects::{Because, Outcome, Subject};
 use super::pool::Lane;
@@ -51,8 +54,11 @@ const AFTER_PUSH: Duration = Duration::from_secs(15);
 /// The longest a lookup waits after failures.
 const LONGEST: Duration = Duration::from_mins(15);
 
+/// How many branches' pull requests are saved with the review.
+const SAVED: usize = 20;
+
 /// The pull request last found for a branch.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Found {
     /// The branch as it was when the pull request was found.
     pub branch: BranchIdentity,
@@ -61,7 +67,12 @@ pub struct Found {
     /// When it was found.
     pub at: SystemTime,
     /// Why the lookups since failed, if the last one did: it may be out of date.
+    #[serde(skip)]
     pub stale: Option<String>,
+    /// Whether a lookup found it since the review opened, rather than it being what the branch
+    /// was compared with the last time, or without an answer from `gh`.
+    #[serde(skip)]
+    pub looked_up: bool,
 }
 
 /// The lookups of the checked-out branch's pull request.
@@ -87,8 +98,7 @@ pub(crate) struct Pulls {
     /// Whether the branch's upstream just moved, so a lookup that finds no pull request is
     /// followed soon by another.
     pushed: bool,
-    /// Whether a lookup for the association ended, with an answer or a failure, which the
-    /// opening's capture waits for.
+    /// Whether a lookup for the association ended, with an answer or a failure.
     settled: bool,
     /// Whether `gh` could not answer for the association: it is missing, not logged in, failed
     /// or timed out, so the branch may have a pull request nothing knows of.
@@ -103,6 +113,13 @@ impl Pulls {
         self.found
             .get(&association.branch)
             .filter(|found| found.branch.tracks_the_same(association))
+    }
+
+    /// What `gh` last said of the branch checked out, if it ever did: a branch without a pull
+    /// request says so only while the review is open.
+    pub(crate) fn answer(&self) -> Option<&Found> {
+        self.current()
+            .filter(|found| found.looked_up || found.pull_request.is_some())
     }
 
     /// What the captures resolve their base from: what was last found for each branch, of
@@ -132,21 +149,36 @@ impl Pulls {
         self.failed.as_deref()
     }
 
-    /// Whether the opening's capture may be taken: the association's lookup ended, or there is
-    /// nothing to look up, as while `HEAD` is detached.
+    /// Whether the opening's capture may be taken: the branch's pull request was found before,
+    /// its lookup ended, or there is nothing to look up, as while `HEAD` is detached.
     pub(super) fn settled(&self) -> bool {
-        self.association.is_none() || self.settled
+        self.association.is_none() || self.settled || self.current().is_some()
     }
 
-    /// Whether the branch's pull request is unknown because `gh` could not answer for it and
-    /// nothing was found for it before: a capture then compares with the default branch and
-    /// says so.
+    /// Whether the branch's pull request is unknown because `gh` could not answer for it since
+    /// the review opened: a capture then compares with the base the branch had the last time, or
+    /// else with the default branch, and says so.
     pub(super) fn unknown(&self) -> bool {
-        self.unanswered && self.current().is_none()
+        self.unanswered && !self.current().is_some_and(|found| found.looked_up)
     }
 }
 
 impl Pulls {
+    /// Takes in what the review was compared with when it was open before.
+    pub(super) fn restore(&mut self, saved: &[Found]) {
+        let found = saved.iter().cloned();
+        self.found
+            .extend(found.map(|found| (found.branch.branch.clone(), found)));
+    }
+
+    /// What was found last, newest first, to save with the review.
+    pub(super) fn latest(&self) -> Vec<Found> {
+        let mut found: Vec<Found> = self.found.values().cloned().collect();
+        found.sort_by_key(|found| std::cmp::Reverse(found.at));
+        found.truncate(SAVED);
+        found
+    }
+
     /// Keeps `found` as what was last found for its branch, returning what was before.
     fn keep(&mut self, found: CheckoutPullRequest) -> Option<Found> {
         self.found.insert(
@@ -156,6 +188,7 @@ impl Pulls {
                 pull_request: found.pull_request,
                 at: SystemTime::now(),
                 stale: None,
+                looked_up: true,
             },
         )
     }
@@ -322,12 +355,19 @@ impl Model {
                     pulls.settled = true;
                     pulls.unanswered = true;
                 }
-                let branch = asked.branch;
+                let branch = asked.branch.clone();
                 pulls.failures = pulls.failures.saturating_add(1);
                 pulls.failed = Some(first_line(&why));
-                if let Some(found) = pulls.found.get_mut(&branch) {
-                    found.stale = Some(first_line(&why));
-                }
+                // Without an answer, the branch shows as one without a pull request, and opens so
+                // the next time rather than wait again.
+                let found = pulls.found.entry(branch.clone()).or_insert_with(|| Found {
+                    branch: asked,
+                    pull_request: None,
+                    at: SystemTime::now(),
+                    stale: None,
+                    looked_up: false,
+                });
+                found.stale = Some(first_line(&why));
                 let wait = backoff(pulls.failures);
                 self.effect(Effect::Log(format!(
                     "could not look up the pull request of {branch}: {why}"
@@ -425,9 +465,17 @@ fn backoff(failures: u32) -> Duration {
         .min(LONGEST)
 }
 
-/// Whether `given` and `found` hold the same pull requests found for branches, in any order.
+/// Whether captures compare with the same base given either of `given` and `found`, the pull
+/// requests found for branches: the commits those branches are at do not count, which every push
+/// moves.
 fn same_found(given: &[CheckoutPullRequest], found: &[CheckoutPullRequest]) -> bool {
-    given.len() == found.len() && given.iter().all(|given| found.contains(given))
+    given.len() == found.len()
+        && given.iter().all(|given| {
+            found.iter().any(|found| {
+                found.branch.tracks_the_same(&given.branch)
+                    && found.pull_request == given.pull_request
+            })
+        })
 }
 
 /// What the confirmed capture of the opening was given of the lookups: what was found for

@@ -569,8 +569,7 @@ impl Model {
         );
     }
 
-    /// Takes in the replayed history, after which the confirmed capture runs once the pull
-    /// request is looked up, or why it could not be read, which shows with the next frame.
+    /// Takes in the replayed history, after which the confirmed capture runs, or why it could not be read, which shows with the next frame.
     pub(super) fn replayed(&mut self, replayed: Result<(), Unverified>) {
         let Some(checking) = &mut self.checking else {
             return;
@@ -584,9 +583,9 @@ impl Model {
         }
     }
 
-    /// Takes the confirmed capture behind the pending view once the history is replayed and
-    /// the first lookup of the branch's pull request ended, with what the lookups found, and
-    /// takes it anew when they found something else since, which the one taken before no
+    /// Takes the confirmed capture behind the pending view once the history is replayed and the
+    /// branch's pull request was found before or its first lookup ended, with what the lookups
+    /// found, and takes it anew when they found something else since, which the one taken before no
     /// longer shows; the capture reads the text of no file the window holds or reads itself,
     /// as it reads every file the pending view shows.
     pub(super) fn confirm_opening(&mut self) {

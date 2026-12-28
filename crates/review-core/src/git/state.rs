@@ -5,7 +5,7 @@
 use std::fmt;
 use std::time::SystemTime;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::Repo;
 use crate::error::Error;
@@ -27,7 +27,7 @@ pub struct Head {
 /// pulls, such as `main` for a branch made from it, nor of the same name; or the branch pulls the
 /// pull request's own ref, as `gh pr checkout` sets up. So two branches are the same only when all
 /// of this is.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BranchIdentity {
     /// The local branch, such as `feat/x`.
     pub branch: String,

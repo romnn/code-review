@@ -1,16 +1,18 @@
-//! Remembering which folders of the file tree are folded, and where the reviewer was, per
-//! review, across launches.
+//! Remembering which folders of the file tree are folded, where the reviewer was, and the pull
+//! requests of the branches they reviewed, per review, across launches.
 //!
-//! The folded folders and the place are the front ends' view state of the review (see
-//! [`Review::view_state`]): loaded with the review, and saved by the front end in the background
-//! whenever they change, however they changed. The place is only where the review opens: it
-//! never marks anything, and one the shown revision no longer has is ignored.
+//! They are the front ends' view state of the review (see [`Review::view_state`]): loaded with
+//! the review, and saved by the front end in the background, the folded folders whenever they
+//! change, however they changed, and the rest as the reviewer quits. The place is only where the
+//! review opens: it never marks anything, and one the shown revision no longer has is ignored.
 
 use std::collections::HashSet;
 
 use review_core::Review;
 use review_core::tree::TreeNode;
 use serde::{Deserialize, Serialize};
+
+use crate::model::Found;
 
 /// The name the front ends keep their view state under: review-gui's name when it was
 /// review-lite, which stored it first, kept so the folds it saved keep loading.
@@ -25,6 +27,9 @@ pub struct ViewState {
     /// Where the reviewer was when the review was last left.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub place: Option<Place>,
+    /// The pull requests found last for the branches reviewed here, newest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pull_requests: Vec<Found>,
 }
 
 /// Where the reviewer was: the file whose diff showed, and the first unit of its selected
@@ -95,7 +100,7 @@ mod tests {
                 FRONT_END,
                 &ViewState {
                     collapsed,
-                    place: None,
+                    ..ViewState::default()
                 },
             )
             .unwrap();

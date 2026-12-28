@@ -263,7 +263,7 @@ impl Model {
         let deciding = self.trust.deciding().then_some(());
         let awaited = self.awaited_pair().cloned();
         // A pull request found once keeps showing while it is looked up again.
-        let lookup = (self.pulls.running() && self.pulls.current().is_none()).then_some(());
+        let lookup = (self.pulls.running() && self.pulls.answer().is_none()).then_some(());
         let running = self.running_work();
         let loading = &mut self.loading;
         pass.follow(&mut loading.activity, activity);

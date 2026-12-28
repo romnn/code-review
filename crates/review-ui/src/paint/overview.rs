@@ -452,6 +452,9 @@ fn base_line(subject: &review_core::Subject, unknown: bool) -> String {
             "{compared}: the checkout's history diverges from {default}, so the pull \
              request's base stays"
         ),
+        (.., Some(number)) if unknown => {
+            format!("{compared} the last time: gh could not look up what #{number} targets now")
+        }
         _ if unknown => format!(
             "{compared}, since gh could not look up the pull request, whose base may be \
              another branch"

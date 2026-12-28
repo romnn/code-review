@@ -1885,8 +1885,8 @@ fn the_review_opens_where_the_reviewer_quit() {
             .save_view_state(
                 crate::folders::FRONT_END,
                 &crate::folders::ViewState {
-                    collapsed: Vec::new(),
                     place: Some(place),
+                    ..Default::default()
                 },
             )
             .unwrap();
@@ -20653,6 +20653,17 @@ fn looked(host: &mut Host, looked: super::pulls::Looked) {
     });
 }
 
+/// What the overview says of the checkout: its branch, pull request and base.
+#[cfg(unix)]
+fn commits_about(model: &Model) -> Vec<String> {
+    match crate::paint::overview::overview(model, &crate::paint::Palette::of(model)).about {
+        crate::paint::overview::About::Commits { details, .. } => {
+            details.into_iter().map(|piece| piece.text).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
 /// The overview's line on the branch's pull request keeps what it said while a lookup with no
 /// answer yet runs, says it looks up once that lasts, and shows the answer the moment it
 /// comes.
@@ -20667,15 +20678,10 @@ fn the_overview_says_a_lookup_once_it_lasts() {
     looked(&mut host, super::pulls::Looked::failed(branch.clone()));
     host.settle();
     let pull_request = |host: &Host| {
-        let model = host.model();
-        match crate::paint::overview::overview(model, &crate::paint::Palette::of(model)).about {
-            crate::paint::overview::About::Commits { details, .. } => details
-                .into_iter()
-                .map(|piece| piece.text)
-                .find(|line| line.contains("pull request") || line.contains("Pull request"))
-                .unwrap_or_default(),
-            _ => String::new(),
-        }
+        commits_about(host.model())
+            .into_iter()
+            .find(|line| line.contains("pull request") || line.contains("Pull request"))
+            .unwrap_or_default()
     };
     let failed = pull_request(&host);
     assert!(failed.starts_with("Could not look up"), "{failed}");
@@ -20691,6 +20697,126 @@ fn the_overview_says_a_lookup_once_it_lasts() {
     // Its answer shows the moment it comes.
     looked(&mut host, super::pulls::Looked::found(branch, None));
     assert_eq!(pull_request(&host), "No pull request");
+}
+
+/// The checkout of [`stacked_checkout`] still stacked on `feat/a`, opened again after a first
+/// review of it quit once `gh` had `answered`, or given up; `meanwhile` changes the repository
+/// in between.
+#[cfg(unix)]
+fn reopened_checkout(dir: &Path, answered: bool, meanwhile: impl Fn(&Path)) -> Host {
+    let repo = {
+        let (mut host, repo) = stacked_checkout(dir, false, "feat/a");
+        show_opened(&mut host);
+        if !answered {
+            drop(hold_back(&mut host, pull_request_lookup));
+            let branch = host.model().pulls.association().cloned().unwrap();
+            looked(&mut host, super::pulls::Looked::failed(branch));
+        }
+        host.settle();
+        host.dispatch(Action::Quit);
+        host.settle();
+        assert_eq!(host.quits, 1);
+        repo
+    };
+    meanwhile(&repo);
+    let checkout = with_fake_gh(dir, &repo);
+    let loaded = crate::launch::open_checkout(&dir.join("data"), checkout).unwrap();
+    let mut host = Host::opening(loaded, settings());
+    show_opened(&mut host);
+    host
+}
+
+/// The first lookup after a push finds the pull request the review opened with, so the capture
+/// under way stays the newest.
+#[cfg(unix)]
+#[test]
+fn a_push_since_the_last_review_keeps_the_opening_capture() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = reopened_checkout(dir.path(), true, |repo| {
+        git_in(repo, &["update-ref", "refs/remotes/origin/feat/b", "HEAD"]);
+    });
+    let captures = hold_back(&mut host, |outcome| {
+        matches!(outcome, Outcome::Verified(..))
+    });
+    assert!(!host.model().pulls.running());
+    assert_eq!(captures.len(), 1);
+}
+
+/// A branch reviewed before opens compared with the base it had then, and takes marks while `gh`
+/// is still asked. Once `gh` says that the pull request targets another branch, the view follows
+/// and keeps the mark; when `gh` fails, the base stays, and the header says so.
+#[cfg(unix)]
+#[test]
+fn a_branch_reviewed_before_opens_without_waiting_for_gh() {
+    for retargeted in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut host = reopened_checkout(dir.path(), true, |_| gh_answers(dir.path(), "main"));
+
+        // Space approves before the lookup lands.
+        let mut lookups = hold_back(&mut host, pull_request_lookup);
+        host.draw();
+        assert_eq!(header(host.model()), "#7 feat/b → origin/feat/a");
+        assert_eq!(file_paths(&host.model().tree), ["b.rs"]);
+        lookups.extend(hold_back(&mut host, pull_request_lookup));
+        host.review_frame();
+        host.key(Action::ToggleApprove, false);
+        lookups.extend(hold_back(&mut host, pull_request_lookup));
+        assert_eq!(host.model().file_totals(), (1, 1));
+        assert_eq!(lookups.len(), 1);
+
+        if retargeted {
+            host.complete(lookups.remove(0));
+            host.settle();
+            assert_eq!(header(host.model()), "#7 feat/b → origin/main");
+            assert_eq!(file_paths(&host.model().tree), ["a.rs", "b.rs"]);
+            assert_eq!(host.model().file_totals(), (1, 2));
+        } else {
+            let branch = host.model().pulls.association().cloned().unwrap();
+            looked(&mut host, super::pulls::Looked::failed(branch));
+            host.settle();
+            let model = host.model();
+            assert_eq!(
+                header(model),
+                "#7 feat/b · PR base unavailable · using origin/feat/a"
+            );
+            assert_eq!(model.file_totals(), (1, 1));
+            let about = commits_about(model);
+            assert!(
+                about.contains(
+                    &"Compared with origin/feat/a, the pull request's base the last time: gh \
+                      could not look up what #7 targets now"
+                        .to_owned()
+                ),
+                "{about:?}"
+            );
+        }
+    }
+}
+
+/// A branch `gh` never answered for opens at once the next time too, compared with the default
+/// branch as it was; that it had no pull request is nothing `gh` said.
+#[cfg(unix)]
+#[test]
+fn a_branch_gh_never_answered_for_opens_without_waiting_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = reopened_checkout(dir.path(), false, |_| {});
+    drop(hold_back(&mut host, pull_request_lookup));
+    host.draw();
+    assert_eq!(header(host.model()), "feat/b → origin/main");
+    let branch = host.model().pulls.association().cloned().unwrap();
+    looked(&mut host, super::pulls::Looked::failed(branch));
+    host.settle();
+    assert_eq!(
+        header(host.model()),
+        "feat/b · PR base unavailable · using origin/main"
+    );
+    let about = commits_about(host.model());
+    assert!(
+        about
+            .iter()
+            .any(|line| line.starts_with("Could not look up the pull request")),
+        "{about:?}"
+    );
 }
 
 /// #25 as it opens: whichever of the replay and the first lookup of the pull request ends first,
@@ -24791,11 +24917,11 @@ fn the_saved_place_lands_in_a_file_selected_already() {
     let unit = host.model().rows.hunks[1].unit.to_string();
     host.update(|model| {
         model.restore_view_state(crate::folders::ViewState {
-            collapsed: Vec::new(),
             place: Some(crate::folders::Place {
                 path: "big.rs".to_owned(),
                 unit: Some(unit),
             }),
+            ..Default::default()
         });
     });
     host.settle();
@@ -24862,11 +24988,11 @@ fn a_checkout_opens_where_the_reviewer_quit_once_its_analysis_lands() {
             .save_view_state(
                 crate::folders::FRONT_END,
                 &crate::folders::ViewState {
-                    collapsed: Vec::new(),
                     place: Some(crate::folders::Place {
                         path: "big.rs".to_owned(),
                         unit: Some("u1-0003".to_owned()),
                     }),
+                    ..Default::default()
                 },
             )
             .unwrap();
@@ -24939,11 +25065,11 @@ fn verification_keeps_the_cursor_on_its_unit() {
             .save_view_state(
                 crate::folders::FRONT_END,
                 &crate::folders::ViewState {
-                    collapsed: Vec::new(),
                     place: Some(crate::folders::Place {
                         path: "big.rs".to_owned(),
                         unit: Some(unit.to_string()),
                     }),
+                    ..Default::default()
                 },
             )
             .unwrap();
@@ -25078,11 +25204,11 @@ fn verification_without_the_unit_lands_on_the_first_to_review() {
             .save_view_state(
                 crate::folders::FRONT_END,
                 &crate::folders::ViewState {
-                    collapsed: Vec::new(),
                     place: Some(crate::folders::Place {
                         path: "big.rs".to_owned(),
                         unit: Some(second.to_string()),
                     }),
+                    ..Default::default()
                 },
             )
             .unwrap();

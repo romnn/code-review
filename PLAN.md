@@ -1429,14 +1429,19 @@ The bar says `Checking PR base…` while a lookup runs. A changed pull request c
 the base may follow it, and what changed is said as that capture shows; meanwhile the view, its
 label and the status line stay, the view marked `updating…`.
 
-While the review opens, the replay of its history and that first lookup run as two jobs, and
-the model, which waits for both, then queues the one confirmed capture, compared with the base
-the lookup decides, so the first view that takes marks is on that base
+Quitting saves the pull requests of the 20 branches looked up last with the review's view state. So
+a branch reviewed before opens compared with the base it had last, and takes marks once its history
+is replayed and its checkout captured, whatever `gh` does; when the lookup finds another base, the
+view follows as in an open window, and when it fails, the header says
+`PR base unavailable · using origin/feat/a`. For a branch nothing is known of, the model waits for the replay
+of the history and that first lookup, which run as two jobs, then queues the one confirmed capture,
+so the first view that takes marks is on the base the lookup decides
 ([ADR 13](adr/0013-a-capture-shows-with-the-next-frame-and-keys-act-on-the-last.md)). The bottom
-bar counts the revisions replayed, then says `Checking PR base…` and `Comparing checkout…`. A
+bar counts the revisions replayed, then says `Checking PR base…` while it waits for the lookup, and
+`Comparing checkout…`. A
 capture that finds another branch or upstream than the lookup was for is taken again once that
-is looked up, and so is one a later lookup's news, such as a retarget, overtook. A slow `gh`
-keeps the pending view up to the timeout; a lookup `gh` could not answer lets the capture
+is looked up, and so is one a later lookup's news, such as a retarget, overtook. On a branch
+nothing is known of, a slow `gh` keeps the pending view up to the timeout; a lookup `gh` could not answer lets the capture
 compare with the default branch, labeled as above.
 
 The checkout's code is never trusted by default. The first tool that needs trust, go to

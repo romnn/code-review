@@ -122,7 +122,7 @@ pub(crate) fn details(repo: &Repo, spec: &str) -> Result<super::info::GhPullRequ
 }
 
 /// A repository on a forge.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Repository {
     /// The forge host, such as `github.com`.
     pub host: String,
@@ -133,7 +133,7 @@ pub struct Repository {
 }
 
 /// Whether a pull request is open, merged or closed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PullRequestState {
     /// Open for review.
@@ -145,7 +145,7 @@ pub enum PullRequestState {
 }
 
 /// The pull request of a branch, as [`for_checkout`] finds it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BranchPullRequest {
     /// Its number.
     pub number: u64,
