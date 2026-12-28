@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.5.1
+
 - **Space counts on the first press.** In the whole file (`=`), on a `Cargo.lock`'s packages, on a
   hunk you folded and on one off screen, `Space` first showed the code and only approved when pressed
   again. It now approves at once. In the desktop app, holding it down no longer takes the approval
