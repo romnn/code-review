@@ -1521,13 +1521,7 @@ pub(super) mod tests {
             let packs = one.archive().join("objects/pack");
             let elsewhere = tempfile::tempdir()?;
             let elsewhere = elsewhere.path().join("pack");
-            let copied = std::process::Command::new("cp")
-                .arg("-a")
-                .args([&packs, &elsewhere])
-                .status()?;
-            assert!(copied.success());
-            let aside = one.archive().join("aside");
-            std::fs::rename(&packs, &aside)?;
+            std::fs::rename(&packs, &elsewhere)?;
             std::os::unix::fs::symlink(&elsewhere, &packs)?;
             let away = closed(data, TEXT, "fn away() {}\n")?;
             for now in [0, SETTLED.as_secs()] {
@@ -1537,7 +1531,7 @@ pub(super) mod tests {
             assert_eq!(shared_files(&one, &away)?, Vec::<String>::new());
             assert!(whole(&left.cleaner, &away)?);
             std::fs::remove_file(&packs)?;
-            std::fs::rename(&aside, &packs)?;
+            std::fs::rename(&elsewhere, &packs)?;
 
             // Another's is a symbolic link, and then damaged.
             let moved = data.join("moved");
