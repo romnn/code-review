@@ -259,7 +259,7 @@ impl Review {
         let opened = dir.lock().exists();
         let Some(since) = store::read_json::<u64>(&dir.idle())?.filter(|_| !opened) else {
             store::write_json_atomic(&dir.idle(), &now, "when a review was left")?;
-            store::remove_read_only(&dir.lock())?;
+            forget_opens(dir)?;
             return Ok(None);
         };
         if let Some(keep) = keep {
@@ -275,7 +275,7 @@ impl Review {
         if now.saturating_sub(since) >= SETTLED.as_secs() && dir.archive().join(CUTOVER).exists() {
             let maintained = maintain(dir, &self.archive.sibling(&dir.archive())?, true);
             // Maintenance read the log, which is no open.
-            store::remove_read_only(&dir.lock())?;
+            forget_opens(dir)?;
             maintained?;
         }
         Ok(None)
@@ -377,6 +377,18 @@ fn refuse_leading_out(dir: &ReviewDir) -> Result<(), Error> {
         }
     }
     Ok(())
+}
+
+/// Removes the lock file of the log of the review in `dir`, whose lease the caller holds alone, so
+/// that one that is there again says the review was opened.
+fn forget_opens(dir: &ReviewDir) -> Result<(), Error> {
+    let lock = dir.lock();
+    match std::fs::remove_file(&lock) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+            Err(Error::io("remove", lock, err))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// When the file at `path` was last written, in seconds since the Unix epoch, or 0 when there is

@@ -10974,6 +10974,9 @@ fn checkout_host(dir: &Path) -> (Host, std::path::PathBuf) {
 /// the log says; the one in the window is left alone.
 #[test]
 fn opening_a_review_cleans_up_the_others() {
+    use crate::launch::Options;
+    use clap::{Args as _, FromArgMatches as _};
+
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("data");
     let (loaded, repo) = open_checkout(dir.path());
@@ -10992,8 +10995,12 @@ fn opening_a_review_cleans_up_the_others() {
     let start = |keep: &str| {
         std::fs::write(&config, format!("review.keep_days = {keep}")).unwrap();
         let loaded = crate::launch::open_checkout(&data, discover()).unwrap();
-        let mut settings = settings();
-        settings.config_path = Some(config.clone());
+        let command = Options::augment_args(clap::Command::new("cr"));
+        let options =
+            command.get_matches_from(["cr".as_ref(), "--config".as_ref(), config.as_os_str()]);
+        let options = Options::from_arg_matches(&options).unwrap();
+        let configured = crate::launch::load_config(&options);
+        let settings = crate::launch::settings(configured, FrontEnd::Terminal).unwrap();
         Host::open_loaded(loaded, settings)
     };
     let host = start("60");
