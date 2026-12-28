@@ -1419,11 +1419,9 @@ follows, as when the checkout switched before its capture shows, is kept for tha
 last found for the branch, shown as stale in the overview; a repository without a remote, without
 `gh`, without a GitHub remote or without a `gh` login is asked about again only after 15
 minutes, when the branch or its upstream moves, or on `r`, and the overview says why meanwhile.
-A pull request `gh` answers that the branch does not pull counts as a failed lookup, not a
-race to take again at once. The bar says `Checking PR base…` while a lookup runs. A changed
-pull request captures again, since the base may follow it, and what changed is said as that
-capture shows; meanwhile the view, its label and the status line stay, the view
-marked `updating…`.
+The bar says `Checking PR base…` while a lookup runs. A changed pull request captures again, since
+the base may follow it, and what changed is said as that capture shows; meanwhile the view, its
+label and the status line stay, the view marked `updating…`.
 
 While the review opens, the replay of its history and that first lookup run as two jobs, and
 the model, which waits for both, then queues the one confirmed capture, compared with the base
