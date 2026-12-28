@@ -1010,11 +1010,12 @@ pub fn load(path: &Path) -> Result<Config, ConfigError> {
 
 /// How long a review that nobody opens is kept, as the file at `path` says now, or `None` for good.
 ///
-/// A file that cannot be read or has a mistake anywhere keeps every review, since it may be where
-/// the reviewer asked for that.
+/// A file the apps cannot use, for which they fall back to the defaults, keeps every review, since
+/// it may be where the reviewer asked for that; and so does a link to a file that is not there.
 #[must_use]
 pub fn keep(path: Option<&Path>) -> Option<Duration> {
     match path {
+        Some(path) if path.is_symlink() && !path.exists() => None,
         Some(path) => load(path).ok()?.keep,
         None => Config::default().keep,
     }
@@ -1229,7 +1230,7 @@ mod tests {
     use super::*;
 
     /// Reviews are kept for 60 days, another number of days or for good, and always for good when
-    /// the file has a mistake, whatever it is about.
+    /// the apps cannot use the file, whatever is wrong in it.
     #[test]
     fn reviews_are_kept_as_the_file_says_and_for_good_when_it_cannot_be_read() {
         let dir = tempfile::tempdir().unwrap();
@@ -1247,6 +1248,12 @@ mod tests {
         ] {
             std::fs::write(&path, text).unwrap();
             assert_eq!(keep(Some(&path)), kept, "{text}");
+        }
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("linked.toml");
+            std::os::unix::fs::symlink(dir.path().join("gone.toml"), &link).unwrap();
+            assert_eq!(keep(Some(&link)), None);
         }
     }
 

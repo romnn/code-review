@@ -135,22 +135,22 @@ processes left behind.
   job on a thread of its own, and does for each whose lease it gets alone, without waiting, what an
   open of it would, whatever became of its checkout: the archive is maintained by itself, reading no
   clone's configuration.
-  It writes since when nobody has the review open into the review's `idle.json`, which every open
-  removes under the lease, and compacts the archive a day after, whatever git's thresholds say: a
+  It writes into the review's `idle.json` when it first found that nobody has the review open, which
+  every open removes under the lease before anything else, and compacts the archive a day after, whatever git's thresholds say: a
   review in daily use keeps what its windows showed, which its next capture needs again.
-  So nothing is written as a window closes, a crash leaves nothing stale, and a review an earlier
-  version left counts from when it is first seen.
+  So nothing is written as a window closes or crashes, and a review an earlier version left counts
+  from when it is first seen.
   Versions before this one leave the file as it is, so a review they opened since is compacted a day
   after it was first found closed, which costs its next capture an import.
 - **A review nobody opens for 60 days is removed whole.**
   The same cleanup removes it as `cr drop` does, its marks and notes included, and the app's log
   names it.
   `[review] keep_days` in the configuration file sets another number of days, and `"forever"` keeps
-  every review; the cleanup reads the file as it starts, and removes nothing when the file has a
-  mistake anywhere, since that may be where the reviewer asked to keep them.
-  The days count from `idle.json`, or from the log's last record when that is later, as when an
-  earlier version, which leaves `idle.json` as it is, marked something, or when the clock was wrong as
-  the review was found closed.
+  every review; the cleanup reads the file as it starts, and removes nothing when an app cannot use
+  the file and falls back to the defaults, since that may be where the reviewer asked to keep them.
+  The days count from `idle.json`, or from when a file of the review was last written, but for its
+  archive, when that is later: earlier versions leave `idle.json` as it is, but date the cached
+  analyses anew as they read them, and the clock may have been wrong as the review was found closed.
   A clock set two months ahead still expires what nobody has open.
 - **Compaction stages a pack, and cr installs it.**
   `git pack-objects` packs everything the recorded snapshots reach, without their parents,

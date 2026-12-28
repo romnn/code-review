@@ -53,7 +53,7 @@ cr drop <key>        # remove a review you are done with, also once its checkout
 ```
 
 A review nobody opened for 60 days is removed too, with its marks and notes, the next time an app
-starts. `keep_days` under `[review]` in `~/.config/code-review/config.toml` sets another number of
+starts. The days count from when an app first found it closed. `keep_days` under `[review]` in `~/.config/code-review/config.toml` sets another number of
 days, and `keep_days = "forever"` keeps every review.
 
 ## The terminal app

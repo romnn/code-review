@@ -883,7 +883,7 @@ impl Model {
     ///
     /// It runs on a thread of its own: it mostly waits for git and the disk, and can take a minute
     /// the first time, which nothing the review in the window needs may wait for.
-    pub(super) fn clean_up_reviews(&mut self) {
+    fn clean_up_reviews(&mut self) {
         let config = self.settings.config_path.clone();
         self.spawn_with(Lane::Own, Subject::Always(Because::Upkeep), move |parts| {
             let keep = crate::config::keep(config.as_deref());

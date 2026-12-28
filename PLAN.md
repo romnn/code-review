@@ -1223,7 +1223,7 @@ Rules:
   in the archive, appends the event with the next number, and only then releases the lock; it
   publishes the analysis to the cache after.
   The appended event is the commit point: a revision number exists only once its event is in the log, so a crash before
-  that leaves nothing to clean up but idempotent pins, which the next compaction removes.
+  that leaves nothing but idempotent pins, which stay until the review goes.
   Recording what a target resolves to now (`Review::refresh`) records it only while the log
   still ends at the revision it ended at before the target was read; otherwise it reads the
   target again, so an older observation is never recorded after a newer one.
@@ -1269,8 +1269,8 @@ Retention keeps storage bounded by what review state needs
 - **An app cleans up the reviews nobody has open.** Once its own review shows, it does for each other
   review of the data directory whose lease it gets without waiting what an open of it would, also
   without its checkout, compacts it once nobody had it open for a day, and removes it once that is
-  `keep_days`. `idle.json` says since when nobody has the review open: the cleanup writes it and every
-  open removes it.
+  `keep_days`. `idle.json` says when a cleanup first found the review closed, and every open removes
+  it.
 - **Compaction stages a pack and cr installs it.** `git pack-objects` packs what the recorded
   snapshots reach, without their parents, into a directory under `scratch/`, as exactly one
   pack whatever the clone's configuration; once the snapshots are whole in that pack alone, cr

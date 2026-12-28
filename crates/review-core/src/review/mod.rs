@@ -1139,8 +1139,8 @@ impl Review {
     /// Then, under `review.lock`, the log is reread and compared with the current `(base, head)`,
     /// both snapshots are pinned, the revision event is appended, and the analysis is published
     /// to the cache.
-    /// The event is the commit point: a crash before it leaves only idempotent pins, which the
-    /// archive's next compaction removes.
+    /// The event is the commit point: a crash before it leaves only idempotent pins, which stay
+    /// until the review goes.
     ///
     /// # Errors
     ///

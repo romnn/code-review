@@ -56,6 +56,7 @@ impl Review {
             return Ok(None);
         };
         if lease.try_exclusive()? {
+            end_idle(dir)?;
             let maintained = open().and_then(|review| {
                 let pressed = retained(dir.data_dir())? > review.limit;
                 maintain(dir, &review.archive, pressed)
@@ -79,18 +80,25 @@ impl Review {
         if !dir.root().exists() {
             return Ok(None);
         }
-        let idle = dir.idle();
-        match std::fs::remove_file(&idle) {
-            Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
-                return Err(Error::io("remove", idle, err));
-            }
-            _ => {}
-        }
+        end_idle(dir)?;
         let review = open()?;
         Ok(Some(Self {
             archive: review.archive.leased(in_use),
             ..review
         }))
+    }
+}
+
+/// Ends the time nobody had the review in `dir` open, whose lease the caller holds.
+///
+/// An open that cannot must not go on, since the review could expire while it is in use.
+fn end_idle(dir: &ReviewDir) -> Result<(), Error> {
+    let idle = dir.idle();
+    match std::fs::remove_file(&idle) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+            Err(Error::io("remove", idle, err))
+        }
+        _ => Ok(()),
     }
 }
 
@@ -257,14 +265,18 @@ impl Review {
         let Some(meta) = store::read_json::<ReviewMeta>(&dir.meta())? else {
             return Ok(None);
         };
+        // A copy of a review under another name is not cr's.
+        if ReviewDir::new(dir.data_dir(), &meta.key).root() != dir.root() {
+            return Ok(None);
+        }
         let Some(since) = store::read_json::<u64>(&dir.idle())? else {
             store::write_json_atomic(&dir.idle(), &now, "when a review was left")?;
             return Ok(None);
         };
         if let Some(keep) = keep {
-            // A mark is later than `since` when an earlier version, which leaves that as it is,
-            // made it, or when the clock was wrong as the review was found closed.
-            let last = since.max(modified(&dir.events())?);
+            // A file of the review is newer than `since` when an earlier version, which leaves that
+            // as it is, used it since, or when the clock was wrong as it was found closed.
+            let last = since.max(last_written(dir)?);
             if now.saturating_sub(last) >= keep.as_secs() {
                 discard(dir)?;
                 return Ok(Some(meta.key));
@@ -376,18 +388,29 @@ fn refuse_leading_out(dir: &ReviewDir) -> Result<(), Error> {
     Ok(())
 }
 
-/// When the file at `path` was last written, in seconds since the Unix epoch, or 0 when there is
-/// none.
-fn modified(path: &Path) -> Result<u64, Error> {
-    let read = std::fs::metadata(path).and_then(|metadata| metadata.modified());
-    match read {
-        Ok(modified) => Ok(modified
-            .duration_since(UNIX_EPOCH)
-            .map(|elapsed| elapsed.as_secs())
-            .unwrap_or_default()),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(0),
-        Err(source) => Err(Error::io("read", path, source)),
+/// When a file of the review in `dir` was last written, in seconds since the Unix epoch: its log,
+/// its view state, and its cached analyses, which every version dates anew as it reads them, so
+/// showing the review counts too.
+fn last_written(dir: &ReviewDir) -> Result<u64, Error> {
+    let mut last = 0;
+    for directory in ["", "view", "analysis"] {
+        for file in store::entries(&dir.root().join(directory))? {
+            let metadata = match std::fs::symlink_metadata(&file) {
+                // The marker is no use of the review.
+                Ok(metadata) if metadata.is_file() && file != dir.idle() => metadata,
+                Ok(_) => continue,
+                // Another review's open evicted it from the cache meanwhile.
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(source) => return Err(Error::io("read", file, source)),
+            };
+            let written = metadata
+                .modified()
+                .map_err(|source| Error::io("read", &file, source))?;
+            let since = written.duration_since(UNIX_EPOCH).unwrap_or_default();
+            last = last.max(since.as_secs());
+        }
     }
+    Ok(last)
 }
 
 #[cfg(test)]
@@ -569,8 +592,7 @@ pub(super) mod tests {
     }
 
     /// A compaction leaves one pack holding every recorded revision whole, from which alone
-    /// the review derives the history it recorded, and drops what no pin reaches, a pin a
-    /// recording left before it died included.
+    /// the review derives the history it recorded, and drops what no pin reaches.
     #[test]
     fn a_compaction_keeps_what_the_log_records_and_drops_the_rest() -> eyre::Result<()> {
         let recorded = Recorded::new(3)?;
@@ -713,7 +735,7 @@ pub(super) mod tests {
 
     /// An open while anything else has the review open, here a blob reader, removes nothing
     /// and compacts nothing; the next open that has the review to itself removes the pins of
-    /// captures older versions showed and of a recording that died, what captures, fetches and
+    /// captures older versions showed, what captures, fetches and
     /// repacks cut short left, read-only copies older versions made and what a drop could not
     /// remove, and compacts the archive.
     #[test]
@@ -848,14 +870,15 @@ pub(super) mod tests {
     /// snapshot that is pinned.
     #[test]
     fn a_review_with_an_older_log_or_none_keeps_what_is_pinned() -> eyre::Result<()> {
-        let left = Left::new()?;
-        left.cleaner.clean_up(&left.dir, None, 0)?;
-        let log = std::fs::read_to_string(left.dir.events())?;
-        let first = log.find('\n').map_or(0, |end| end + 1);
-        for restored in [log.get(..first), None] {
-            match restored {
-                Some(restored) => std::fs::write(left.dir.events(), restored)?,
-                None => std::fs::remove_file(left.dir.events())?,
+        for lost in [false, true] {
+            let left = Left::new()?;
+            left.cleaner.clean_up(&left.dir, None, 0)?;
+            let log = std::fs::read_to_string(left.dir.events())?;
+            let first = log.find('\n').map_or(0, |end| end + 1);
+            if lost {
+                std::fs::remove_file(left.dir.events())?;
+            } else {
+                std::fs::write(left.dir.events(), log.get(..first).unwrap_or_default())?;
             }
             left.cleaner.clean_up(&left.dir, None, SETTLED.as_secs())?;
             assert!(!left.has(&left.unrecorded)?);
@@ -901,27 +924,58 @@ pub(super) mod tests {
     }
 
     /// A review expires once nobody had it open for as long as reviews are kept, counted from
-    /// when it was first found closed, or from its last mark when that is later, as with a clock
-    /// that was wrong or an earlier version; without a limit none does.
+    /// when it was found closed, or from when a file of it was last written when that is later, as
+    /// when an earlier version showed it since or the clock was wrong; without a limit none does.
     #[test]
     fn a_review_expires_once_nobody_opened_it_for_as_long_as_reviews_are_kept() -> eyre::Result<()>
     {
         let left = Left::new()?;
         let keep = Duration::from_hours(24 * 60);
-        let marked = modified(&left.dir.events())?;
         let clean = |keep: Option<Duration>, now: u64| left.cleaner.clean_up(&left.dir, keep, now);
-        // The clock is at its epoch as the review is first found closed.
-        assert_eq!(clean(Some(keep), 0)?, None);
-        assert_eq!(clean(None, marked + 10 * keep.as_secs())?, None);
-        assert_eq!(clean(Some(keep), marked + keep.as_secs() - 1)?, None);
-        assert!(left.dir.root().exists());
+        let written = last_written(&left.dir)?;
+        assert!(written > keep.as_secs());
+
+        // Found closed while the clock was at its epoch, and some time after it was last written.
+        for (closed, last) in [(0, written), (written + 1_000, written + 1_000)] {
+            store::write_json_atomic(&left.dir.idle(), &closed, "when a review was left")?;
+            assert_eq!(clean(None, last + 10 * keep.as_secs())?, None);
+            assert_eq!(clean(Some(keep), last + keep.as_secs() - 1)?, None);
+        }
+        // An earlier version shows it, which dates a cached analysis anew.
+        let cached = store::entries(&left.dir.root().join("analysis"))?;
+        let cached = cached
+            .first()
+            .ok_or_else(|| eyre::eyre!("no cached analysis"))?;
+        let shown = written + 2_000;
+        std::fs::File::options()
+            .write(true)
+            .open(cached)?
+            .set_modified(UNIX_EPOCH + Duration::from_secs(shown))?;
+        assert_eq!(clean(Some(keep), shown + keep.as_secs() - 1)?, None);
 
         let key = store::read_json::<ReviewMeta>(&left.dir.meta())?.map(|meta| meta.key);
         assert!(key.is_some());
-        assert_eq!(clean(Some(keep), marked + keep.as_secs())?, key);
+        assert_eq!(clean(Some(keep), shown + keep.as_secs())?, key);
         assert!(!left.dir.root().exists());
-        assert_eq!(clean(Some(keep), marked + 2 * keep.as_secs())?, None);
+        assert_eq!(clean(Some(keep), shown + 2 * keep.as_secs())?, None);
         assert!(!left.dir.root().exists(), "a cleanup made it anew");
+        Ok(())
+    }
+
+    /// A copy of a review that someone put beside it never expires.
+    #[test]
+    fn a_copy_of_a_review_is_left_alone() -> eyre::Result<()> {
+        let left = Left::new()?;
+        let copy = left.dir.data_dir().join("reviews/copy");
+        std::fs::create_dir(&copy)?;
+        std::fs::copy(left.dir.meta(), copy.join("review.json"))?;
+        std::fs::write(copy.join("idle.json"), "0")?;
+        let dir = ReviewDir::listed(left.dir.data_dir(), copy.clone());
+        let expired = left
+            .cleaner
+            .clean_up(&dir, Some(Duration::ZERO), u64::MAX)?;
+        assert_eq!(expired, None);
+        assert!(copy.exists());
         Ok(())
     }
 
