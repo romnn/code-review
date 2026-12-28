@@ -4,7 +4,8 @@
 
 - **Space counts on the first press.** In the whole file (`=`), on a `Cargo.lock`'s packages, on a
   hunk you folded and on one off screen, `Space` first showed the code and only approved when pressed
-  again. It now approves at once and stays where you are.
+  again. It now approves at once. In the desktop app, holding it down no longer takes the approval
+  back.
 - **Finished reviews give their disk space back.** `cr` cleaned up after a review only when you opened
   that review again. Now each start of an app does it for every review nobody opened for a day, in the
   background.

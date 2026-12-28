@@ -684,8 +684,6 @@ pub struct Model {
     marking: Option<marks::Marking>,
     /// The key in hand.
     input: Option<guard::KeyInput>,
-    /// The review key pressed last, while it may still repeat.
-    press: Option<guard::Press>,
     /// Verdicts asked for but not yet recorded, shown at once.
     pub pending: HashMap<UnitId, MarkVerdict>,
     /// When the review last synced, and what a running fetch is doing.
@@ -822,7 +820,6 @@ impl Model {
             config_saving: false,
             marking: None,
             input: None,
-            press: None,
             pending: HashMap::new(),
             sync: Sync::default(),
             quitting: Quitting::No,

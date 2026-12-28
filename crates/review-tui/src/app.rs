@@ -1705,14 +1705,6 @@ mod tests {
         app.update(|model| model.dispatch(Action::FocusDiff));
         settle(&mut app, &receiver, &mut screen);
 
-        app.update(|model| {
-            model.dispatch(Action::LastHunk);
-            model.diff_scroll.stop();
-            model.diff_scroll.jump(0.);
-        });
-        app.render(&mut screen).unwrap();
-        let hunk = app.model().hunk().unwrap();
-        assert!(app.model().hunk_rows[hunk].start >= usize::from(app.panes.unwrap().list.height));
         let failure = Rc::new(Cell::new(Failure::None));
         let backend = CrosstermBackend::new(Output {
             failure: Rc::clone(&failure),

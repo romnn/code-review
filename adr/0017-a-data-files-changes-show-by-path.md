@@ -193,10 +193,9 @@ rendered, though a GitHub workflow's `${{ }}` is plain YAML text.
   key. Every other unit, a unit that is not
   a chunk among them, is listed after the entries under `Shown only in the text view`, each
   with its lines and whether it is still open, a stop for `j` and `k` where Enter shows its
-  hunk in the text. Each key acts on one press: no repeat of a held key acts, whatever shows
-  next ([ADR 11](0011-a-held-review-key-acts-only-on-what-its-press-began-on.md)). `gA` refuses
-  while the view shows, since it would approve the units the view leaves to the text, and a
-  review buffer, which shows no hunks while its file's diff shows the data, marks nothing.
+  hunk in the text. No repeat of a held key acts ([ADR 11](0011-a-review-key-marks-once-per-press.md)). `gA` refuses
+  while the view shows, but for a lockfile's packages, since it would approve the units the view
+  leaves to the text, and a review buffer, which shows no hunks while its file's diff shows the data, marks nothing.
 - **`K` hides a data view's key reorders, or shows them,** for that file, for the session. A
   line says how many it hides, and the units that make them need the text, so hiding a
   reorder never approves it.
@@ -222,9 +221,7 @@ rendered, though a GitHub workflow's `${{ }}` is plain YAML text.
   one it came from, never to one that only changes a bracket's line for something else, and
   then to the first that deletes or inserts that array's or object's own key, as when two
   arrays only swapped names. The text
-  shows at that hunk, the first of the entry's lines it changes in view, revealed as a jump is
-  ([ADR 11](0011-a-held-review-key-acts-only-on-what-its-press-began-on.md)), so a held key
-  marks nothing it did not begin on. Each entry's lines and keys are found as the data is read,
+  shows at that hunk, the first of the entry's lines it changes in view. Each entry's lines and keys are found as the data is read,
   and Enter looks each up against the file's sorted chunks by binary search, and a key's bytes
   against its chunk's edits by another, so it stays prompt on the largest document. `d` from
   the data view shows the text at the place it was left, which a capture that keeps the file's

@@ -8501,7 +8501,6 @@ fn a_key_held_across_a_change_never_marks_it() {
     edit_and_capture(&mut host, &repo, "uno", "two");
     host.dispatch(Action::FirstHunk);
     host.review_frame();
-    host.update(Model::hold);
     edit_and_capture(&mut host, &repo, "tres", "two");
     host.key(Action::ToggleApprove, true);
     assert!(
@@ -16789,6 +16788,10 @@ fn keys_right_after_the_buffer_key_act_on_the_frame_before() {
     host.dispatch(Action::ToggleBuffer);
     host.dispatch(Action::ToggleApprove);
     host.settle();
+    // A repeat takes nothing back.
+    host.review_frame();
+    host.key(Action::ToggleApprove, true);
+    host.settle();
     let model = host.model();
     assert_eq!(model.mode, Mode::Diff);
     let approved = |hunk| hunk_badges(model, hunk) == [rows::Badge::Accepted];
@@ -17391,8 +17394,7 @@ fn space_j_space_before_a_save_approve_the_changes_each_sees() {
 }
 
 /// A recapture that moves a unit along an unchanged link keeps its selected change as itself,
-/// its lines moved with the unit, and a key held on it goes on acting on that change, never on
-/// the change that came to stand where it stood.
+/// its lines moved with the unit, never the change that came to stand where it stood.
 #[test]
 fn a_recapture_keeps_the_selected_change_as_itself() {
     let dir = tempfile::tempdir().unwrap();
@@ -17413,7 +17415,6 @@ fn a_recapture_keeps_the_selected_change_as_itself() {
     let selected = |host: &Host| host.model().rows.hunks[host.model().hunk().unwrap()].at();
     assert_eq!(selected(&host), Some(41));
     host.review_frame();
-    host.update(Model::hold);
 
     // Twenty lines that change nothing reviewed come above the header.
     let above = "// new\n".repeat(20);
@@ -17429,16 +17430,9 @@ fn a_recapture_keeps_the_selected_change_as_itself() {
     assert_eq!(selected(&host), Some(61), "the same change, moved");
 
     host.review_frame();
-    host.key(Action::ToggleApprove, true);
+    host.dispatch(Action::ToggleApprove);
     host.settle();
-    assert_eq!(
-        run_lines(host.model()),
-        [41, 81],
-        "the held key approved it"
-    );
-    host.key(Action::ToggleApprove, true);
-    host.settle();
-    assert_eq!(run_lines(host.model()), [41, 81], "and nothing after it");
+    assert_eq!(run_lines(host.model()), [41, 81]);
 }
 
 /// Coming back to a file, and switching the view on a change that only removes lines, which
@@ -21343,8 +21337,7 @@ fn the_data_view_marks_the_units_it_shows_whole() {
     assert_eq!(status_text(model), "1 hunk left in the text view");
 }
 
-/// Enter shows the text at the hunk of the selected entry, revealed, so a held review key
-/// marks nothing until it is pressed again.
+/// Enter shows the text at the hunk of the selected entry.
 #[test]
 fn enter_jumps_to_the_hunk_of_the_entry() {
     let dir = tempfile::tempdir().unwrap();
@@ -21380,13 +21373,6 @@ fn enter_jumps_to_the_hunk_of_the_entry() {
         "the hunk shows the reordered keys"
     );
     assert_eq!(status_text(model), "");
-    assert!(
-        host.model()
-            .press
-            .as_ref()
-            .is_none_or(|press| press.target.is_none()),
-        "no held key acts on what the jump revealed"
-    );
 }
 
 /// A `Cargo.lock` in which `tallow` moves a version and the lockfile's own version changes.
@@ -21503,7 +21489,7 @@ fn a_lockfile_lists_its_packages_in_either_view() {
                 moves: 0,
                 entry: 0,
                 pointer: None,
-                text_only: 1,
+                text_only: 0,
             }),
             "{view:?}"
         );
@@ -21638,6 +21624,7 @@ fn space_on_a_lockfiles_packages_approves_the_file() {
             let units = model.view().unwrap().units_of_file("Cargo.lock");
             assert_eq!(model.pending.len(), units.len(), "{view:?}");
             assert_eq!(status_text(model), "");
+            assert!(crate::paint::bars::hint_available(model, "ToggleApprove"));
         }
     }
 }
@@ -21821,7 +21808,7 @@ fn find_lands_on_a_package() {
             moves: 0,
             entry: 1,
             pointer: None,
-            text_only: 1,
+            text_only: 0,
         })
     );
 }

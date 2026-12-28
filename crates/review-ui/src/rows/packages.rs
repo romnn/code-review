@@ -15,16 +15,19 @@ use review_core::structure::{LockfileDiff, Package, PackageChange};
 
 use super::{DataRows, DataStop, Layout, Note, RowKind, note_row};
 
-/// Lays out `lockfile`'s package changes as section `file`'s rows of `unit`, its first, each a
-/// stop, and then, as one more stop, how many of `outside`, the units that change the lockfile
-/// outside these packages, there are.
+/// Lays out `lockfile`'s package changes as section `file`'s rows of the first of `whole`, the
+/// file's units, which the review keys mark together, each a stop, and then, as one more stop, how
+/// many of `outside`, the units that change the lockfile outside these packages, there are.
 pub(super) fn lay_out(
     layout: &mut Layout,
     file: usize,
-    unit: UnitId,
     lockfile: &LockfileDiff,
+    whole: &[UnitId],
     outside: &[UnitId],
 ) {
+    let Some(&unit) = whole.first() else {
+        return;
+    };
     let changes = &lockfile.packages;
     let mut stops = Vec::with_capacity(changes.len() + 1);
     for (index, change) in changes.iter().enumerate() {
@@ -53,8 +56,8 @@ pub(super) fn lay_out(
     }
     layout.data = Some(DataRows {
         stops,
-        whole: Vec::new(),
-        text_only: outside.to_vec(),
+        whole: whole.to_vec(),
+        text_only: Vec::new(),
         folded: 0,
     });
 }

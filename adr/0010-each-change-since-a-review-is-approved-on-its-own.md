@@ -50,9 +50,7 @@ diff that can align differently whenever either side changes.
   preview opened at a run and a switch between the file and hunks views keep the hunk equal to
   it, and a capture follows it along an unchanged link, its lines moved as the unit's. When no
   run is equal, the selection falls back to the unit's run at or after its line, a place to
-  read on from that the held-key guard of
-  [ADR 11](0011-a-held-review-key-acts-only-on-what-its-press-began-on.md) takes for a new
-  target.
+  read on from.
 - **Each run is a display hunk,** a stop for `j`/`k` and a Space target of its own, with no
   header, so its bar runs along it alone; the file's header gives its label. Space queues the
   approval like any mark, even while another saves, and moves on to the next open change at

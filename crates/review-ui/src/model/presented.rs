@@ -6,7 +6,6 @@ use std::sync::Arc;
 use review_core::tree::NodeKind;
 use review_core::{MarkVerdict, ShownRun, UnitId};
 
-use super::guard::Aim;
 use super::picker::Results;
 use super::preview::Opening;
 use super::{Field, Mode, Model, Overlay};
@@ -139,28 +138,12 @@ pub(super) struct ReviewTarget {
     pub(super) text_only: usize,
 }
 
-impl ReviewTarget {
-    pub(super) fn aim(&self) -> Option<Aim> {
-        if self.data {
-            return None;
-        }
-        Some(match &self.change {
-            Some(change) => Aim::Change(change.clone()),
-            None => Aim::Units(self.units.clone()),
-        })
-    }
-}
-
 impl PresentedFrame {
     /// Includes the text selected in the front end's native field, if it belongs to this frame.
     pub fn field_selection(&mut self, field: Field, id: u64, text: String) {
         if self.focus.field_identity() == Some((field, id)) {
             self.copy = Some(text);
         }
-    }
-
-    pub(super) fn aim(&self) -> Option<(u64, Aim)> {
-        Some((self.shown, self.review.as_ref().ok()?.aim()?))
     }
 
     pub(super) fn buffer_return(&self) -> Option<&Hunk> {
@@ -385,7 +368,7 @@ impl Model {
             let left = data
                 .text_only
                 .iter()
-                .filter(|&unit| self.unit_open(Some(&view), *unit) && !units.contains(unit));
+                .filter(|&&unit| self.unit_open(Some(&view), unit));
             left.count()
         });
         Ok(ReviewTarget {

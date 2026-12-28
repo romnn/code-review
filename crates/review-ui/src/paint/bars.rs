@@ -545,6 +545,9 @@ fn bar_hints(
         "ToggleDiffStyle" => style.clone(),
         // A PDF is one unit, whatever page shows.
         "ToggleApprove" if model.approves_pdf() => "approve PDF".to_owned(),
+        "ToggleApprove" if area == Area::Diff && model.shows_packages() => {
+            "approve file".to_owned()
+        }
         // A data view approves every change it shows whole, whichever entry is selected.
         "ToggleApprove" if area == Area::Diff && model.shows_data() => {
             "approve shown changes".to_owned()

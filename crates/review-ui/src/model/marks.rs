@@ -31,6 +31,9 @@ const LOADING: &str = "Not marked: still loading";
 /// The refusal of a mark on the tree cursor's node while another's diff shows.
 const NOT_SHOWN: &str = "Not marked: its diff is not shown";
 
+/// The refusal of a mark on a repeat of a key held down.
+const HELD: &str = "Not marked: key held down";
+
 /// Said where every hunk still to review is folded, which no key that goes to one finds.
 pub(super) const FOLDED_LEFT: &str = "Folded hunks left to review";
 
@@ -104,7 +107,7 @@ impl Model {
             return Ok(vec![self.rows.hunks.get(hunk).ok_or_else(nothing)?.unit]);
         }
         if self.shows_data() {
-            return self.data_marks(installed);
+            return self.data_marks();
         }
         if let InstalledTarget::Folder(folder) = &installed.target
             && folder.only_file().is_none()
@@ -150,7 +153,7 @@ impl Model {
                 && folder.files.iter().eq(files.iter())
             {
                 if self.shows_data() {
-                    return self.data_marks(view);
+                    return self.data_marks();
                 }
                 return Ok(view.units.clone());
             }
@@ -168,7 +171,7 @@ impl Model {
             && path == &node.path
         {
             if self.shows_data() {
-                return self.data_marks(view);
+                return self.data_marks();
             }
             return Ok(view.units.clone());
         }
@@ -181,16 +184,10 @@ impl Model {
         Err(NOT_SHOWN.to_owned())
     }
 
-    /// The units a review key acts on in the data view of `installed`: the whole file's for a
-    /// lockfile's packages, else those the view shows whole, or why there are none. A folded
-    /// summary hides where its moves went, so nothing is marked until each is expanded.
-    fn data_marks(
-        &self,
-        installed: &super::selected::InstalledView,
-    ) -> Result<Vec<UnitId>, String> {
-        if self.shows_packages() {
-            return Ok(installed.units.clone());
-        }
+    /// The units a review key acts on in a data view, those it shows whole, or why there are
+    /// none: a folded summary hides where its moves went, so nothing is marked until each is
+    /// expanded.
+    fn data_marks(&self) -> Result<Vec<UnitId>, String> {
         let data = self
             .rows
             .data
@@ -211,13 +208,11 @@ impl Model {
             return;
         }
         let frame = self.presented_frame.clone();
-        let aim = frame.as_ref().and_then(|frame| frame.aim());
-        if let Some(why) = self.held_refusal(aim) {
-            self.refuse(why);
+        if self.key_repeats() {
+            self.refuse(HELD);
             return;
         }
         if let Some(why) = self.refusal() {
-            self.revealed();
             self.refuse(why);
             return;
         }
@@ -228,7 +223,6 @@ impl Model {
         let target = match &frame.review {
             Ok(target) => target,
             Err(why) => {
-                self.revealed();
                 self.refuse(why);
                 return;
             }
@@ -336,11 +330,8 @@ impl Model {
             self.refuse("Not marked: quitting");
             return;
         }
-        // The batch acts on every file at once, so it takes a fresh press each time: no repeat
-        // of its key acts, whatever it shows. It reads the held flag alone, since resolving
-        // what the selection marks can scan a large folder.
-        if self.input.is_some_and(|input| input.held) {
-            self.refuse("Not marked: key held down");
+        if self.key_repeats() {
+            self.refuse(HELD);
             return;
         }
         if let Some(why) = self.refusal() {
@@ -498,8 +489,6 @@ impl Model {
             self.select_hunk(next);
             return;
         }
-        // The approved hunk may have folded under the view; it stays in sight.
-        self.reveal_hunk();
         if self.folded_open_file().is_some() {
             self.stands(FOLDED_LEFT);
         }
