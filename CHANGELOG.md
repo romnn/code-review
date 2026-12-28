@@ -46,10 +46,10 @@
   has reviewed text as it is.
 - **`cr export` keeps a flag after a reformatting.** A flagged or accepted hunk that was only
   reformatted since was missing from the export, though `cr status` and the apps counted it.
-- **Breaking:** `--file` takes the paths a shell completes. `cr mark --file` and `cr show --file` read
-  a path from the directory `cr` runs in, as git does, so `src/`, `./src` and `../src` work. In a
-  subdirectory, give the path from there instead of from the repository's root. `cr show --file` also
-  takes a directory, and fails when nothing changed there instead of printing an empty review.
+- **Breaking:** `--file` reads a relative path from the directory `cr` runs in, as git does, so `src/`,
+  `./src` and `../src` work in `cr mark` and `cr show`. In a subdirectory of the reviewed repository,
+  give the path from there instead of from its root. `cr show --file` also takes a directory, and
+  fails when nothing changed there instead of printing an empty review.
 - **A partial clone's remote is found.** After `git clone --filter=blob:none`, `cr` did not see the
   remote, so it looked up no pull request, and with a second remote it compared with the local
   default branch, which hid unpushed commits.

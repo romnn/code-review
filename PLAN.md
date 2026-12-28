@@ -1344,9 +1344,8 @@ pull request, which the caller looks up on its own with `github::for_checkout`, 
 reviewer (where it pushes and pulls, a fork, the ref `gh pr checkout` tracks), and whose answer
 counts only when the branch (`BranchIdentity`: its name, `branch.<name>.remote` and `.merge`,
 where it pushes, `.pushRemote` or else `remote.pushDefault`, and its upstream's commit) was the
-same before and after `gh` ran, and when the pull request is the one the branch pulls (the head
-its merge ref names, the pull request of a `refs/pull/<n>/head` merge ref, or without one the
-head of the branch's own name); and the base, the first of:
+same before and after `gh` ran and the checkout did not switch meanwhile, there and back included;
+and the base, the first of:
 
 1. while that pull request is open, its base branch on the remote whose URL is its base
    repository, unless the checkout holds newer history of that remote's default branch, as
@@ -1366,9 +1365,10 @@ head of the branch's own name); and the base, the first of:
 
 The caller passes what it found for every local branch, and a capture takes what was found for
 the branch it sees checked out, only while that branch still pulls from and pushes to where it
-did then (`BranchIdentity::tracks_the_same`, which ignores the local name of a branch that
-pulls a ref, so a rename keeps the pull request; a push or a fetch moving its upstream's commit
-keeps it too until it is looked up again), so a capture taken as the branch switches
+did then (`BranchIdentity::tracks_the_same`; a push or a fetch moving its upstream's commit
+keeps it until it is looked up again, and a renamed branch is looked up anew, since two branches
+that pull the same ref, such as `main`, have pull requests of their own), so a capture taken as
+the branch switches
 or is pointed elsewhere never resolves the base from another; no branch name is matched against
 the pull request's head. The header and the title show the pull request that capture used.
 

@@ -20609,9 +20609,8 @@ fn with_fake_gh(dir: &Path, repo: &Path) -> review_core::Repo {
             #!/bin/sh
             bin=$(dirname "$0")
             base=$(cat "$bin/gh.base" 2>/dev/null || echo feat/a)
-            head=$(cat "$bin/gh.head" 2>/dev/null || echo feat/b)
             if [ "$(git symbolic-ref --short HEAD)" = feat/b ]; then
-                printf '{"number":7,"url":"https://github.com/owner/repo/pull/7","state":"OPEN","baseRefName":"%s","headRefName":"%s","headRepository":null,"headRepositoryOwner":null,"author":null}' "$base" "$head"
+                printf '{"number":7,"url":"https://github.com/owner/repo/pull/7","state":"OPEN","baseRefName":"%s","headRefName":"feat/b","headRepository":null,"headRepositoryOwner":null,"author":null}' "$base"
             else
                 echo 'no pull requests found for branch' >&2
                 exit 1
@@ -20628,12 +20627,10 @@ fn with_fake_gh(dir: &Path, repo: &Path) -> review_core::Repo {
     checkout
 }
 
-/// Has the fake `gh` of [`with_fake_gh`] in `dir` answer with pull request 7 into `base`, from
-/// `head`.
+/// Has the fake `gh` of [`with_fake_gh`] in `dir` answer with pull request 7 into `base`.
 #[cfg(unix)]
-fn gh_answers(dir: &Path, base: &str, head: &str) {
+fn gh_answers(dir: &Path, base: &str) {
     std::fs::write(dir.join("bin/gh.base"), base).unwrap();
-    std::fs::write(dir.join("bin/gh.head"), head).unwrap();
 }
 
 /// The checkout of #25 in `dir`: `feat/b`, whose pull request 7 targets `feat/a`, branched from
@@ -20866,7 +20863,7 @@ fn a_lookup_that_changes_while_the_review_opens_takes_the_capture_anew() {
     std::fs::write(repo.join("c.rs"), "fn c() {}\n").unwrap();
     let mut held = vec![first];
     for base in ["main", "feat/a"] {
-        gh_answers(dir.path(), base, "feat/b");
+        gh_answers(dir.path(), base);
         host.update(|model| model.pulls.make_due());
         host.update(Model::pull_request_due);
         held.push(hold_back(&mut host, verified));
@@ -20930,27 +20927,6 @@ fn branches_that_follow_main_have_their_own_pull_requests() {
     host.update(Model::changed);
     host.settle();
     assert_eq!(header(host.model()), "feat/c → origin/main");
-}
-
-/// A pull request `gh` finds for neither the branch pulled nor the local one's name, as for a
-/// branch that a refspec pushes to `topic`, is no race to take again at once: the review opens
-/// on the default branch, saying the pull request's base is unavailable.
-#[cfg(unix)]
-#[test]
-fn a_pull_request_of_another_head_opens_on_the_default_branch() {
-    let dir = tempfile::tempdir().unwrap();
-    let (mut host, _repo) = stacked_checkout(dir.path(), false, "main");
-    gh_answers(dir.path(), "feat/a", "topic");
-    show_opened(&mut host);
-    for completion in hold_back(&mut host, pull_request_lookup) {
-        host.complete(completion);
-    }
-    assert!(!host.model().pulls.running(), "looked up again at once");
-    host.settle();
-    assert_eq!(
-        header(host.model()),
-        "feat/b · PR base unavailable · using origin/main"
-    );
 }
 
 /// A lookup `gh` could not answer, here as it timed out, lets the review open on the default

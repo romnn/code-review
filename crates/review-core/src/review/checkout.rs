@@ -14,7 +14,7 @@ use serde::Serialize;
 use super::github::{self, BranchPullRequest, CheckoutPullRequest, PullRequestState};
 use super::{Review, ReviewTarget, RevisionInput, clone};
 use crate::error::Error;
-use crate::git::{Busy, Head, IndexStamp, LeftOut, Repo};
+use crate::git::{Busy, FileStamp, Head, LeftOut, Repo};
 use crate::ids::ObjectId;
 
 /// What a capture of a working tree was taken of, and compared with.
@@ -264,7 +264,7 @@ struct Observation {
     /// base the capture may be compared with, read with the subject so that both tips are
     /// pinned.
     default: Option<Candidate>,
-    index: Option<IndexStamp>,
+    index: Option<FileStamp>,
 }
 
 /// A branch a capture may be compared with, and the commit it is at.
