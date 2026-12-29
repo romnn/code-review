@@ -1205,11 +1205,7 @@ impl ReviewApp {
 
     /// The buffer: the whole file with change markers in the gutter, the cursor line, find
     /// matches and the selection.
-    fn render_buffer(
-        &self,
-        coverage: RowCoverage,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    fn render_buffer(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let colors = self.palette();
         let row_height = self.sizes().row_height();
         let (Some(lines), Some(buffer_header)) = (
@@ -1219,7 +1215,7 @@ impl ReviewApp {
             return div().into_any_element();
         };
         let header = self.render_buffer_header(buffer_header, &colors, cx);
-        let list = self.render_buffer_lines(lines, &colors, coverage);
+        let list = self.render_buffer_lines(lines, &colors);
         v_flex()
             .flex_1()
             .min_w_0()
@@ -1255,7 +1251,6 @@ impl ReviewApp {
         &self,
         lines: BufferLines,
         colors: &Palette,
-        coverage: RowCoverage,
     ) -> impl IntoElement + use<> {
         let colors = *colors;
         let row_height = self.sizes().row_height();
@@ -1358,7 +1353,6 @@ impl ReviewApp {
                 })
                 .collect()
         })
-        .with_decoration(coverage)
         .track_scroll(&self.lists.handles.buffer)
         .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::FitList)
         .size_full()
@@ -1917,7 +1911,6 @@ impl ReviewApp {
     fn relayout_check(
         &self,
         diff: Rc<FrameCell<Range<usize>>>,
-        buffer: Rc<FrameCell<Range<usize>>>,
         picker: Rc<FrameCell<Range<usize>>>,
         said: u64,
         platform_draw: bool,
@@ -1953,7 +1946,6 @@ impl ReviewApp {
                             let diff = diff.take();
                             this.note_bench_draw(diff);
                             let mut frame = this.frame_targets(&review_ui::model::FrameCoverage {
-                                buffer: buffer.take(),
                                 picker: picker.take(),
                                 said,
                             });
@@ -2007,11 +1999,9 @@ impl Render for ReviewApp {
         });
         self.images.retain(self.driver.model(), window);
         let diff = Rc::new(FrameCell::default());
-        let buffer = Rc::new(FrameCell::default());
         let picker = Rc::new(FrameCell::default());
         let right = if self.mode == Mode::Buffer && self.buffer.is_some() {
-            self.render_buffer(RowCoverage(Rc::clone(&buffer)), cx)
-                .into_any_element()
+            self.render_buffer(cx).into_any_element()
         } else if self.viewing_pages() {
             v_flex()
                 .flex_1()
@@ -2122,7 +2112,7 @@ impl Render for ReviewApp {
                     }),
             )
             .children(self.render_settings(window, cx))
-            .child(self.relayout_check(diff, buffer, picker, said, platform_draw, cx))
+            .child(self.relayout_check(diff, picker, said, platform_draw, cx))
             .child(Self::around_check(cx))
             .child(Self::focus_follower(cx));
         window_border().child(content)

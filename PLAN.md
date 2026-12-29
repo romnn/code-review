@@ -1633,8 +1633,8 @@ it, muted, so it never reads as code.
     tree to the files that still need review for the window's session, saying how many it
     hides; a file approved under the cursor stays until the cursor leaves it, and so do the files
     of a folder under it. A filtered tree
-    shows its folders open, and a filtered folder cannot be marked as a whole, since it hides
-    some of its files. Folded folders are saved with
+    shows its folders open, and the review keys on a filtered folder mark the files it shows.
+    Folded folders are saved with
     the review whenever they change and fold again when it reopens, except folders the shown
     revision no longer has; the review opens at the first file that needs the reviewer outside
     them, and unfolds one only when every such file is folded away. Quitting saves where the
@@ -1867,8 +1867,7 @@ it, muted, so it never reads as code.
   between a header and its code, and runs on where the viewport cuts it, so units of one
   display hunk read as one diff and still show where each ends, the next Space's among them;
   side by side, a paired row has one bar. A data view's selected entry has a plain neutral bar,
-  uncapped, since Space approves every change the view shows (`approve shown changes`), or on a
-  lockfile's packages the whole file (`approve file`). Each row of a hunk
+  uncapped, since Space approves the whole file (`approve file`). Each row of a hunk
   approved automatically shows a quiet `A` beside its bar, since it shares the green of the
   reviewer's own approvals, and loses it once reopened, keeping its `≈`; a fold row's and a
   header's words for the state come from the same review state, at once.

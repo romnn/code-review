@@ -1,4 +1,4 @@
-# 17. A data file's changes show by path, and approve what they show whole
+# 17. A data file's changes show by path, and Space there approves the file
 
 **Status:** accepted · **Date:** 2026-12-04
 
@@ -136,13 +136,12 @@ rendered, though a GitHub workflow's `${{ }}` is plain YAML text.
   or after whitespace, as approval reads comments too, and `?` an explicit key only before
   whitespace, so `?probe` is a plain key; anything else falls back, so every byte of a version
   is inside a value or one of those.
-- **The review keys in a view by path act on every unit it shows whole.** Its rows belong to no
-  hunk, so no bars, badges, ruler marks or hunk headers show. Space, `!` and `u`, in
-  the diff or on its file in the files, approve, flag or reset at once all the units of the file
-  whose every change the view shows, as on a file in the files, and the status line says how
-  many hunks it leaves to the text. A unit is shown whole when its chunk's lines are those
+- **The review keys in a view by path mark the whole file.** Its rows belong to no hunk, so no
+  bars, badges, ruler marks or hunk headers show. Space, `!` and `u` approve, flag or reset the
+  file from any entry, as on its row in the files, whatever a summary of moves folds.
+- **What the view does not show whole is listed after its entries.** A unit is shown whole when its chunk's lines are those
   of the versions read, it changes no whitespace the formatting proof cannot judge, such as a
-  line ending, and then by its format's rule (`Changes::units_shown`). In JSON either it
+  line ending, and then by its format's rule (`Changes::units_only_in_text`). In JSON either it
   changes tokens, none of them inside an edit the view hides, or it only lays its text out anew
   inside a shown edit's key and value or the whitespace around them, as a value moved deeper is
   re-indented. The comparison accounts for every token that differs: one inside an edit
@@ -188,17 +187,15 @@ rendered, though a GitHub workflow's `${{ }}` is plain YAML text.
   `script: >- # new`. A key reorder shows a kept member's fragments only where its
   text is the same in both versions, since it shows only the order, and hidden it hides every
   kept member's fragments, even where a visible replacement covers the same bytes. The edits a view hides are the key
-  reorders the reviewer hid. While a summary of moves is folded the keys mark nothing and say
-  so, since it hides where each value went, which the text may say only through an ancestor's
-  key. Every other unit, a unit that is not
+  reorders the reviewer hid. Every other unit, a unit that is not
   a chunk among them, is listed after the entries under `Shown only in the text view`, each
   with its lines and whether it is still open, a stop for `j` and `k` where Enter shows its
   hunk in the text. No repeat of a held key acts ([ADR 11](0011-a-review-key-marks-once-per-press.md)). `gA` refuses
   while the view shows, but for a lockfile's packages, since it would approve the units the view
   leaves to the text, and a review buffer, which shows no hunks while its file's diff shows the data, marks nothing.
 - **`K` hides a data view's key reorders, or shows them,** for that file, for the session. A
-  line says how many it hides, and the units that make them need the text, so hiding a
-  reorder never approves it.
+  line says how many it hides, and the units that make them are listed as shown only in the
+  text.
 - **Enter shows the text at the selected entry's hunk.** A key reorder leads to the first unit
   that deletes or inserts the own text of a kept key whose order changed against another key,
   an edit of changed tokens covering a byte of it, looking through those keys in the new order
@@ -292,13 +289,13 @@ rendered, though a GitHub workflow's `${{ }}` is plain YAML text.
 
 ## Consequences
 
-- A data file's changes read by meaning, and approving from a view by path approves only lines
-  whose every change it shows; what it leaves to the text stays open and listed. A lockfile's
-  packages approve the whole file, what changes outside them included.
+- A data file's changes read by meaning, and Space approves the whole file from its view, what the
+  view only lists included: the moves a summary folds, the hunks shown only in the text and the
+  changes outside a lockfile's packages. The reviewer decides how closely to look.
 - The data view shows no layout, so whitespace that comes with a changed token is approved with
   it, such as a blank line inserted beside an added member: JSON gives whitespace no meaning,
   and a unit that only lays its text out away from every change still needs the text.
-- A TOML unit approves only what its entries' fragments show, so a respelling of the same data,
+- A TOML unit is shown whole only by its entries' fragments, so a respelling of the same data,
   a reworded comment, or a comment beside a changed value in the same unit leaves the unit to
   the text, and so does a member a key reorder moved whose text changed too. So does an edit
   beside an array's or an inline table's trailing comma, such as an element appended to a
@@ -307,7 +304,7 @@ rendered, though a GitHub workflow's `${{ }}` is plain YAML text.
 - Two YAML documents that pair by position compare by path even when they describe unrelated
   things, such as a service replaced by a config map between the same neighbors: the entries
   list their differences, from which a reviewer reads the replacement.
-- A YAML unit approves only what its fragments show, so a blank line added beside a member, a
+- A YAML unit is shown whole only by its fragments, so a blank line added beside a member, a
   re-indented line, a comment beside a change, or a `#` inside a string on a changed line leaves
   the unit to the text. A block scalar's fragment ends with its last line holding anything but
   whitespace, so a change only in what the lines of whitespace after it decode to, such as
@@ -367,8 +364,6 @@ rendered, though a GitHub workflow's `${{ }}` is plain YAML text.
 - **Finding the changes outside the packages by their data.** Comparing the lockfile's other
   members and its comments by value misses a comment deleted of two alike and counts one edited
   inside a package; the text's own units, read against the records' lines, miss neither.
-- **Approving from a lockfile's packages.** A row leaves its package's checksum, source and
-  dependencies folded, so marking its hunks from it would count unseen lines as reviewed.
 - **Approving one entry at a time.** An entry rarely matches a unit: one unit may hold several
   entries, and one entry's value may span several units, so approving an entry would approve
   lines of entries the reviewer had not yet read, or need a review state of its own beside the
@@ -377,10 +372,9 @@ rendered, though a GitHub workflow's `${{ }}` is plain YAML text.
   unchanged values when it aligns lines its own way, such as an emptied array's closing bracket
   and the key after it, so the units of a restructured file would never show whole, though
   the comparison proves those values unchanged.
-- **Approving while a summary of moves is folded,** or vetoing only the units that change a
-  folded move's own tokens. The summary names how many values moved, not which went where,
-  such as two values swapped on the way, and the text may carry a move's path in an ancestor's
-  key alone, which no span of the move takes in.
+- **Marking only the units the view shows whole,** and nothing while a summary of moves is
+  folded. Space then refused or left hunks open for reasons the reviewer had to read up on, and a
+  file read by its data needed the text too before it was done.
 - **Looking only for the keys a reorder moved,** the fewest that explain it: those outside a
   longest run of keys in the same order in both versions. The text diff aligns lines on its
   own, so it may keep such a key's line and move the keys around it instead, such as `a, c, b`
@@ -404,7 +398,7 @@ rendered, though a GitHub workflow's `${{ }}` is plain YAML text.
   `crates/review-core/src/structure/toml.rs`, `crates/review-core/src/structure/yaml.rs`,
   `crates/review-core/src/structure/compare.rs` (`Comparison::documents`),
   `crates/review-core/src/structure/coverage.rs`, `crates/review-core/src/view.rs`
-  (`units_shown`),
+  (`units_only_in_text`),
   `crates/review-core/src/structure/moves.rs`, `crates/review-core/src/view.rs`
   (`first_unit_showing`, `first_unit_changing`, `first_unit_touching`)
 - `crates/review-ui/src/model/data.rs` (`Model::toggle_data`, `Model::jump_to_text`,
@@ -412,7 +406,7 @@ rendered, though a GitHub workflow's `${{ }}` is plain YAML text.
   (`Model::review_target`)
 - `crates/review-ui/src/rows/data.rs` (`data_entries`, `fragment_entry`, `section`),
   `crates/review-ui/src/rows/packages.rs`,
-  `crates/review-ui/src/model/data.rs` (`Model::show_package_text`, `Model::packages_refusal`)
+  `crates/review-ui/src/model/data.rs` (`Model::show_package_text`)
 - `crates/review-ui/src/syntax/mod.rs` (`is_template`)
 - `crates/review-ui/src/paint/annotation.rs`, `crates/review-ui/src/paint/code.rs`
   (`Frame::Entry`)

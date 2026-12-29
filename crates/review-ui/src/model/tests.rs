@@ -355,15 +355,12 @@ fn hunk_drawn(model: &Model, hunk: usize) -> bool {
 }
 
 fn present_at_scroll_offset(model: &mut Model) {
-    let buffer = scroll::whole_rows(model.buffer_scroll.offset());
-    let height = scroll::whole_rows(model.grid().viewports.of(List::Buffer).unwrap_or_default());
     let picker = model.list_scroll(List::Picker).map_or(0..0, |list| {
         let height = model.grid().viewports.of(List::Picker).unwrap_or_default();
         let first = scroll::whole_rows(list.offset());
         first..first + scroll::whole_rows(height)
     });
     model.present(model.frame_targets(&super::FrameCoverage {
-        buffer: buffer..buffer + height,
         picker,
         said: model.said_count(),
     }));
@@ -15251,7 +15248,7 @@ fn an_approved_file_stays_through_revisions_and_queries() {
 
 /// A click on a folder below a file approved under the cursor lands on that folder, though the
 /// file goes from the rows above it; the folder's diff shows only its files that need review,
-/// and Space does not mark the folder whole, which would mark the hidden ones too.
+/// and Space approves exactly those, under `/` too, where they stay in place for `u`.
 #[test]
 fn a_folder_clicked_shows_and_marks_only_the_files_that_need_review() {
     let dir = tempfile::tempdir().unwrap();
@@ -15274,11 +15271,46 @@ fn a_folder_clicked_shows_and_marks_only_the_files_that_need_review() {
     assert_ne!(wanted.len(), files_under(model, "src").len());
     assert_eq!(sections(model), wanted);
 
+    let approved = |host: &Host| {
+        let model = host.model();
+        let view = model.view().unwrap();
+        files_under(model, "src")
+            .into_iter()
+            .filter(|path| {
+                let units = view.units_of_file(path);
+                units
+                    .iter()
+                    .all(|unit| model.pending.get(unit) == Some(&MarkVerdict::Accepted))
+            })
+            .collect::<Vec<String>>()
+    };
+    let narrowed: Vec<String> = wanted
+        .iter()
+        .filter(|path| path.contains("engine"))
+        .cloned()
+        .collect();
+    assert!(!narrowed.is_empty() && narrowed.len() < wanted.len());
+    filter_tree(&mut host, "engine");
+    let position = folder_at(host.model(), "src");
+    host.update(|model| model.tree_move_to(position));
+    host.settle();
     host.review_frame();
     host.dispatch(Action::ToggleApprove);
-    let model = host.model();
-    assert_eq!(model.pending.len(), 0, "nothing is marked");
-    assert_eq!(model.status(), "Not marked: approved files are hidden (O)");
+    assert_eq!(approved(&host), narrowed, "{}", host.model().status());
+    assert_eq!(shown_files(host.model()), narrowed, "in place for u");
+    host.review_frame();
+    host.dispatch(Action::ResetReview);
+    assert_eq!(approved(&host), Vec::<String>::new());
+
+    filter_tree(&mut host, "");
+    host.settle();
+    let position = folder_at(host.model(), "src");
+    host.update(|model| model.tree_move_to(position));
+    host.settle();
+    assert_eq!(sections(host.model()), wanted);
+    host.review_frame();
+    host.dispatch(Action::ToggleApprove);
+    assert_eq!(approved(&host), wanted, "{}", host.model().status());
 }
 
 /// Filters that leave no file show no diff and say why, and rows that show again come with the
@@ -16809,6 +16841,25 @@ fn space_in_the_buffer_approves_at_once() {
             host.dispatch(Action::ToggleBuffer);
         }
     }
+}
+
+/// Space approves the hunk at the buffer's cursor though the wheel scrolled it off screen.
+#[test]
+fn space_in_the_buffer_approves_off_screen() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = added_replaced_removed(dir.path(), "a.txt", 200, settings());
+    host.dispatch(Action::ToggleBuffer);
+    host.update(|model| model.set_buffer_cursor(0, 0));
+    host.present_current();
+    host.update(|model| model.wheel_list(List::Buffer, Wheel::Precise(100.0)));
+    host.settle();
+    host.present_current();
+    assert!(host.model().buffer_scroll.offset() >= 1.0);
+    host.dispatch(Action::ToggleApprove);
+    host.settle();
+    let badges = |hunk| hunk_badges(host.model(), hunk);
+    assert_eq!(badges(0), [rows::Badge::Accepted]);
+    assert_eq!(badges(1), [rows::Badge::Unreviewed]);
 }
 
 /// Approving the last open hunk at its end, taller than the screen and above an approved one the
@@ -21481,11 +21532,10 @@ fn the_data_view_lists_changes_by_path() {
     );
 }
 
-/// In a data view the review keys act on every unit it shows whole, in the diff and in the
-/// files on the file it shows alike; hiding its key reorders leaves the unit that makes one to
-/// the text, listed after the entries.
+/// In a data view the review keys mark the whole file, in the diff and in the files alike, the
+/// unit of a hidden key reorder included, which is listed as shown only in the text.
 #[test]
-fn the_data_view_marks_the_units_it_shows_whole() {
+fn the_data_view_marks_its_file() {
     let dir = tempfile::tempdir().unwrap();
     let mut host = data_shown(data_review(dir.path()), "data.json");
     let units = host.model().view().unwrap().units_of_file("data.json");
@@ -21560,13 +21610,8 @@ fn the_data_view_marks_the_units_it_shows_whole() {
     host.review_frame();
     host.dispatch(Action::ToggleApprove);
     let model = host.model();
-    assert_eq!(marked(model, MarkVerdict::Accepted), units.len() - 1);
-    assert_eq!(
-        model.pending.get(&order[0]),
-        Some(&MarkVerdict::Unseen),
-        "it stays open"
-    );
-    assert_eq!(status_text(model), "1 hunk left in the text view");
+    assert_eq!(marked(model, MarkVerdict::Accepted), units.len());
+    assert_eq!(status_text(model), "");
 }
 
 /// Enter shows the text at the hunk of the selected entry.
@@ -22408,10 +22453,10 @@ fn the_toml_data_view_lists_changes_by_path() {
     );
 }
 
-/// Space in a TOML data view approves the hunks it shows whole, the changed version and the
-/// added dependency, and leaves the reworded comment's hunk open.
+/// Space in a TOML data view approves the file, the reworded comment's hunk included, which only
+/// the text shows, as the bar says.
 #[test]
-fn the_toml_data_view_approves_only_what_it_shows() {
+fn the_toml_data_view_approves_its_file() {
     let dir = tempfile::tempdir().unwrap();
     let mut host = toml_shown(dir.path());
     let units = host.model().view().unwrap().units_of_file("Cargo.toml");
@@ -22420,8 +22465,7 @@ fn the_toml_data_view_approves_only_what_it_shows() {
         3,
         "a hunk each for the version, the comment and the dependency"
     );
-    let comment = host.model().rows.data.as_ref().unwrap().text_only.clone();
-    assert_eq!(comment.len(), 1);
+    assert_eq!(host.model().rows.data.as_ref().unwrap().text_only.len(), 1);
     // The selected entry's bar is plain, uncapped, since Space approves more than the entry,
     // and the bar's hint says what it does approve.
     let model = host.model();
@@ -22445,32 +22489,19 @@ fn the_toml_data_view_approves_only_what_it_shows() {
         hints
             .hints
             .iter()
-            .any(|hint| hint.keys.text == "Space" && hint.label.text == "approve shown changes")
+            .any(|hint| hint.keys.text == "Space" && hint.label.text == "approve file")
     );
     host.review_frame();
     host.dispatch(Action::ToggleApprove);
     let model = host.model();
-    let accepted: Vec<UnitId> = units
-        .iter()
-        .copied()
-        .filter(|unit| model.pending.get(unit) == Some(&MarkVerdict::Accepted))
-        .collect();
-    assert_eq!(accepted.len(), 2, "{}", model.status());
     assert!(
-        !accepted.contains(&comment[0]),
-        "the comment's hunk stays open"
+        units
+            .iter()
+            .all(|unit| model.pending.get(unit) == Some(&MarkVerdict::Accepted)),
+        "{}",
+        model.status()
     );
-    let added = model
-        .view()
-        .unwrap()
-        .unit(comment[0])
-        .unwrap()
-        .chunk()
-        .unwrap()
-        .added
-        .clone();
-    assert!(added.contains("until 0.26"), "{added}");
-    assert_eq!(status_text(model), "1 hunk left in the text view");
+    assert_eq!(status_text(model), "");
 }
 
 /// Enter in a TOML data view shows the text at the hunk of the selected entry's declaration.
@@ -22583,51 +22614,6 @@ fn the_yaml_data_view_lists_changes_by_path() {
             text_only: 1,
         })
     );
-}
-
-/// Space in a YAML data view approves the hunks it shows whole, the bumped image and the added
-/// argument, and leaves open the hunk whose line holds a comment.
-#[test]
-fn the_yaml_data_view_approves_only_what_it_shows() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut host = yaml_shown(dir.path());
-    let units = host.model().view().unwrap().units_of_file("deploy.yaml");
-    assert_eq!(
-        units.len(),
-        3,
-        "a hunk each for the replicas, the image and the argument"
-    );
-    let commented = host.model().rows.data.as_ref().unwrap().text_only.clone();
-    assert_eq!(commented.len(), 1);
-    host.review_frame();
-    host.dispatch(Action::ToggleApprove);
-    let model = host.model();
-    let accepted: Vec<UnitId> = units
-        .iter()
-        .copied()
-        .filter(|unit| model.pending.get(unit) == Some(&MarkVerdict::Accepted))
-        .collect();
-    assert_eq!(accepted.len(), 2, "{}", model.status());
-    assert!(
-        !accepted.contains(&commented[0]),
-        "the commented hunk stays open"
-    );
-    assert_eq!(status_text(model), "1 hunk left in the text view");
-}
-
-/// A hunk the data view leaves to the text and the reviewer flagged there is not left over, so
-/// approving the rest says nothing of it.
-#[test]
-fn a_data_view_counts_only_open_hunks_as_left_to_the_text() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut host = yaml_shown(dir.path());
-    let commented = host.model().rows.data.as_ref().unwrap().text_only[0];
-    host.update(|model| {
-        model.pending.insert(commented, MarkVerdict::Flagged);
-    });
-    host.review_frame();
-    host.dispatch(Action::ToggleApprove);
-    assert_eq!(status_text(host.model()), "");
 }
 
 /// Enter in a YAML data view shows the text at the hunk of the selected entry's member.
@@ -23417,31 +23403,25 @@ fn expanding_data_moves_keeps_a_match_in_its_entry() {
     assert_eq!(host.model().rows.entry_at(current.row), Some(footer));
 }
 
-/// Space in a data view whose moves fold under a summary marks nothing, since the summary
-/// hides where each value went; once it is expanded, Space approves what the view shows.
+/// Space in a data view whose moves fold under a summary approves the file at once.
 #[test]
-fn a_folded_summary_of_moves_keeps_the_data_view_unmarked() {
+fn a_data_view_with_folded_moves_is_approved_at_once() {
     let dir = tempfile::tempdir().unwrap();
     let mut host = moves_shown(dir.path());
     host.review_frame();
     host.dispatch(Action::ToggleApprove);
     let model = host.model();
-    assert!(model.pending.is_empty(), "{}", model.status());
-    assert_eq!(model.status(), "Not marked: moves are folded (Enter)");
-    let summary = model
-        .data_entries()
+    let units = model
+        .view()
         .unwrap()
-        .iter()
-        .position(rows::DataEntry::summarizes)
-        .unwrap();
-    host.update(|model| model.select_entry_at(summary));
-    host.present_current();
-    host.dispatch(Action::Activate);
-    lay_out(&mut host);
-    host.review_frame();
-    host.dispatch(Action::ToggleApprove);
-    let model = host.model();
-    assert!(!model.pending.is_empty(), "{}", model.status());
+        .units_of_file(model.selected.as_deref().unwrap());
+    assert!(
+        units
+            .iter()
+            .all(|unit| model.pending.get(unit) == Some(&MarkVerdict::Accepted)),
+        "{}",
+        model.status()
+    );
 }
 
 /// A review key held down since a press on the text marks nothing once the data view shows,

@@ -1303,12 +1303,6 @@ impl App {
             list,
             first: first_row(self.model(), list),
         });
-        let buffer = if self.buffer_shown() && panes.list.width > 0 {
-            let first = first_row(self.model(), List::Buffer);
-            first..first + usize::from(panes.list.height)
-        } else {
-            0..0
-        };
         let picker = panes
             .picker
             .filter(|at| at.list.width > 0)
@@ -1319,7 +1313,6 @@ impl App {
         let frame = self
             .model()
             .frame_targets(&review_ui::model::FrameCoverage {
-                buffer,
                 picker,
                 said: drawn.said,
             });

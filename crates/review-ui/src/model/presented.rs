@@ -14,11 +14,9 @@ use crate::rows::{Fold, Hunk, Layout, Link};
 use crate::state::{self, Mark, Snapshot};
 use crate::text::{Selection, TextPos};
 
-/// What a front end drew: the lines of the buffer, the rows of the picker, and the messages.
+/// What a front end drew: the rows of the picker, and the messages.
 #[derive(Default)]
 pub struct FrameCoverage {
-    /// Lines of the whole-file buffer.
-    pub buffer: Range<usize>,
     /// Picker result rows.
     pub picker: Range<usize>,
     /// How far the status line showed the messages, as [`crate::paint::bars::Status::said`]
@@ -134,8 +132,6 @@ pub(super) struct ReviewTarget {
     pub(super) change: Option<ShownRun>,
     pub(super) approve: MarkVerdict,
     pub(super) flag: MarkVerdict,
-    pub(super) data: bool,
-    pub(super) text_only: usize,
 }
 
 impl PresentedFrame {
@@ -246,7 +242,7 @@ impl Model {
             shown: self.shown,
             mode: self.mode,
             snapshot: self.snapshot.clone(),
-            review: self.frame_review(coverage),
+            review: self.frame_review(),
             committed: self.frame_committed(),
             focus: self.frame_focus(),
             said: coverage.said,
@@ -336,7 +332,7 @@ impl Model {
         }
     }
 
-    fn frame_review(&self, coverage: &FrameCoverage) -> Result<ReviewTarget, String> {
+    fn frame_review(&self) -> Result<ReviewTarget, String> {
         if self.overlay.is_some() {
             return Err("Nothing here to review".to_owned());
         }
@@ -352,32 +348,15 @@ impl Model {
             return Err("Not marked: no hunk selected".to_owned());
         }
         let units = self.review_target()?;
-        if self.mode == Mode::Buffer
-            && !self
-                .buffer
-                .as_ref()
-                .is_some_and(|buffer| coverage.buffer.contains(&buffer.cursor.row))
-        {
-            return Err("Not marked: the cursor is off screen".to_owned());
-        }
         let Some(view) = self.view() else {
             return Err("Nothing here to review".to_owned());
         };
         let badges = state::badges(&view, &units, &self.pending);
-        let text_only = self.rows.data.as_ref().map_or(0, |data| {
-            let left = data
-                .text_only
-                .iter()
-                .filter(|&&unit| self.unit_open(Some(&view), unit));
-            left.count()
-        });
         Ok(ReviewTarget {
             units,
             change: self.frame_hunk().and_then(|hunk| hunk.change.clone()),
             approve: state::toggled(&badges, MarkVerdict::Accepted),
             flag: state::toggled(&badges, MarkVerdict::Flagged),
-            data: self.shows_data(),
-            text_only,
         })
     }
 

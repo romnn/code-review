@@ -35,8 +35,8 @@ of approved in several, such as Rosé Pine and Nightfox.
   header standing apart above it, the reading line selects no hunk, and a key that goes to a hunk
   shows its code.
 - **A data view's selected entry has a plain bar,** neutral and uncapped, since an entry is no
-  extent of Space's: Space approves every change the view shows whole, or a lockfile's packages
-  all together, which its hint in the bottom bar says (`approve shown changes`, `approve file`).
+  extent of Space's: Space approves the whole file, which its hint in the bottom bar says
+  (`approve file`).
 - **A row approved automatically shows `A` beside its bar,** on every row of a hunk whose state
   is approved automatically, a mark still saving included, since such a hunk shares the green of
   one the reviewer approved. Reopening it takes the `A` away while its lines keep the `≈` of the

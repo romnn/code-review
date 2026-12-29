@@ -48,7 +48,7 @@ expect "tinted":false
 
 # d shows a JSON file's changes by path. The demo's settings only took another layout in
 # revision 1, so the data is the same, and its one hunk shows only in the text view: Space
-# approves nothing there, and d shows the text again. A TOML file has a data view too: the
+# acts on the file all the same, and d shows the text again. A TOML file has a data view too: the
 # demo's manifest gains a dependency, shown as the line that declares it. So has a YAML file:
 # the chart's values change four values of its one document, each under its path from the
 # document and shown as the line that declares it, none left to the text. A Helm template is
@@ -73,9 +73,14 @@ state
 expect "data":\{"state":"shown","entries":0,"moves":0,"entry":0,"pointer":null,"text_only":1\}
 expect "text":"The data is the same\. See the text diff for source changes\."
 expect "text":"Shown only in the text view"
+# The file is only laid out anew, so it counts as approved until Space takes that back.
 action ToggleApprove
 state
-expect "status":"Not marked: only the text shows it whole \(Enter\)"
+expect "status":""
+expect "hunks":\[19,302\]
+action ToggleApprove
+state
+expect "hunks":\[20,302\]
 action ToggleData
 state
 expect "data":null
@@ -384,14 +389,18 @@ expect "selected":"web/images/chart.png","shown":"web/images/chart.png"
 expect "needs_review":2
 expect "tree":\[\{"path":"web","kind":"Directory",[^}]*\},\{"path":"web/images","kind":"Directory",[^}]*\},\{"path":"web/images/chart.png"
 shot 06b-needs-review
-# A folder's diff shows only its files that need review, and Space does not mark it whole.
+# A folder's diff shows only its files that need review, and Space approves those; u takes it back.
 key k
 key space
 state
 expect "folder":"web/images"
 expect "rows":\[\{"row":0,"source":0,"kind":"FileHeader"
 expect "pending":0
-expect "status":"Not marked: approved files are hidden \(O\)"
+expect "status":""
+expect \{"path":"web/images/chart.png","kind":"File",[^}]*"progress":"Done"
+key u
+state
+expect \{"path":"web/images/chart.png","kind":"File",[^}]*"progress":"Open"
 # O again shows every file, the approved one too; Esc clears `/`, and Space takes the
 # approval back.
 key shift-o

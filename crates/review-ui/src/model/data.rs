@@ -17,15 +17,13 @@
 //! A job whose pair the selected file no longer shows stops before it reads and before it
 //! compares, and lands nothing.
 //!
-//! Its rows belong to no hunk: the review keys act on every unit of the file the view shows
-//! whole, as the engine finds them against the versions read and the edits that show, and the
-//! others follow the entries, where Enter shows a unit's hunk in the text, as it shows the
-//! selected entry's.
-//! A lockfile's packages show no unit whole, since a package's checksum and dependencies stay
-//! folded, so there the review keys show the text instead, where they mark, and without a
-//! package row the text shows at once.
+//! Its rows belong to no hunk: the review keys mark the whole file. The units with a change only
+//! the text shows, as the engine finds them against the versions read and the edits that show,
+//! follow the entries, where Enter shows a unit's hunk in the text, as it shows the selected
+//! entry's.
+//! A lockfile without a package row shows its text at once.
 //! `K` hides the key reorders, for that file, for the session, and the units that make them
-//! then need the text.
+//! are then listed as shown only in the text.
 //! The moves between the same two containers show as one summary, folded until Enter on it
 //! shows its moves; what is expanded is kept for the session, for each file's pair it was
 //! expanded in.
@@ -39,7 +37,7 @@ use review_core::structure::{
     DataFormat, LockfileDiff, StructuralDiff, diff_cargo_lock, diff_json, diff_toml, diff_yaml,
 };
 use review_core::syntax::Language;
-use review_core::{Changes, LineBytes, Review, RevisionView, Side, Standing, UnitId, UnitsShown};
+use review_core::{Changes, LineBytes, Review, RevisionView, Side, Standing, UnitId};
 
 use super::compare::{Pair, Running, read};
 use super::effects::{Because, Outcome, Subject};
@@ -248,7 +246,7 @@ impl Model {
         self.rows.data.is_some()
     }
 
-    /// Whether the diff shows a lockfile's packages, on which the review keys mark the whole file.
+    /// Whether the diff shows a lockfile's packages.
     pub(crate) fn shows_packages(&self) -> bool {
         self.shows_data() && matches!(self.data.shown(), Some(Structured::Packages(_)))
     }
@@ -442,11 +440,10 @@ impl Model {
         self.data.view_builds.set(self.data.view_builds.get() + 1);
         let shows = match self.data.shown()? {
             Structured::Entries(compared) => {
-                let shown = self.data_units(view, path, compared);
-                let text_only = shown
-                    .text_only
-                    .iter()
-                    .map(|&unit| TextOnly {
+                let text_only = self
+                    .units_only_in_text(view, path, compared)
+                    .into_iter()
+                    .map(|unit| TextOnly {
                         unit,
                         lines: view.location(unit).map_or_else(
                             |_| String::new(),
@@ -477,13 +474,11 @@ impl Model {
                     entries: Arc::clone(&compared.entries),
                     expanded: self.data.expanded(path),
                     hidden,
-                    whole: shown.whole,
                     text_only,
                 }
             }
             Structured::Packages(lockfile) => DataShows::Packages {
                 lockfile: Arc::clone(lockfile),
-                whole: view.units_of_file(path),
                 outside: view.units_changing_outside(
                     path,
                     &lockfile.old_listed,
@@ -501,13 +496,16 @@ impl Model {
         })
     }
 
-    /// The units of the file at `path` in `view` that its data view, `compared`, shows whole,
-    /// and the others: its key reorders, while hidden, show nothing, so the units that make
-    /// them need the text.
-    /// Folded moves count as shown here; marking waits until they are expanded.
-    fn data_units(&self, view: &Changes<'_>, path: &str, compared: &Compared) -> UnitsShown {
+    /// The units of the file at `path` in `view` with a change its data view, `compared`, does not
+    /// show: its key reorders, while hidden, show nothing, and folded moves count as shown.
+    fn units_only_in_text(
+        &self,
+        view: &Changes<'_>,
+        path: &str,
+        compared: &Compared,
+    ) -> Vec<UnitId> {
         let hide_orders = self.data.orders_hidden.contains(path);
-        view.units_shown(
+        view.units_only_in_text(
             path,
             &compared.old,
             &compared.new,
@@ -522,8 +520,8 @@ impl Model {
         )
     }
 
-    /// `K`: hides the selected data view's key reorders, which then keep the units that make
-    /// them open, or shows them again; for that file, for the session.
+    /// `K`: hides the selected data view's key reorders, and lists the units that make them as
+    /// shown only in the text, or shows them again; for that file, for the session.
     pub(super) fn toggle_key_order(&mut self) {
         let Some(path) = self
             .diff_file()
@@ -863,7 +861,7 @@ impl Model {
     }
 
     /// Why no mark is taken in a review buffer while its file's diff shows the data: the
-    /// buffer then shows no hunks, and the data view approves only what it shows.
+    /// buffer then shows no hunks.
     pub(super) fn data_refusal(&self) -> Option<String> {
         (self.shows_data() && self.mode == Mode::Buffer)
             .then(|| "Not marked: its diff shows data".to_owned())
