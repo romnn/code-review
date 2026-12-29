@@ -1,6 +1,6 @@
 //! Saving the view state of the review whenever it changes: which folders of the file tree
-//! are folded, and where the reviewer is; loading it and its stored form are
-//! [`crate::folders`].
+//! are folded, where the reviewer is, and the pull requests found; loading it and its stored
+//! form are [`crate::folders`].
 
 use crate::folders::{FRONT_END, Place, ViewState, restored};
 
@@ -73,16 +73,9 @@ impl Model {
         true
     }
 
-    /// Where the reviewer is, to save once they quit: the shown file and its selected hunk's
-    /// first unit, or the place last saved while the reviewer stays or the shown file's rows
-    /// are not laid out yet.
-    ///
-    /// Only quitting saves it, so moving around writes nothing; a review left without quitting,
-    /// as when the app is killed, opens where it last quit.
+    /// Where the reviewer is as they quit: the shown file and its selected hunk's first unit, or
+    /// the place last saved while the shown file's rows are not laid out yet.
     fn current_place(&self) -> Option<Place> {
-        if !self.quitting.waits() {
-            return self.folders.saved.place.clone();
-        }
         let path = self.selected.clone()?;
         // While a folder's diff shows, the review opens again where the reviewer left the
         // selected file.
@@ -111,17 +104,31 @@ impl Model {
     }
 
     /// Saves the view state in the background when it differs from what was last saved: the
-    /// folded folders whenever they change, the place when the reviewer quits. Runs after every
-    /// update, however it changed, while the engine runs.
+    /// folded folders whenever they change, the place and the pull requests found when the
+    /// reviewer quits. Runs after every update, however it changed, while the engine runs.
+    ///
+    /// So moving around and looking up write nothing, and a review left without quitting, as
+    /// when the app is killed, opens as it last quit.
     pub(super) fn save_view_state(&mut self) {
         if !self.folders.active || self.folders.saving {
             return;
         }
         let mut collapsed: Vec<String> = self.tree_collapsed.iter().cloned().collect();
         collapsed.sort_unstable();
-        let state = ViewState {
-            collapsed,
-            place: self.current_place(),
+        let saved = &self.folders.saved;
+        let state = if self.quitting.waits() {
+            ViewState {
+                collapsed,
+                place: self.current_place(),
+                pull_requests: self.pulls.latest(),
+            }
+        } else if collapsed == saved.collapsed {
+            return;
+        } else {
+            ViewState {
+                collapsed,
+                ..saved.clone()
+            }
         };
         if state == self.folders.saved {
             return;

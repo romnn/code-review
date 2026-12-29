@@ -474,8 +474,8 @@ pub struct BaseNote {
 /// What the header says of the base when it is not the one the branch should be compared with:
 /// `against origin/main · PR targets feat/a` when the checkout holds newer history of the
 /// default branch than the pull request's base has, `PR base unavailable · using origin/main`
-/// when the capture was compared without the pull request, `unknown` as `gh` could not look it
-/// up, or without its base, which the checkout lacks, and `history too shallow for origin/main`
+/// when the capture was compared with what the review had the last time or the default branch,
+/// the pull request `unknown` as `gh` could not look it up, or without its base, which the checkout lacks, and `history too shallow for origin/main`
 /// when the clone's history does not reach it.
 #[must_use]
 pub fn base_note(subject: &review_core::Subject, unknown: bool) -> Option<BaseNote> {

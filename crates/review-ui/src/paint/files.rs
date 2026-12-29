@@ -102,24 +102,26 @@ fn checkout_heading(model: &Model) -> Option<(Option<u64>, String, Option<String
         return Some((None, "Last recorded revision".to_owned(), None));
     };
     let label = crate::model::branch_and_base(subject, live.unknown);
-    // Narrow, a base that is not the one it should be says so before the branch.
-    let short = crate::model::base_note(subject, live.unknown)
-        .map(|note| note.short)
-        .or_else(|| subject.branch.clone());
+    // Narrow, a base that is not the one it should be says so before the branch, or before what
+    // became of the pull request.
+    let note = crate::model::base_note(subject, live.unknown).map(|note| note.short);
     // The pull request the capture resolved its base with, never one looked up since that it
     // has not seen.
     Some(match &subject.pull_request {
-        None => (None, label, short),
+        None => (None, label, note.or_else(|| subject.branch.clone())),
         Some(pull_request) => {
-            let (name, short) = match pull_request.state {
-                PullRequestState::Open => (label, short),
-                PullRequestState::Merged => {
-                    (format!("merged · {label}"), Some("merged".to_owned()))
-                }
-                PullRequestState::Closed => {
-                    (format!("closed · {label}"), Some("closed".to_owned()))
-                }
+            let ended = match pull_request.state {
+                PullRequestState::Open => None,
+                PullRequestState::Merged => Some("merged"),
+                PullRequestState::Closed => Some("closed"),
             };
+            let name = match ended {
+                Some(ended) => format!("{ended} · {label}"),
+                None => label,
+            };
+            let short = note
+                .or_else(|| ended.map(str::to_owned))
+                .or_else(|| subject.branch.clone());
             (Some(pull_request.number), name, short)
         }
     })

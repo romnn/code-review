@@ -53,9 +53,13 @@ read no unit may show as reviewed.
   The first lookup of the branch's
   pull request ([ADR 5](0005-bare-cr-reviews-the-checkout-whatever-is-checked-out.md)) starts as
   the opened checkout reaches the model, for the branch the opener read. Neither job waits for
-  the other; once both ended, the model queues one confirmed capture on top of the history,
-  compared with the base that lookup decides, so the first view that takes marks is on that
-  base and no view jumps from one base to another. A capture that finds the checkout on
+  the other. A branch reviewed before has the pull request found then, which quitting saved, so
+  the model queues the confirmed capture on top of the history as soon as that is replayed,
+  compared with the base the branch had: `gh` can take seconds, and a review key pressed
+  meanwhile would do nothing. The lookup's news, such as a retarget, then reaches the view as it
+  does in an open window, and the header says so when `gh` could not answer. For a branch nothing is known of, the capture waits for the lookup too,
+  so the first view that takes marks is on the base it decides and does not jump to it from the
+  default branch. A capture that finds the checkout on
   another branch or upstream than the lookup was for is dropped, that branch is looked up, and
   the capture is taken again. While git is busy in the checkout or cr's data is full, the
   capture verifies the last recorded revision, which then takes marks. During a Git operation
@@ -84,8 +88,8 @@ read no unit may show as reviewed.
   A read failure leaves the code visible, the bar says “move analysis unavailable”, and refresh
   retries detection.
   CLI commands use sealed analyses, which are what the analysis caches store.
-- **A slow, missing or failing `gh` delays only the first view that takes marks.** The
-  pending view stays navigable until the lookup's 10-second timeout. One that `gh` could not
+- **A slow, missing or failing `gh` delays only the first view of a branch nothing is known of.**
+  The pending view stays navigable until the lookup's 10-second timeout. One that `gh` could not
   answer, missing, not logged in, failing, timed out or naming a pull request the branch does
   not pull, and a branch git cannot read to look up, let the capture compare with the default
   branch, which the header says: `PR base unavailable · using origin/main`. A repository without a GitHub remote, or a branch without

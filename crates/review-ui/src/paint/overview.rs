@@ -437,6 +437,12 @@ fn base_line(subject: &review_core::Subject, unknown: bool) -> String {
              compare with {name}"
         ),
     };
+    if unknown && let Some(pull_request) = &subject.pull_request {
+        return format!(
+            "{compared}; gh could not look up whether #{} still targets {}",
+            pull_request.number, pull_request.base_branch
+        );
+    }
     let number = subject.pull_request.as_ref().map(|found| found.number);
     match (&subject.missing_base, &subject.ancestry, number) {
         (Some(missing), ..) => {

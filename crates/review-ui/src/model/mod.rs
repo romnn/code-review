@@ -913,6 +913,7 @@ impl Model {
         self.effect(Effect::Title(self.title()));
         self.phase = Phase::Ready;
         self.start_clock();
+        self.pulls.restore(&view_state.pull_requests);
         self.associate(association);
         // Said where the reviewer looks, rather than only on stderr.
         if let Some(problem) = config_problem(&self.settings.problems) {
@@ -1060,7 +1061,7 @@ impl Model {
         let live = self.live.as_ref()?;
         Some(LiveState {
             subject: live.subject(),
-            pull_request: self.pulls.current(),
+            pull_request: self.pulls.answer(),
             lookup: self.pulls.unavailable(),
             looking_up: self.pulls.running(),
             lookup_failed: self.pulls.failed(),
@@ -1817,7 +1818,7 @@ pub struct LiveState<'a> {
 pub(super) struct Opened {
     engine: engine::Engine,
     meta: ReviewMeta,
-    /// The folded folders and the place saved with the review.
+    /// The folded folders, the place and the pull requests saved with the review.
     view_state: crate::folders::ViewState,
     /// Why the saved view state was ignored, for the developer's log.
     ignored: Option<String>,
